@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
-import { AgyAccount } from "../src/agy.ts";
+import { AgyAccount, agyCliKey } from "../src/agy.ts";
 import { type AgentEvents, ClaudeTrouble } from "../src/claude.ts";
 import { CodexAccount, isOutage, runCodex } from "../src/codex.ts";
 import { agyApproval, cliKey } from "../src/probe.ts";
@@ -111,6 +111,23 @@ test("Antigravity's report counts if it's clear and recent, and only for the mod
   }
 });
 
+test("the table that Antigravity 1.6.7 really gives can be read", () => {
+  const now = Date.parse("2027-01-01T22:55:00Z");
+  const read = (report: string, model: string | null = null) => agyStanding(report, now, model, now);
+  const table = "Gemini Models\tWeekly Limit Remaining\t97%\t2027-01-08T05:43:38Z\nGemini Models\tFive Hour Limit Remaining\t90%\t2027-01-02T01:38:02Z";
+  for (const model of [null, "gemini-3.1-pro-high"]) {
+    const { plan, unknown } = read(table, model);
+    assert.equal(unknown, undefined);
+    assert.deepEqual(plan!.windows.map((w) => [w.name, Math.round(w.used * 100), w.resetsAt]), [["seven_day", 3, Date.parse("2027-01-08T05:43:38Z")], ["five_hour", 10, Date.parse("2027-01-02T01:38:02Z")]]);
+    assert.equal(plan!.blockedUntil, null);
+  }
+  assert.equal(read(table.replace("90%", "0%")).plan!.blockedUntil, Date.parse("2027-01-02T01:38:02Z"));
+  assert.match(read(table.replaceAll("Gemini", "Claude")).unknown!, /says nothing about/);
+  const shares = (report: string) => read(report).plan!.windows.map((w) => [w.name, Math.round(w.used * 100)]);
+  assert.deepEqual(shares("Weekly limit used: 35%"), [["seven_day", 35]]);
+  assert.deepEqual(shares("5-hour 80% left 35% used weekly"), [["five_hour", 20], ["limit", 35]], "a word between two numbers belongs to the first");
+});
+
 test("a report that can't be read is in the log's details, so its real wording can be seen", () => {
   const now = Date.now();
   const detail = (report: string) => routeProvider("auto", { claude: used(0.5), codex: off, antigravity: { ready: true, ...agyStanding(report, now, null, now) } }).detail!;
@@ -136,9 +153,9 @@ function fixture(t: TestContext, { codexReady = false, agy = false } = {}) {
   const codex = new CodexAccount(paths.codex, () => {}, () => {});
   const codexState = { ...codex.state, signedIn: codexReady };
   t.mock.getter(codex, "state", () => codexState);
-  t.mock.method(codex, "fresh", async () => {});
+  const fresh = t.mock.method(codex, "fresh", async () => {});
   const antigravity = new AgyAccount(paths.antigravity, () => {}, [path.join(import.meta.dirname, "mock-agy.mjs")]);
-  const agyState = { ...antigravity.state, signedIn: agy, usage: "5-hour limit 80% left Resets in 2h" as string | null, usageCheckedAt: Date.now() as number | null };
+  const agyState = { ...antigravity.state, signedIn: agy as boolean | null, usage: "5-hour limit 80% left Resets in 2h" as string | null, usageCheckedAt: Date.now() as number | null };
   t.mock.getter(antigravity, "state", () => agyState);
   const look = t.mock.method(antigravity, "look", async () => agyState);
   const account = { state: { missing: false, signedIn: true }, refused() {}, worked() {} };
@@ -162,7 +179,7 @@ function fixture(t: TestContext, { codexReady = false, agy = false } = {}) {
     assert.ok(notes.length <= 1, "the choice is logged once");
     return { ...done, note: notes[0]?.text ?? null, detail: notes[0]?.detail ?? null };
   };
-  return { db, runner, routines, account, agyState, look, paid, plan, create, ended };
+  return { paths, db, runner, routines, account, codexState, fresh, agyState, look, paid, plan, create, ended };
 }
 
 describe("Automatic in real runs", { skip: process.platform !== "win32" && "needs Windows", timeout: 120_000 }, () => {
@@ -199,6 +216,97 @@ describe("Automatic in real runs", { skip: process.platform !== "win32" && "need
     assert.deepEqual([run.provider, f.look.mock.callCount()], ["antigravity", 1]);
     assert.match(run.note!, /Antigravity unknown$/);
     assert.match(run.detail!, /because its report is too old/);
+  });
+
+  /** Lets time go by for the runner, without waiting. */
+  function clock(t: TestContext) {
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    t.mock.method(Date, "now", () => real() + ahead);
+    return (ms: number) => void (ahead += ms);
+  }
+  const unsure = { signedIn: null, usage: null, usageCheckedAt: null };
+  const works = () => ({ signedIn: true, usage: "5-hour limit 80% left Resets in 2h", usageCheckedAt: Date.now() });
+
+  test("one look that takes too long doesn't keep Antigravity out until a restart", async (t) => {
+    const f = fixture(t, { agy: true });
+    const pass = clock(t);
+    f.plan("claude", 0.95);
+    f.agyState.usageCheckedAt = Date.now() - HOUR;
+    f.look.mock.mockImplementation(async () => Object.assign(f.agyState, unsure));
+    assert.equal((await f.ended(f.runner.queue(f.create(), "manual"))).provider, "claude");
+    assert.equal(f.look.mock.callCount(), 1);
+
+    f.look.mock.mockImplementation(async () => Object.assign(f.agyState, works()));
+    assert.equal((await f.ended(f.runner.queue(f.create(), "manual"))).provider, "claude");
+    assert.equal(f.look.mock.callCount(), 1, "not at every start");
+    pass(2 * MINUTE + 1_000);
+    const run = await f.ended(f.runner.queue(f.create(), "manual"));
+    assert.deepEqual([run.provider, run.status, f.look.mock.callCount()], ["antigravity", "succeeded", 2]);
+  });
+
+  test("a run that waits for a limit has Antigravity asked again too", async (t) => {
+    const f = fixture(t);
+    Object.assign(f.agyState, unsure);
+    f.look.mock.mockImplementation(async () => Object.assign(f.agyState, works()));
+    markBlocked(f.db, "claude", Date.now() + HOUR);
+    const run = f.runner.queue(f.create(), "schedule")!;
+    assert.deepEqual([run.status, run.quotaWait], ["queued", "claude"]);
+    f.runner.retry();
+    assert.equal(f.look.mock.callCount(), 1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    f.runner.retry();
+    assert.deepEqual([(await f.ended(run)).provider, f.look.mock.callCount()], ["antigravity", 1]);
+  });
+
+  test("Antigravity isn't asked again if it's missing, unsafe, signed out or was never used here", async (t) => {
+    const f = fixture(t);
+    const pass = clock(t);
+    const start = async () => {
+      pass(HOUR);
+      f.plan("claude", 0.5);
+      await f.ended(f.runner.queue(f.create(), "manual"));
+      return f.look.mock.callCount();
+    };
+    assert.equal(await start(), 0, "its sign-in was refused");
+    Object.assign(f.agyState, unsure, { missing: true });
+    assert.equal(await start(), 0);
+    f.agyState.missing = false;
+    f.db.setSetting("unsafeAgy", agyCliKey(process.execPath));
+    assert.equal(await start(), 0, "a copy that isn't safe isn't even started");
+    f.db.setSetting("unsafeAgy", "");
+    fs.rmSync(f.paths.antigravity, { recursive: true });
+    assert.equal(await start(), 0, "never used here");
+    fs.mkdirSync(f.paths.antigravity);
+    assert.equal(await start(), 1);
+  });
+
+  test("a reply doesn't wait for Antigravity if someone else has the conversation", async (t) => {
+    const f = fixture(t, { codexReady: true, agy: true });
+    f.agyState.usageCheckedAt = Date.now() - HOUR;
+    f.plan("claude", 0.5);
+    f.plan("codex", 0.5);
+    const reply = (provider: Provider) => {
+      const earlier = f.db.addRun({ routineId: f.create(), routineName: "Talk", trigger: "manual", model: "default" });
+      f.db.updateRun(earlier.id, { provider, sessionId: "11111111-1111-4111-8111-111111111111", status: "succeeded", startedAt: 1, endedAt: 2 });
+      return f.ended(f.runner.reply(earlier.id, "Go on"));
+    };
+    // A look that doesn't end by itself. If a reply asks for one, this fails at once instead of waiting for it.
+    const hanging = Promise.withResolvers<typeof f.agyState>();
+    const asked = Promise.withResolvers<never>();
+    f.look.mock.mockImplementation(() => (asked.reject(new Error("It waits for Antigravity")), hanging.promise));
+    try {
+      for (const provider of ["claude", "codex"] as const) assert.equal((await Promise.race([reply(provider), asked.promise])).note, `Runs on ${provider === "claude" ? "Claude" : "Codex"}, chosen automatically: it has the conversation so far`);
+    } finally {
+      hanging.resolve(f.agyState);
+    }
+    assert.equal(f.look.mock.callCount(), 0);
+
+    // If Codex turns out to be signed out, everyone counts again, so then it's asked.
+    f.look.mock.mockImplementation(async () => Object.assign(f.agyState, works()));
+    f.fresh.mock.mockImplementation(async () => void (f.codexState.signedIn = false));
+    assert.match((await reply("codex")).note!, /Room left: Claude 50%, Antigravity 80%$/);
+    assert.equal(f.look.mock.callCount(), 1);
   });
 
   test("a full report parks the run until the last of its limits is over", async (t) => {

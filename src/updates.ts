@@ -10,6 +10,8 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
+import { withoutSecrets } from "./agy.ts";
 import { killTree } from "./claude.ts";
 import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./config.ts";
 import { lineDiff } from "./diff.ts";
@@ -54,6 +56,8 @@ interface Job {
   sourceDigest?: string;
   assetDigest?: string;
   stagedSmoke?: Smoke;
+  /** Why that didn't pass. Only for the notice, so it isn't part of the evidence that's kept. */
+  smokeReason?: string;
   tracked?: string[];
 }
 
@@ -106,6 +110,19 @@ export function testedReleaseAsset(folder: string, tracked: readonly string[], s
     const asset = buildRelease(folder, tracked);
     if (sourceManifestDigest(folder) === sourceDigest) return asset;
   } catch {} // Packaging is evidence only and cannot block a local install.
+}
+
+/** Why the test of a release failed, in a few lines: the test that did and its error, or else the error that stopped it. */
+export function smokeReason(output: string, root: string): string {
+  // The paths in it are of a temporary folder, as a path or as an address.
+  const places = [pathToFileURL(root).href, root, root.replaceAll("\\", "/")];
+  const text = places.reduce((t, place) => t.replaceAll(`${place}/`, "").replaceAll(`${place}${path.sep}`, "").replaceAll(place, "."), stripVTControlCharacters(output));
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // Node's own report names a failed test behind a cross, or as "not ok 1 - name".
+  const test = lines.map((l) => /^(?:✖|not ok \d+ -) (?!failing tests)(.+?)(?: \([\d.]+ms\))?$/.exec(l)?.[1]).find(Boolean);
+  const error = lines.find((l) => /^(?:\[?\w*(?:Error|Exception)\b.*:|error: )/.test(l));
+  const said = [test, error].filter(Boolean).join("\n") || lines.slice(-3).join("\n") || "It said nothing.";
+  return withoutSecrets(said).slice(0, 500);
 }
 
 function preinstallTests(folder: string): string[] {
@@ -255,6 +272,7 @@ export class Updater {
     if (!fs.existsSync(folder)) throw new ValidationError(["That update isn't there any more. Ask for it again."]);
     const job: Job = { id, version: versionOf(folder), stage: "checking", by, app: path.basename(this.#app), release };
     this.#job = job;
+    this.#dropFix(job);
     this.#go("checking");
     void this.#work(job, folder).catch((e: Error) => {
       if (this.#closed) return; // the next start tells you
@@ -340,13 +358,15 @@ export class Updater {
       fs.mkdirSync(evidence);
       const file = path.join(evidence, ASSET);
       fs.writeFileSync(file, asset, { flag: "wx" });
-      job.stagedSmoke = await this.#smoke(folder, file, assetDigest, env);
+      const smoke = await this.#smoke(folder, file, assetDigest, env);
+      job.stagedSmoke = smoke.outcome;
+      job.smokeReason = smoke.reason;
       job.assetDigest = assetDigest;
       job.tracked = tracked;
     } catch {} // Evidence cannot block a local install.
   }
 
-  async #smoke(folder: string, file: string, digest: string, env: NodeJS.ProcessEnv): Promise<Smoke> {
+  async #smoke(folder: string, file: string, digest: string, env: NodeJS.ProcessEnv): Promise<{ outcome: Smoke; reason?: string }> {
     let staged: string | undefined;
     try {
       const bytes = readReleaseAsset(file, digest);
@@ -356,10 +376,10 @@ export class Updater {
       stageRelease(staged, JSON.parse(bytes.toString("utf8")), [...ITEMS, ...ALSO], MAX_FILES);
       const node = path.join(folder, "runtime", "node", "node.exe");
       const run = await this.#run(node, [FLAG, "--test", "--test-isolation=none", SMOKE], staged, env, SMOKE_LIMIT);
-      if (run.timedOut) return "timed out";
-      return run.code === 0 && !this.#closed ? "passed" : "failed";
-    } catch {
-      return "failed";
+      if (run.timedOut) return { outcome: "timed out", reason: `It wasn't done after ${SMOKE_LIMIT / 1_000} seconds.` };
+      return run.code === 0 && !this.#closed ? { outcome: "passed" } : { outcome: "failed", reason: smokeReason(run.output, staged) };
+    } catch (e) {
+      return { outcome: "failed", reason: smokeReason((e as Error).message, staged ?? folder) };
     } finally {
       if (staged) await fs.promises.rm(staged, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     }
@@ -513,6 +533,14 @@ export class Updater {
     }
   };
 
+  /** Ends a fix that still waits when another update begins: what it would fix is out of date. If this one fails too, it gets a fix of its own. */
+  #dropFix(job: Job): void {
+    const { db, runner } = this.#d;
+    const last: { runId: string; n: number } | null = JSON.parse(db.setting("fixingUpdate") || "null");
+    if (!last || last.runId === job.by?.runId) return;
+    if (runner.drop(last.runId, `Nightshift ${job.version} is being installed now, so the failed update that this run was for doesn't need fixing any more.`)) db.setSetting("fixingUpdate", "");
+  }
+
   #tell(job: Job, worked: boolean, text: string, broken = false): void {
     const { db } = this.#d;
     const run = job.by && db.run(job.by.runId);
@@ -523,6 +551,7 @@ export class Updater {
       if (job.assetDigest) {
         const smoke = job.stagedSmoke ?? "pending";
         text += `\nRelease asset SHA-256 ${job.assetDigest}. Staged smoke ${smoke}.`;
+        if (job.smokeReason) text += `\nWhy the staged smoke didn't pass, which only matters for a release: ${job.smokeReason}`;
       }
     }
     const notice = `(From Nightshift itself) ${title}. ${text}`;

@@ -261,6 +261,8 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
         return;
       }
       assert.ok(notice.body.includes(`Release asset SHA-256 ${assetDigest}. Staged smoke ${outcome}.`), notice.body);
+      const why = /\nWhy the staged smoke didn't pass, [^:]+: ([\s\S]+)/.exec(notice.body)?.[1] ?? "";
+      assert.match(why, { passed: /^$/, failed: /^fixture staged smoke\n.*staged smoke failed on purpose/, "timed out": /^It wasn't done after 15 seconds\./ }[outcome]);
       assert.deepEqual(fs.readFileSync(path.join(retained, ASSET)), asset);
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(retained, "evidence.json"), "utf8")), {
         attempt, version: "9.9.8", preinstall: "passed", sourceDigest, assetDigest, tracked, stagedSmoke: outcome,

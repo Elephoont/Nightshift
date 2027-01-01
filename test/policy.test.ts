@@ -230,6 +230,35 @@ test("git's own options don't hide a command from a rule that asks or refuses", 
   assert.equal(alwaysAllow(run("git -C x push"), ctx({ commands: [{ match: "git push *", answer: "ask" }], otherCommands: "ask" })), null);
 });
 
+test("a rule with git options of its own isn't missed when a command writes them differently", () => {
+  const others = ['git --no-pager -C "C:\\path" push', "git -C C:/path push origin", "git push", "git push origin", 'git -C "C:\\path" --no-pager "push"', "git -C C:\\ -C path push", "git --git-dir=C:\\path\\.git push", "git.exe -C C:/path push"];
+  for (const expected of ["ask", "refuse"] as const) {
+    for (const match of ['git -C "C:\\path" push *', 'git.exe -C "C:\\path" push *', "git --no-optional-locks -C C:\\path push *"]) {
+      const rule = { match, answer: expected };
+      const c = ctx({ commands: [...allowing("git *", "git.exe *"), rule] });
+      is(expected, run(match.replace(" *", " origin")), c);
+      // It may be about another folder, so it asks and doesn't refuse.
+      for (const x of others) is("ask", run(x), c);
+      for (const x of ['git -C "C:\\path" log', "git log", "git --no-pager status", "git log --grep push"]) is("allow", run(x), c);
+      is("ask", run("git push"), ctx({ commands: [rule], otherCommands: "allow" }));
+      is("refuse", run("git push"), ctx({ commands: [rule] }));
+    }
+    // Any use of an option: only a command that has options can be meant.
+    const any = ctx({ commands: [...allowing("git *"), { match: "git -C *", answer: expected }] });
+    is(expected, run("git -C x log"), any);
+    is("ask", run("git --no-pager -C x log"), any);
+    is("allow", run("git log"), any);
+    // Everything in one folder, which can be the one it's in already.
+    is("ask", run("git log"), ctx({ commands: [...allowing("git *"), { match: "git -C C:\\path *", answer: expected }] }));
+    // Options in the rule that can't be read could be about any git command.
+    const unclear = ctx({ commands: [...allowing("*"), { match: "git --new-option push *", answer: expected }] });
+    is("ask", run("git log"), unclear);
+    is("allow", run("npm test"), unclear);
+  }
+  // None of this makes an allow rule fit.
+  for (const x of others) is("refuse", run(x), ctx({ commands: allowing('git -C "C:\\path" push *') }));
+});
+
 test("characters that are literal inside quotes don't make an allowed git command ask", () => {
   const c = ctx({ commands: allowing("git *"), otherCommands: "ask" });
   const fine = [

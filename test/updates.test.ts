@@ -13,7 +13,7 @@ import { answerText, parseQuestions } from "../src/questions.ts";
 import { Runner } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { parseRoutine, Routines } from "../src/store/routines.ts";
-import { ITEMS, Updater } from "../src/updates.ts";
+import { ITEMS, smokeReason, Updater } from "../src/updates.ts";
 import { skip, startApp } from "./app.ts";
 import { permissions, tempDir, tempPaths, until } from "./helpers.ts";
 import { startMockApi } from "./mock-api.ts";
@@ -163,6 +163,26 @@ test("a failed test is named with its error, ahead of the ones that passed", () 
   assert.equal(many.match(/^fail one of many/gm)?.length, 5);
   assert.match(many, /\n4 more failures not shown\./);
   assert.ok(Buffer.byteLength(many) < 16_384, "the updater reads no more than that");
+});
+
+test("a release that doesn't pass its own test says why, in short and without private parts", () => {
+  const root = tempDir();
+  fs.mkdirSync(path.join(root, "test"));
+  const reason = (body: string) => {
+    fs.writeFileSync(path.join(root, "test", "a.test.ts"), body);
+    const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+    const { stdout, stderr } = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--test", "--test-isolation=none", "test/a.test.ts"], { cwd: root, env, encoding: "utf8" });
+    const why = smokeReason(stdout + stderr, root);
+    assert.ok(why.length <= 500 && !why.includes(root) && !why.includes(path.basename(root)), why);
+    return why;
+  };
+  const failing = (message: string) => `import { test } from "node:test";\ntest("fine", () => {});\ntest("the release loads", () => { throw new Error(${JSON.stringify(message)}); });`;
+  assert.match(reason(failing("no such setting")), /^the release loads\n.*no such setting/);
+  assert.match(reason('import "../src/missing.ts";'), /Cannot find module '.*src[\\/]missing\.ts'/);
+  const secret = reason(failing(`asked with Bearer abcdefghijklmnop1234 as me@x.example ${"long ".repeat(200)}`));
+  assert.match(secret, /Bearer \[removed\] as \[address removed\]/);
+  assert.equal(smokeReason("", root), "It said nothing.");
+  assert.equal(smokeReason("The staged release asset did not match its SHA-256 digest.", root), "The staged release asset did not match its SHA-256 digest.");
 });
 
 test("a run that another routine started waits for an update, or for its time", () => {

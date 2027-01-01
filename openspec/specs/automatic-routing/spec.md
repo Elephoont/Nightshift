@@ -21,6 +21,18 @@ Automatic SHALL choose between ready Claude, Codex and Antigravity at dispatch b
 - **WHEN** its report names limits per model
 - **THEN** only limits that cover the model that would run count
 - **AND** with several full limits the block lasts until the latest reset, and a missing reset is not invented
+- **AND** both sentences ("80% left, resets in 2h") and its table with the word before the number and a full reset time can be read
+
+#### Scenario: Antigravity couldn't say whether it's signed in
+
+- **WHEN** a check of Antigravity took too long or failed without an answer, and it has been used here before
+- **THEN** Automatic asks it again at a start at least two minutes later, and can choose it again without a restart
+- **AND** it isn't asked when it's missing, signed out, or a copy that is known to be unsafe
+
+#### Scenario: A reply in a conversation
+
+- **WHEN** the provider that has the conversation is known, isn't Antigravity and can work
+- **THEN** the reply starts without waiting for Antigravity
 
 #### Scenario: Paid API
 

@@ -3,4 +3,4 @@
 - [x] Tell why a run waits from one function, and use it everywhere.
 - [x] List waiting runs on the Runs page, with Try now.
 - [x] Show an Antigravity report that couldn't be read in the details of the choice.
-- [ ] Verify the full preinstall and restart of 1.18.41, then merge this change into the main specs.
+- [x] Verify the full preinstall and restart of 1.18.41, then merge this change into the main specs.

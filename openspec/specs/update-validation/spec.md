@@ -43,3 +43,19 @@ Nightshift SHALL start a repair run again when it fails before its agent did any
 
 - **WHEN** a repair run fails after its agent began, or the user has turned repairs off
 - **THEN** it is not started again by itself
+
+#### Scenario: Another update begins while a repair waits
+
+- **WHEN** a repair run is queued and hasn't begun, and another update starts
+- **THEN** the repair run ends with that reason, and a failure of the new update gets a repair of its own
+- **AND** a repair run that is at work or was cut off halfway stays
+
+### Requirement: Say why the staged smoke didn't pass
+
+When the staged smoke of a release fails or takes too long, the update notice SHALL say why in at most 500 characters, without keys, addresses or temporary paths. The reason SHALL NOT be part of the release asset or its evidence, and SHALL NOT block a local install.
+
+#### Scenario: A file is missing from the release
+
+- **WHEN** the staged release can't load a source file
+- **THEN** the notice names the missing file
+- **AND** the local install goes on

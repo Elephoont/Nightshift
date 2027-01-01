@@ -205,6 +205,9 @@ export function goToOther(from: Provider, why: "limit" | "signin", now: Standing
 export const AGY_REPORT_FRESH = 30 * 60_000;
 const REPORT_SHOWN = 500;
 const SHARE =/(\d+(?:\.\d+)?)\s*%\s*(left|remaining|available|used)\b/gi;
+/** In its table, the word comes before the number: "Weekly Limit Remaining  97%". Not in "80% left 10% used", where it belongs to the one before. */
+const SHARE_AFTER = /(?<!%\s*)\b(left|remaining|available|used)[\s:|]+(\d+(?:\.\d+)?)\s*%(?!\s*(?:left|remaining|available|used)\b)/gi;
+const RESET_AT = /\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)/;
 const RESET = /\bresets? (?:in|after) (?=\d)(?:(\d+) ?d[a-z]*[ ,]*)?(?:(\d+) ?h[a-z]*[ ,]*)?(?:(\d+) ?m[a-z]*[ ,]*)?(?:(\d+) ?s[a-z]*)?/i;
 const FIVE_HOUR = /\b(5|five)[- ]?h(ou)?rs?\b/i;
 const WEEKLY = /\b(weekly|week|7[- ]?days?|seven[- ]days?)\b/i;
@@ -223,7 +226,8 @@ function modelIn(text: string): string[] {
 
 function resetAfter(text: string, from: number): number | null {
   const [, d, h, m, s] = RESET.exec(text) ?? [];
-  const ms = ((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(m ?? 0)) * 60_000 + Number(s ?? 0) * 1_000;
+  const at = RESET_AT.exec(text)?.[0];
+  const ms = at ? Date.parse(at) - from : ((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(m ?? 0)) * 60_000 + Number(s ?? 0) * 1_000;
   return ms > 0 && ms <= 8 * 86_400_000 ? from + ms : null;
 }
 
@@ -237,7 +241,8 @@ export function agyStanding(report: string | null, checkedAt: number | null, mod
 
   const limits: { name: string; used: number; resetsAt: number | null; model: string[] }[] = [];
   let heading = "";
-  for (const line of report.split(/\r?\n/)) {
+  for (const written of report.split(/\r?\n/)) {
+    const line = written.replace(SHARE_AFTER, "$2% $1");
     const shares = [...line.matchAll(SHARE)];
     if (!shares.length) {
       const reset = resetAfter(line, checkedAt);

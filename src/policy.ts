@@ -363,6 +363,20 @@ function withoutGitOptions(words: Word[]): string | null {
   return `git ${unquoted(words.slice(at))}`;
 }
 
+/**
+ * Whether a rule with git options of its own can be about this git command, which is given without its options. They can
+ * be written in many ways, and the folder they name can be the one a command runs in anyway.
+ */
+function canMean(rule: MatchRule, short: string, hasOptions: boolean): boolean {
+  const text = unquotedRule(rule.match).trim().replace(GIT, "git");
+  if (!/^git\s+-/i.test(text)) return false;
+  const words = split(rule.match.trim());
+  const meant = words && withoutGitOptions(words);
+  if (!meant) return true;
+  // "git -C *" names no command, so it's about the option.
+  return (meant.trim() === "git" && hasOptions) || commandMatches(short, { ...rule, match: meant });
+}
+
 /** Git's own commands that take their arguments literally. None of these runs text from its arguments as code. */
 const LITERAL_GIT = new Set(["add", "blame", "branch", "commit", "describe", "diff", "for-each-ref", "log", "ls-files", "merge-base", "rev-list", "rev-parse", "shortlog", "show", "stash", "status", "tag"]);
 /** They have no business in those commands. Git also takes the start of an option's name. */
@@ -417,6 +431,10 @@ function decideCommand(command: string, p: Permissions): Decision {
   const found = [...stricter.filter(fits).map((r) => answer(r.answer, `Your rule "${r.match}"`)), asWritten];
   // An option it doesn't know or a new name for a command could hide one that you've restricted.
   if (isGit && short === null && asWritten.action === "allow" && stricter.some((r) => /^(\*|git\b)/i.test(unquotedRule(r.match).trim().replace(GIT, "git")))) found.push(answer("ask", `Can't be sure which git command this runs, and you've restricted some: ${command}`));
+  // It may be about another folder than the rule, so this asks, also if the rule refuses.
+  const hasOptions = !!words.slice(1).find((w) => w.text)?.text.startsWith("-");
+  const near = short === null ? undefined : stricter.find((r) => canMean(r, short, hasOptions));
+  if (near) found.push(answer("ask", `This could be what your rule "${near.match}" is about: ${command}`));
   return strictest(found);
 }
 

@@ -16,7 +16,7 @@ import { Routines } from "../src/store/routines.ts";
 import type { RunTools } from "../src/tools.ts";
 import type { Trigger } from "../src/types.ts";
 import { Updater } from "../src/updates.ts";
-import { permissions, tempPaths } from "./helpers.ts";
+import { permissions, tempDir, tempPaths } from "./helpers.ts";
 
 async function fixture(t: TestContext) {
   const paths = tempPaths();
@@ -385,7 +385,9 @@ async function fixFixture(t: TestContext) {
   const f = await fixture(t);
   await f.complete();
   f.deps.routines.change(f.routineId, { updates: "allow" });
-  const updater = new Updater({ paths: f.deps.paths, db: f.db, runner: f.runner, routines: f.deps.routines, installed: false });
+  // It has no Node of its own to copy, so an update fails at once.
+  const app = tempDir();
+  const updater = new Updater({ paths: f.deps.paths, db: f.db, runner: f.runner, routines: f.deps.routines, installed: false, app });
   t.after(() => updater.close());
   const first = f.runner.queue(f.routineId, "update", { cause: "Fix it.\n\nThis is try 1 of 3.\n\nThe failing test." })!;
   f.db.setSetting("fixingUpdate", JSON.stringify({ runId: first.id, n: 1 }));
@@ -436,6 +438,53 @@ test("the fix of an update isn't repeated once it has begun, or if fixing is off
     f.updater.fixes = true;
     f.runner.emit("change");
     assert.equal(f.fixes().length, 1, "also not later, when it's turned on again");
+  });
+});
+
+test("a fix that still waits ends when another update begins, and one that has begun doesn't", async (t) => {
+  /** Starts an update that fails at once, and looks at what it does to the fix before that. */
+  const update = async (f: Awaited<ReturnType<typeof fixFixture>>, by: { runId: string; routineId: string } | null, look: () => void) => {
+    const folder = path.join(f.deps.paths.data, "updates", "next");
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: "nightshift-personal", version: "2.0.0" }));
+    f.updater.start("next", by);
+    look();
+    while (f.updater.busy) await setImmediate();
+    await setImmediate();
+  };
+  const waiting = async (t: TestContext) => {
+    const f = await fixFixture(t);
+    f.attempts.at(-1)!.finished.reject(new Error("workspace routing discovery timed out"));
+    await setImmediate();
+    const [run] = f.fixes();
+    assert.deepEqual([f.fixes().length, run.status], [2, "queued"]);
+    return { f, run };
+  };
+
+  await t.test("waiting", async (t) => {
+    const { f, run } = await waiting(t);
+    await update(f, null, () => {
+      const { status, error } = f.db.run(run.id)!;
+      assert.equal(status, "stopped");
+      assert.match(error!, /^Nightshift 2\.0\.0 is being installed now, so the failed update that this run was for/);
+      assert.deepEqual([f.db.setting("fixingUpdate"), f.fixes().length], ["", 2]);
+    });
+    const [own] = f.fixes();
+    assert.deepEqual([f.fixes().length, own.status], [3, "running"], "the new one failed, so it gets a fix of its own");
+    assert.match(own.cause!, /Nightshift 2\.0\.0 didn't get installed[\s\S]*This is try 1 of 3\./);
+    assert.equal(JSON.parse(f.db.setting("fixingUpdate")!).runId, own.id);
+  });
+  await t.test("cut off halfway", async (t) => {
+    const { f, run } = await waiting(t);
+    f.db.updateRun(run.id, { carryOn: true });
+    await update(f, null, () => assert.equal(f.db.run(run.id)!.status, "queued"));
+  });
+  await t.test("at work, also if it started the update", async (t) => {
+    const f = await fixFixture(t);
+    for (const by of [null, { runId: f.first.id, routineId: f.routineId }]) {
+      await update(f, by, () => assert.equal(f.db.run(f.first.id)!.status, "running"));
+      assert.equal(JSON.parse(f.db.setting("fixingUpdate")!).runId, f.first.id);
+    }
   });
 });
 

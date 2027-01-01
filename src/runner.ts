@@ -58,6 +58,8 @@ const CHECKS = 3;
 const AGY_CHECK_BACKOFF = 5_000;
 /** How old what Antigravity says about its limits may be when Automatic chooses. The same as for Codex. */
 const AGY_LOOK_AFTER = 10 * 60_000;
+/** If it couldn't say whether it's signed in, such as when it took too long, how soon to ask again. The same as for Codex. */
+const AGY_ASK_AGAIN = 2 * 60_000;
 /** For a conversation that was cut off. */
 const GO_ON = "Write again to go on from there.";
 const KEEP_UNSEEN = 30 * 86_400_000;
@@ -337,7 +339,11 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
   /** Eligibility for routing only. Dispatch still verifies the actual bytes before launch. */
   #agyReady(): boolean {
-    if (this.#d.antigravity?.state.signedIn !== true) return false;
+    return this.#d.antigravity?.state.signedIn === true && this.#agyUsable();
+  }
+
+  /** Whether this copy of it is there and nothing bad is known about it. */
+  #agyUsable(): boolean {
     const exe = findAgy();
     if (!exe) return false;
     try {
@@ -353,10 +359,22 @@ export class Runner extends EventEmitter<{ change: [] }> {
     }
   }
 
-  /** Asks Antigravity again what's left of its limits, if that's been a while. A failed look counts too, so it isn't asked for every run. */
+  /** Whether Antigravity has been used here, but couldn't say the last time whether it's signed in. A sign-in that was refused is no doubt. */
+  #agyUnsure(): boolean {
+    const state = this.#d.antigravity?.state;
+    return state?.signedIn === null && !state.missing &&fs.existsSync(this.#d.paths.antigravity);
+  }
+
+  /**
+   * Asks Antigravity again what's left of its limits, if that's been a while, or whether it's signed in if it couldn't
+   * say. A failed look counts too, so it isn't asked for every run.
+   */
   async #freshAgy(now = Date.now()): Promise<void> {
     const { antigravity } = this.#d;
-    if (!antigravity || now - Math.max(this.#agyLooked, antigravity.state.usageCheckedAt ?? 0) <= AGY_LOOK_AFTER || !this.#agyReady()) return;
+    if (!antigravity) return;
+    const unsure = this.#agyUnsure();
+    if (!unsure && antigravity.state.signedIn !== true) return;
+    if (now - Math.max(this.#agyLooked, antigravity.state.usageCheckedAt ?? 0) <= (unsure ? AGY_ASK_AGAIN : AGY_LOOK_AFTER) || !this.#agyUsable()) return;
     this.#agyLooked = now;
     try {
       await antigravity.look();
@@ -394,7 +412,6 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
   /** The same, with why for the log if Automatic chose. */
   #route(routine: Routine, run: Run | null, now?: Record<Provider, Standing>): Route {
-    const { db } = this.#d;
     const plain = (provider: Provider, note: string | null = null): Route => ({ provider, note, detail: null });
     // Halfway, only the one that has the conversation can go on with it.
     if (run?.carryOn) return plain(run.provider ?? "claude");
@@ -405,11 +422,17 @@ export class Runner extends EventEmitter<{ change: [] }> {
       return plain(provider, `Runs on ${NAMES[provider]}, chosen automatically: part of its plan would go unused`);
     }
     now ??= this.#standing(routine);
-    // The same goes for a conversation you reply in, as long as that one can work.
-    const before = run?.thread ? db.runsInThread(run.thread).find((r) => r.id !== run.id && r.endedAt && r.sessionId) : run?.continues ? db.run(run.continues) : null;
-    const same = before?.sessionId ? (before.provider ?? "claude") : null;
-    if (same && now[same].ready && !now[same].plan?.blockedUntil) return plain(same, `Runs on ${NAMES[same]}, chosen automatically: it has the conversation so far`);
+    const same = run && this.#talksWith(run, now);
+    if (same) return plain(same, `Runs on ${NAMES[same]}, chosen automatically: it has the conversation so far`);
     return routeProvider(choice, now, taskOf(routine));
+  }
+
+  /** Who has the conversation that you reply in, as long as that one can work. */
+  #talksWith(run: Run, now: Record<Provider, Standing>): Provider | null {
+    const { db } = this.#d;
+    const before = run.thread ? db.runsInThread(run.thread).find((r) => r.id !== run.id && r.endedAt && r.sessionId) : run.continues ? db.run(run.continues) : null;
+    const same = before?.sessionId ? (before.provider ?? "claude") : null;
+    return same && now[same].ready && !now[same].plan?.blockedUntil ? same : null;
   }
 
   /** Until when whoever would do this run is blocked. Automatic also goes by what Antigravity says itself. */
@@ -440,12 +463,15 @@ export class Runner extends EventEmitter<{ change: [] }> {
       run.status === "queued" && !!run.notBefore);
     if (!waits.length) return;
     const state = codex?.state;
-    if (codex && state?.signedIn === null && !state.missing && waits.some((run) =>
+    const askCodex = state?.signedIn === null && !state.missing;
+    const askAgy = this.#agyUnsure();
+    if ((askCodex || askAgy) && waits.some((run) =>
       run.notBefore > now && this.#automaticQuotaRoutine(run)?.enabled &&
       !(run.trigger === "agent" && this.updater?.busy)
     )) {
       // This can take a while during startup. The next tick can use the result.
-      void codex.fresh(now).catch((e) => console.error("Couldn't refresh Codex for a quota wait:", e));
+      if (askCodex) void codex!.fresh(now).catch((e) => console.error("Couldn't refresh Codex for a quota wait:", e));
+      if (askAgy) void this.#freshAgy(now);
     }
     if (waits.some((run) => (this.#agyCheckBackoff.get(run.id) ?? 0) <= now &&
         (run.notBefore <= now || this.#quotaReady(run)))) this.#pump();
@@ -538,6 +564,14 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (active) return this.#end(active, "stopped", null);
     const run = this.#d.db.run(runId);
     if (run?.status === "queued") await this.#leave(run, run.error);
+  }
+
+  /** Ends a run that hasn't begun, because there's no use for it any more. Returns false if it's at work, has begun before or is over. */
+  drop(runId: string, why: string): boolean {
+    const run = this.#d.db.run(runId);
+    if (run?.status !== "queued" || run.carryOn || this.#active.has(runId) || this.#leaving.has(runId)) return false;
+    void this.#leave(run, why);
+    return true;
   }
 
   /**
@@ -1096,10 +1130,16 @@ export class Runner extends EventEmitter<{ change: [] }> {
       routine = loaded.routine;
       const { limits } = routine;
       if (this.#choice(routine) === "auto") {
-        // Who has the conversation is clear already, and plan left over is never Antigravity's.
-        const looks = run.carryOn || run.trigger === "spare" ? null : this.#freshAgy();
+        // What Antigravity says only matters if it can still be chosen or passed over. Plan left over is never its own.
+        const asksAgy = () => {
+          if (run.carryOn || run.trigger === "spare") return false;
+          const talksWith = this.#talksWith(run, this.#standing(loaded.routine));
+          return !talksWith || talksWith === "antigravity";
+        };
+        const looks = asksAgy() ? this.#freshAgy() : null;
         await this.#d.codex?.fresh();
-        await looks;
+        // Codex may have had the conversation, and turn out not to be able to go on with it.
+        await (looks ?? (asksAgy() ? this.#freshAgy() : null));
         if (active.ending) throw new Error("Stopped.");
       }
       let route = this.#route(routine, run);
