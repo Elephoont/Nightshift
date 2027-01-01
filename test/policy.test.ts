@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { abilities, alwaysAllow, decide, type PolicyContext, readOnly } from "../src/policy.ts";
+import { abilities, alwaysAllow, commandWords, decide, type PolicyContext, readOnly } from "../src/policy.ts";
 import { globToRegExp, search } from "../src/search.ts";
 import type { Answer, FileRule, Permissions } from "../src/types.ts";
 import { allowing, ASK, EDIT, only, permissions, tempDir } from "./helpers.ts";
@@ -173,6 +174,108 @@ test("allowing a command is exact about upper and lower case, refusing one isn't
   is("allow", run("git branch -d old"), ctx({ commands: allowing("git branch -d *") }));
   is("refuse", run("git branch -D old"), ctx({ commands: allowing("git branch -d *") }));
   is("refuse", run("GIT PUSH"), ctx({ commands: [{ match: "git push *", answer: "refuse" }], otherCommands: "allow" }));
+});
+
+const GIT_LOG = `git -C "C:\\path" log origin/main..HEAD --format="%H %an <%ae> | %cn <%ce> | %s"`;
+
+test("quotes don't hide a command from a rule that asks or refuses", () => {
+  const hidden = ['git "push" origin', "git 'push' origin", "git pu''sh origin", 'git p"us"h origin', "gi't' push origin", "git \u2018push\u2019 origin", "git \u201cpush\u201d origin", "git '' push origin", `git '"push"' origin`, "GIT 'PUSH'", `git "push" "a;b"`];
+  for (const expected of ["ask", "refuse"] as const) {
+    const rule = { match: "git push *", answer: expected };
+    for (const c of [ctx({ commands: [...allowing("git *"), rule] }), ctx({ commands: [rule], otherCommands: "allow" }), ctx({ commands: [...allowing("git *"), rule], otherCommands: "allow" })]) {
+      is(expected, run("git push origin"), c);
+      for (const x of hidden) if (c.permissions.otherCommands === "allow" || !/GIT|gi't|;/.test(x)) is(expected, run(x), c);
+      is("allow", run('git "status"'), ctx({ commands: [...allowing("git *"), rule] }));
+    }
+  }
+  // Quotes in the rule don't matter either, whichever side has them.
+  const quoted = ctx({ commands: [...allowing("git *"), { match: 'git -C "C:\\path" push *', answer: "refuse" }] });
+  for (const x of ['git -C "C:\\path" push origin', "git -C C:\\path push", "git -C 'C:\\path' 'push' x"]) is("refuse", run(x), quoted);
+  is("allow", run('git -C "C:\\path" log'), quoted);
+  // A quoted star in a rule doesn't turn into "anything at all".
+  is("allow", run("git add a.txt"), ctx({ commands: [...allowing("git *"), { match: 'git add "*"', answer: "refuse" }] }));
+  // Where it can't be sure what runs, a stricter rule could be meant, so "allow" isn't enough.
+  const c = ctx({ commands: [...allowing("git *"), { match: "git push", answer: "refuse" }], otherCommands: "allow" });
+  for (const x of ["git --% push", "git @nothing push", "git push # a comment", 'git "push"origin', 'git "push', ". git push", "git\u0085push"]) is("ask", run(x), c);
+  // An unquoted reading never makes an allow rule fit.
+  for (const x of ['git "log"', "git lo''g", `git '"log"'`, `"git" log`]) is("refuse", run(x), ctx({ commands: allowing("git log *") }));
+});
+
+test("characters that are literal inside quotes don't make an allowed git command ask", () => {
+  const c = ctx({ commands: allowing("git *"), otherCommands: "ask" });
+  const fine = [
+    GIT_LOG, `git branch -vv --format="%(refname:short) %(objectname:short)"`, `git commit -m "Name failing tests (1.18.38); retry & go" -m 'It costs $5, and {this} is a \`tick\`'`,
+    `git log "HEAD@{1}" -- 'a b.txt'`, `git --no-pager -C "C:\\Program Files (x86)\\x" diff --stat`, `git log --grep='it''s (done)'`, `git show "stash@{0}"`,
+  ];
+  for (const x of fine) {
+    is("allow", run(x), c);
+    is("ask", run(x), ctx({ commands: allowing("npm *"), otherCommands: "ask" }));
+    is("refuse", run(x), ctx({ commands: allowing("npm *") }));
+  }
+  is("allow", run(GIT_LOG), ctx({ commands: allowing('git -C "C:\\path" log *') }));
+  is("refuse", run(GIT_LOG), ctx({ commands: [...allowing("git *"), { match: 'git -C "C:\\path" log *', answer: "refuse" }] }));
+});
+
+test("anything that could run something else still asks, also with a rule that fits", () => {
+  const c = ctx({ commands: allowing("*"), otherCommands: "ask" });
+  is("allow", run("git log"), c);
+  const risky = [
+    // Outside quotes
+    ...[";", "&", "|", "<", ">", "(", ")", "{", "}", "\n", "\r\n", "$", "`"].map((s) => `git log "a|b" ${s} whoami`),
+    ...[";", "&", "|", ">", "$x", "`"].map((s) => `git log "a|b"${s}whoami`),
+    // What expands inside double quotes
+    'git log "$(whoami)"', 'git log "$env:KEY"', 'git log "a`"; whoami"', 'git log "a|b`n"',
+    // Quotes that don't end, or end early
+    'git log "a|b', "git log 'a|b", "git log \"a|b\" 'c", "git log \"a\u201d; whoami; \u201cb\"", "git log 'a\u2019; whoami; \u2018b'", "git log \"it\u2019s a|b\"", "git log \"a|b \u201f\"",
+    // A double quote, an empty text or a last backslash changes where the program's arguments begin
+    `git log 'a" --x "b|c'`, `git log 'a "b|c d" e'`,'git log "a"" --x ""b|c"', `git log "" "a|b"`, `git -C "C:\\a b\\" log "; x"`,
+    // PowerShell's own signs
+    'git --% log "a|b"', 'git log --% "a|b"', 'git log @x "a|b"', 'git log "a|b" # c', 'git log "a|b"c', "git log a, 'b|c'", `git log -x.y "a|b"`, `git log -x:"a|b"`, 'git log "a|b\nc"',
+    // The program
+    `"git" log "a|b"`, `'git' log "a|b"`, `gi"t" log "a|b"`, `& "git" log "a|b"`, `. git log "a|b"`, `$git log "a|b"`, `.\\git log "a|b"`, `git.cmd log "a|b"`,
+    ...["cmd /c", "powershell -Command", "powershell.exe -c", "pwsh -c", "node -e", "ssh host", "Invoke-Expression", "iex", "Start-Process", "npm run", "npx", "x.cmd", "x.bat", "gh pr create -t", "echo"].map((p) => `${p} "a&calc"`),
+    // What git runs itself
+    `git -c "alias.x=!a;b" x`, `git -c "core.pager=a|b" log`, `git --exec-path="a;b" log`, `git --config-env="a=b;c" log`, `git rebase --exec "a;b" main`, `git fetch --upload-pack "a;b" origin`, `git push --receive-pack="a;b" origin`, `git clone "ext::sh -c a|b"`,
+    `git ls-remote "ext::a;b"`, `git grep -O"a;b" x`, `git log --exec="a;b"`, `git diff --ext-diff "a|b"`, `git log "ext::a|b"`, `git submodule foreach "a;b"`, `git bisect run "a;b"`, `git config alias.x "!a;b"`, `git my-alias "a;b"`, `git "log" "a|b"`, `git -C "a|b"`,
+  ];
+  for (const x of risky) {
+    is("ask", run(x), c);
+    is("refuse", run(x), ctx({ commands: allowing("*") }));
+    assert.equal(alwaysAllow(run(x), c), null, x);
+  }
+});
+
+test("Always allow offers a quoted git command only when that then works", () => {
+  const c = ctx({ otherCommands: "ask" });
+  const offer = alwaysAllow(run(GIT_LOG), c);
+  assert.equal(offer?.label, GIT_LOG);
+  const after = { ...c, permissions: offer!.permissions };
+  is("allow", run(GIT_LOG), after);
+  is("ask", run(GIT_LOG.replace("%s", "%b")), after);
+  assert.equal(alwaysAllow(run('git log "*|x"'), c), null);
+  assert.equal(alwaysAllow(run('git "push" origin'), ctx({ commands: [{ match: "git push *", answer: "ask" }], otherCommands: "ask" })), null);
+});
+
+test("commands are split up the way Windows PowerShell really does it", { skip: process.platform !== "win32" }, () => {
+  const box = path.join(root, "parity");
+  fs.mkdirSync(box);
+  fs.writeFileSync(path.join(box, "echo.mjs"), "console.log(JSON.stringify(process.argv.slice(2)))");
+  const ask = (all: string[]): string[][] => {
+    const script = all.map((a) => `node echo.mjs ${a}`).join("\n");
+    const done = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { cwd: box, encoding: "utf8", windowsHide: true, env: { ...process.env, PATH: `${path.dirname(process.execPath)};${process.env.PATH}` } });
+    const lines = done.stdout.trim().split(/\r?\n/);
+    assert.equal(lines.length, all.length, done.stderr + done.stdout);
+    return lines.map((l) => JSON.parse(l));
+  };
+  const same = [
+    `--format="%H %an <%ae> | %cn <%ce> | %s"`, `-m "a; b & c (d) {e}" -m 'costs $5 \`x\`'`, `"push" 'origin'`, `pu''sh p"us"h`, "\u2018push\u2019 \u201corigin\u201d", `"it\u2019s a|b"`, `--grep='it''s'`, `-S"a b" "HEAD@{1}" HEAD~2 HEAD^ a..b x:y`, `-C "C:\\a b\\c" %H -5 --since=1.2 a#b a@b`,
+  ];
+  assert.deepEqual(ask(same), same.map((a) => commandWords(a)));
+  // Why these aren't trusted: the program gets something else than the text suggests.
+  const [inner, empty, slash] = ask([`'a "b c" d'`, `'' push`, `-C "C:\\a b\\" log "; x"`]);
+  assert.deepEqual(inner, ["a b", "c d"]);
+  assert.deepEqual(empty, ["push"]);
+  assert.deepEqual(slash, ["-C", 'C:\\a b" log ;', "x"]);
 });
 
 test("read-only rules keep what may be read and drop everything else", () => {

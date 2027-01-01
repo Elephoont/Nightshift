@@ -5,4 +5,5 @@
 - [x] Classify known temporary Codex errors before a turn as an outage, and keep an update's repair run to three tries.
 - [x] Cover the choice with unit tests, and dispatch, pins, continuation, conversations, plan left over and the paid opt-in with runner tests.
 - [x] Run the routing, provider, wait, start, chat, update and control test files (203 passed).
-- [ ] Verify the full preinstall and restart of 1.18.39, then archive this change.
+- [x] Verify the full preinstall and restart of 1.18.39 (348 passed, 1 skipped), and merge this change into the main spec.
+- [ ] Move this folder to the archive.

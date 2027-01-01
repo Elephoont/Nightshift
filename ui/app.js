@@ -597,7 +597,7 @@ function RulesEditor({ p, set }) {
     <${FileRules} p=${p} set=${set} />
     <small class="hint">Use a full path, or one inside its own folder. The closest folder wins. A plain name like .env* or *.pem applies in every folder and can only make things stricter. To make an exception, add the full path of that one file. Folders like .git and .vscode can make programs run code, so changing them needs a rule that names them.</small>
     <${MatchRules} title="Commands" other="Any other command" placeholder="git log *" rules=${p.commands} otherwise=${p.otherCommands} set=${(commands, otherCommands) => set({ commands, otherCommands })} />
-    <small class="hint">* stands for anything. If several rules match, the strictest wins. Commands with pipes, chaining or variables never match a rule. An allowed command isn't held to the file rules, so only allow ones you trust.</small>
+    <small class="hint">* stands for anything. If several rules match, the strictest wins. Commands with pipes, chaining or variables never match a rule. Inside quotes, characters like | and ; are fine in everyday git commands, such as git log and git commit. An allowed command isn't held to the file rules, so only allow ones you trust.</small>
     <${MatchRules} title="Websites" other="Any other website" placeholder="learn.microsoft.com" rules=${p.sites} otherwise=${p.otherSites} set=${(sites, otherSites) => set({ sites, otherSites })} />
     <small class="hint">A site includes its subdomains.</small>
     ${risks.length ? html`<div class="note" style=${{ marginTop: "16px" }}>${risks.map((r) => html`<div>${r}</div>`)}</div>` : null}`;

@@ -437,6 +437,12 @@ You set every rule yourself, per routine. Each one answers **allow**, **ask me**
 
 Each kind also has an answer for everything you didn't list. A new routine starts read-only in its own folder. **Always allow** in the inbox adds a rule for exactly that file, command or site.
 
+Nightshift reads a command the way Windows PowerShell does:
+
+- **Pipes, chains, redirects, variables and line breaks** keep a command from matching an **allow** rule. It gets your answer for **Any other command**. If that's **allow** and you have a command rule that asks or refuses, Nightshift asks.
+- **Inside quotes,** characters such as `|`, `;`, `<` and `(` are plain text in everyday git commands, so a rule for `git log *` also allows `git log --format="%an <%ae> | %s"`. In double quotes, `$` and a backtick still count as variables. This goes for `add`, `blame`, `branch`, `commit`, `describe`, `diff`, `for-each-ref`, `log`, `ls-files`, `merge-base`, `rev-list`, `rev-parse`, `shortlog`, `show`, `stash`, `status` and `tag`. In other git commands and other programs these characters keep a command from matching, because some of them run such text as code.
+- **Quotes don't get around a rule that asks or refuses.** If you refuse `git push *`, that also goes for `git "push" origin`. If you have such a rule and Nightshift can't be sure what a command runs, it asks, even if another rule allows it.
+
 A few things are fixed:
 
 - Nightshift's own data and the code that's running can't be changed by a routine, and the data can't be read either. The only ways around that are the ones you turn on: the connections for history and logs, and [updating](#updating-from-inside-nightshift). Neither can the file with your Claude sign-in.

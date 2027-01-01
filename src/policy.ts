@@ -258,6 +258,97 @@ function commandMatches(command: string, rule: MatchRule): boolean {
   return new RegExp(`^${pattern}$`, WINDOWS && rule.answer !== "allow" ? "i" : "").test(tidy(command));
 }
 
+interface Word {
+  /** What the program gets. */
+  text: string;
+  /** Only what stood outside quotes. */
+  bare: string;
+  quoted: boolean;
+}
+
+/** PowerShell takes typographic quotes for real ones. */
+const SINGLE = /['\u2018-\u201b]/;
+const DOUBLE = /["\u201c-\u201e]/;
+/** Spaces that JavaScript and PowerShell don't agree on, and characters nobody can see. */
+const UNCLEAR = /[\x00-\x08\x0e-\x1f\x7f-\x9f\u180e\u201f\ufeff]/;
+
+/**
+ * The words of one plain command, the way Windows PowerShell 5.1 reads it. Null if it isn't one, or if there's
+ * any doubt: a chain, a variable, an open quote, splatting, a comment, --%, or text stuck to a word in quotes.
+ */
+function split(command: string): Word[] | null {
+  const words: Word[] = [];
+  let word: Word | null = null;
+  let complete = false;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (SHELL_SYNTAX.test(c) || UNCLEAR.test(c)) return null;
+    if (/\s/.test(c)) {
+      word = null;
+      continue;
+    }
+    if (word && complete) return null; // 'a'b is two words in PowerShell, and "a"b may be one
+    const quote = SINGLE.test(c) ? SINGLE : DOUBLE.test(c) ? DOUBLE : null;
+    if (!word) {
+      if (c === "@" || c === "#") return null;
+      words.push((word = { text: "", bare: "", quoted: false }));
+      complete = quote !== null;
+    }
+    if (!quote) {
+      word.text += c;
+      word.bare += c;
+      continue;
+    }
+    word.quoted = true;
+    for (i++; ; i++) {
+      if (i >= command.length || UNCLEAR.test(command[i])) return null;
+      if (quote.test(command[i])) {
+        if (i + 1 >= command.length || !quote.test(command[i + 1])) break;
+        i++; // two in a row stand for one
+      } else if (quote === DOUBLE && /[$`]/.test(command[i])) return null;
+      word.text += command[i];
+    }
+  }
+  const odd = words[0]?.text === "." || words.some((w) => /^[-\u2013-\u2015]{2}%/.test(w.text));
+  return odd ? null : words;
+}
+
+/** What a program would get from this command, or null if that isn't certain. */
+export const commandWords = (command: string): string[] | null => split(command)?.map((w) => w.text) ?? null;
+
+/** Windows PowerShell doesn't escape a double quote inside an argument, so the program never sees it. */
+const unquoted = (words: Word[]) => words.map((w) => w.text).join(" ").replace(/"/g, "");
+
+function unquotedRule(match: string): string {
+  const words = split(match);
+  if (!words) return match.replace(/["'\u2018-\u201f]/g, "");
+  // A star in quotes would turn into "anything at all" without them.
+  return words.some((w) => w.quoted && /^\*+$/.test(w.text)) ? match : unquoted(words);
+}
+
+/** Git's own commands that take their arguments literally. None of these runs text from its arguments as code. */
+const LITERAL_GIT = new Set(["add", "blame", "branch", "commit", "describe", "diff", "for-each-ref", "log", "ls-files", "merge-base", "rev-list", "rev-parse", "shortlog", "show", "stash", "status", "tag"]);
+/** They have no business in those commands. Git also takes the start of an option's name. */
+const RUNS_CODE = ["--exec", "--upload-pack", "--receive-pack", "--ext-diff", "--textconv", "--open-files-in-pager"];
+const runsCode = ({ text }: Word) => text.includes("ext::") || (text.length > 3 && RUNS_CODE.some((o) => o.startsWith(text.split("=")[0])));
+
+/**
+ * Whether special characters inside the quotes of this command are certain to be plain text, for PowerShell and for
+ * the program. Other programs aren't in here, because many read their arguments as code again: cmd, node -e, ssh, and
+ * everything that's really a .cmd file, such as npm.
+ */
+function isLiteral(command: string, words: Word[]): boolean {
+  if (/[\r\n\u2018-\u201f]/.test(command)) return false;
+  // Windows PowerShell 5.1 passes these on in a way that changes where the program's arguments begin and end.
+  const clear = ({ text, bare }: Word) => text !== "" && !text.includes('"') && !/\s.*\\$/.test(text) && /^[\w.\-/\\:=+~^%!*?[\]@#]*$/.test(bare) && !/^-[^-].*[:.]/.test(bare);
+  if (!words.every(clear)) return false;
+  if (words[0].quoted || !/^git(\.exe)?$/i.test(words[0].text)) return false;
+  let at = 1;
+  while (words[at]?.text === "-C" || words[at]?.text === "--no-pager") at += words[at].text === "-C" ? 2 : 1;
+  const name = words[at];
+  return name !== undefined && !name.quoted && LITERAL_GIT.has(name.text) && !words.slice(at + 1).some(runsCode);
+}
+
 /** A site covers its subdomains too. */
 const siteMatches = (host: string, rule: string) => new RegExp(`^(?:.*\\.)?${escape(rule.toLowerCase()).replace(/\*/g, ".*")}$`).test(host);
 
@@ -267,10 +358,21 @@ function byRules(rules: MatchRule[], matches: (rule: MatchRule) => boolean, othe
 }
 
 function decideCommand(command: string, p: Permissions): Decision {
-  if (!SHELL_SYNTAX.test(command)) return byRules(p.commands, (r) => commandMatches(command, r), p.otherCommands, `Command isn't on your list: ${command}`);
+  const words = split(command);
+  const stricter = p.commands.filter((r) => r.answer !== "allow");
+  const plain = !SHELL_SYNTAX.test(command) || (words !== null && isLiteral(command, words));
   // A chained command could hide one you've restricted, so it never matches a rule.
   const reason = `Command chains, redirects or expands variables: ${command}`;
-  return p.commands.some((r) => r.answer !== "allow") ? unsure(p.otherCommands, reason) : answer(p.otherCommands, reason);
+  const asWritten = plain
+    ? byRules(p.commands, (r) => commandMatches(command, r), p.otherCommands, `Command isn't on your list: ${command}`)
+    : stricter.length ? unsure(p.otherCommands, reason) : answer(p.otherCommands, reason);
+  if (!stricter.length) return asWritten;
+
+  // Quotes could hide one too: git "push" is git push. This only ever makes the answer stricter.
+  if (!words) return asWritten.action === "allow" ? answer("ask", `Can't be sure what this runs, and you've restricted some commands: ${command}`) : asWritten;
+  const bare = unquoted(words);
+  const hit = stricter.filter((r) => [r.match, unquotedRule(r.match)].some((match) => commandMatches(bare, { ...r, match })));
+  return strictest([...hit.map((r) => answer(r.answer, `Your rule "${r.match}"`)), asWritten]);
 }
 
 function decideSite(address: string, p: Permissions): Decision {
@@ -370,7 +472,7 @@ export function describe(ctx: Pick<PolicyContext, "permissions" | "folder">): st
     `  - Anywhere else: ${both(p.elsewhere)}`,
     ...list("Shell commands (* is a wildcard)", p.commands, "Any other command", p.otherCommands),
     ...list("Websites", p.sites, "Any other site", p.otherSites),
-    "- Run one plain command at a time. Pipes, redirects, chaining and variables don't match the rules above.",
+    "- Run one plain command at a time. Pipes, redirects, chaining and variables don't match the rules above. Characters such as ; | & < > ( ) { } are fine inside quotes, but only in everyday git commands such as log, show, diff, branch, tag, add and commit. In double quotes, $ and backticks still count as variables. Line breaks and double quotes inside an argument never match.",
     `- To see what files there are, use \`${ownTool("list_files")}\`. To search inside them, use \`${ownTool("search_files")}\`.`,
     "- If a call is refused, don't retry it or look for a way around it. Carry on and mention it in your report.",
     ...(asks ? ["- Anything that needs approval pauses the run, possibly for a long time, so only do it if the task needs it."] : []),
