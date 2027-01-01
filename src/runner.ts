@@ -924,7 +924,10 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (!loaded.ok) throw new Error(`The routine's settings have a problem. ${loaded.problems.join(" ")}`);
       routine = loaded.routine;
       const { limits } = routine;
-      if (this.#choice(routine) === "auto") await this.#d.codex?.fresh();
+      if (this.#choice(routine) === "auto") {
+        await this.#d.codex?.fresh();
+        if (active.ending) throw new Error("Stopped.");
+      }
       provider = this.#pick(routine, run);
       if (run.trigger === "spare" && this.#choice(routine) === "auto" && !spareNow(currentPlan(db, Date.now(), provider))) {
         active.ending = { status: "stopped", reason: "No spare window remains." };

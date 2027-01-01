@@ -358,11 +358,17 @@ describe("Discord", { skip, timeout: 420_000 }, () => {
     const id = await create("Sender", `${steps.join(" ")} ${report("Sent them")}`, { folder: project, connections: ["discord"], permissions: rules });
     const from = api.requests.length;
     const { id: run } = await app.api("POST", `/routines/${id}/run`);
-    const asked = (not?: Sent) => until("the question", () => discord.sent.find((m) => m !== not && m.content.includes("Sender wants to send you a file on Discord") && m.buttons.length > 0));
-    const first = await asked();
+    const isFileApproval = (m: Sent) => m.content.includes("Sender wants to send you a file on Discord");
+    const first = await message("the first file approval", (m) => isFileApproval(m) && m.buttons.length > 0);
     assert.ok(first.content.includes(far));
+    const firstApproval = first.buttons[0].custom_id;
     discord.press(first.buttons[1].custom_id);
-    const second = await asked(first);
+    await until("the first file approval to be refused", () => first.buttons.length === 0 && first.content.endsWith("**Refused.**"));
+
+    // Both prompts describe the same file. A second post can still represent the first approval.
+    const second = await message("a different file approval", (m) =>
+      isFileApproval(m) && m.buttons.some((b) => b.custom_id.endsWith(":yes") && b.custom_id !== firstApproval));
+    assert.ok(second.content.includes(far));
     discord.press(second.buttons[0].custom_id);
     const ended = await app.ended(run);
     assert.deepEqual([ended.status, ended.blocked], ["succeeded", 1], JSON.stringify(ended));

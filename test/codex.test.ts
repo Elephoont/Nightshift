@@ -224,6 +224,70 @@ const skip = !exe && "Codex isn't on this PC";
 
 test("the check of a new version finds nothing wrong with this one", { skip, timeout: 120_000 }, () => probeCodex(exe!));
 
+for (const { trigger, used, shutdown } of [
+  { trigger: "spare", used: 0.95, shutdown: false },
+  { trigger: "spare", used: 0.2, shutdown: false },
+  { trigger: "spare", used: 0.95, shutdown: true },
+  { trigger: "spare", used: 0.2, shutdown: true },
+  { trigger: "manual", used: 0.2, shutdown: false },
+] as const) {
+  test(`Automatic ${trigger} run honors ${shutdown ? "shutdown" : "stop"} during quota refresh (usage ${used})`, { timeout: 30_000 }, async (t) => {
+    const paths = tempPaths();
+    const db = new Db(paths.db);
+    const routines = new Routines(paths);
+    const openai = await startMockOpenAi();
+    const previousEndpoint = process.env.NIGHTSHIFT_TEST_CODEX;
+    process.env.NIGHTSHIFT_TEST_CODEX = openai.url;
+    const codex = new CodexAccount(paths.codex, () => {}, () => {});
+    const signedIn = { ...codex.state, signedIn: true };
+    t.mock.getter(codex, "state", () => signedIn);
+    const now = Date.now();
+    const quota = (used: number) => savePlan(db, {
+      at: now, status: "allowed", type: null, resetsAt: null,
+      windows: [{ name: "five_hour", used, resetsAt: now + hour / 2 }],
+    }, "codex");
+    const refreshing = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<void>();
+    t.mock.method(codex, "fresh", async () => {
+      refreshing.resolve();
+      await refresh.promise;
+      quota(used);
+    });
+    const runner = new Runner({ paths, db, routines, codex } as RunnerDeps);
+    try {
+      const { id } = routines.create({ name: "Stopped Automatic", provider: "auto", permissions: permissions() }, "[[say:unexpected launch]]");
+      const gap = `spare:${id}`;
+      if (trigger === "spare") db.setSetting(gap, String(now - 11 * hour));
+      const previousGap = db.setting(gap);
+      quota(0.2);
+      const run = runner.queue(id, trigger);
+      assert.ok(run);
+      await refreshing.promise;
+      const ending = shutdown ? runner.shutdown() : runner.stop(run.id);
+      refresh.resolve();
+      await ending;
+
+      const ended = await until("the Automatic run to end", () => {
+        const current = db.run(run.id);
+        return current?.endedAt ? current : null;
+      }, 10_000);
+      assert.deepEqual([ended.status, ended.error], shutdown
+        ? ["interrupted", "The app was closed during this run."]
+        : ["stopped", null]);
+      assert.equal(ended.provider, null, "the run stops before assigning a provider");
+      assert.equal(openai.requests.length, 0);
+      assert.equal(db.setting(gap), previousGap);
+    } finally {
+      refresh.resolve();
+      await runner.shutdown();
+      db.close();
+      await openai.close();
+      if (previousEndpoint === undefined) delete process.env.NIGHTSHIFT_TEST_CODEX;
+      else process.env.NIGHTSHIFT_TEST_CODEX = previousEndpoint;
+    }
+  });
+}
+
 test("withdrawn Automatic spare quota leaves the next scheduler tick eligible", { skip, timeout: 150_000 }, async (t) => {
   const paths = tempPaths();
   const db = new Db(paths.db);

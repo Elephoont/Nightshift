@@ -2,6 +2,11 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.16
+
+- An **Automatic** run that's stopped while Nightshift is still checking what's left of the plans keeps the real reason it stopped. If it was a **Plan left over** run, it doesn't use up its **At most once every** interval either. The same goes for Nightshift closing at that moment. See [`src/runner.ts`](../src/runner.ts).
+- The first try to install this version stalled in a Discord file approval test. The test was changed, and the second try passed.
+
 ## 1.18.15
 
 - A run that Nightshift starts to fix a failed update always gets the details of the failure. Before, another run of the same routine that was already waiting could use them up first. See [`src/updates.ts`](../src/updates.ts) and [`src/prompt.ts`](../src/prompt.ts).
