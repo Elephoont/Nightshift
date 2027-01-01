@@ -633,6 +633,7 @@ export function createServer(d: ServerDeps): Hono {
     "/paths.js": "ui/paths.js",
     "/schedule.js": "ui/schedule.js",
     "/chart.js": "ui/chart.js",
+    "/providers.js": "ui/providers.js",
     "/style.css": "ui/style.css",
     "/icon.svg": "ui/icon.svg",
     "/preact.js": "node_modules/htm/preact/standalone.module.js",

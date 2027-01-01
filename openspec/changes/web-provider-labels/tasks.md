@@ -1,0 +1,6 @@
+- [x] Scope provider attribution to web run, routine and plan views.
+- [x] Implement shared labels and bundled icons.
+- [x] Check `ui/app.js` syntax and add recorded, queued and legacy provider cases for preinstall.
+- [ ] Verify the routine form for new, edit and copy, including the inherited provider and spare-plan notice.
+- [ ] Verify queued Automatic runs and provider-bound continuations in preinstall.
+- [ ] Verify the full preinstall and idle update for 1.18.28.

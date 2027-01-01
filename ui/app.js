@@ -1,6 +1,7 @@
 import { html, render, useEffect, useRef, useState } from "/preact.js";
 import { Markdown } from "/markdown.js";
 import { DaysChart } from "/chart.js";
+import { providerChoiceLabel, providerChoices, providerInfo, runProvider } from "/providers.js";
 import { DAYS, describeStart, parseSchedule, toCron } from "/schedule.js";
 
 // Talking to the app
@@ -73,7 +74,7 @@ function took(run) {
 const count = (n) => (n >= 999_500 ? `${Number((n / 1_000_000).toFixed(n < 99_950_000 ? 1 : 0)).toLocaleString()}M` : n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString());
 const spent = (x) => count(x.used ?? x.tokensIn + x.tokensOut);
 
-/** Claude couldn't be reached or your plan is used up, so it's waiting. */
+/** A queued run with a deadline before it can retry. */
 const retrying = (run) => run.status === "queued" && !!run.notBefore;
 const Status = ({ run }) => html`<span class="status ${retrying(run) ? "waiting" : run.status}">${retrying(run) ? `Goes on ${when(run.notBefore).replace(/^Today /, "at ")}` : STATUS[run.status]}</span>`;
 const Problems = ({ list }) => list?.length ? html`<div class="note bad" role="alert">${list.length === 1 ? list[0] : html`<ul>${list.map((p) => html`<li>${p}</li>`)}</ul>`}</div>` : null;
@@ -473,7 +474,7 @@ function Controls() {
     setBusy(false);
     if (done) toast(done.said);
   };
-  return html`<h2>What Claude changed</h2>
+  return html`<h2>What agents changed</h2>
     ${(all ? c.changes : c.changes.slice(0, 5)).map((x) => html`<div class="card item" key=${x.id}>
       <div>
         <div class="title">${MADE_BY_AGENT[x.kind]} ${x.routineName}</div>
@@ -507,7 +508,7 @@ function Routines({ state }) {
       ? shown.map((r) => html`<div class="card item" key=${r.id}>
           <div>
             <div class="title"><a href="#/routines/${r.id}">${r.name}</a></div>
-            <div class="small soft">${r.problems.length ? r.problems[0] : describeStart(r)}${r.createdBy ? `. Created by ${r.creatorName ?? "a deleted routine"}` : ""}${last(r.lastRun)}</div>
+            <div class="small soft">${r.problems.length ? r.problems[0] : html`${describeStart(r)} · <${ProviderLabel} provider=${r.provider ?? state.codex.provider} />`}${r.createdBy ? `. Created by ${r.creatorName ?? "a deleted routine"}` : ""}${last(r.lastRun)}</div>
           </div>
           ${line(r)}
         </div>`)
@@ -609,7 +610,7 @@ function Memory({ id, memory }) {
     <div class="row" style=${{ marginTop: "8px" }}><button class="main" onClick=${save}>Save memory</button><button onClick=${() => setDraft(null)}>Cancel</button></div>`;
 }
 
-function RoutineView({ id }) {
+function RoutineView({ id, state }) {
   const [r, error] = useData(`/routines/${id}`);
   if (!r) return html`<${Missing} error=${error} />`;
   const running = r.runs.find(active);
@@ -632,7 +633,8 @@ function RoutineView({ id }) {
     ${!r.approved && html`<div class="note item"><span>${r.creatorName ?? "Another routine"} suggested this. It can't run until you approve it.</span><button class="main" onClick=${() => act("POST", `/routines/${id}/approve`)}>Approve</button></div>`}
     ${r.notes.length ? html`<div class="note">${r.notes.map((n) => html`<div>${n}</div>`)}</div>` : null}
     ${r.paused && html`<div class="note item"><span>${r.paused}</span><button onClick=${() => act("POST", `/routines/${id}/resume`)}>Resume</button></div>`}
-    <p>${describeStart(r)}${r.enabled ? "" : " (turned off, so only when you start it)"}${r.nextRun && !r.paused ? `. Next: ${when(r.nextRun)}` : ""}<br />
+    <p>Provider: <${ProviderLabel} provider=${r.provider ?? state.codex.provider} /><br />
+      ${describeStart(r)}${r.enabled ? "" : " (turned off, so only when you start it)"}${r.nextRun && !r.paused ? `. Next: ${when(r.nextRun)}` : ""}<br />
       ${r.followers.length ? html`When it finishes, it starts ${r.followers.map((f, i) => html`${i ? ", " : ""}<a href="#/routines/${f.id}">${f.name}</a>`)}.<br />` : null}
       <span class="soft">Works in <code>${r.folderPath}</code>${r.approved && r.createdBy ? `. Created by ${r.creatorName ?? "a routine you've deleted"}` : ""}</span></p>
     ${r.address && html`<div class="card"><b>Its address for other programs</b><p class="small">Opening it starts the routine. Anyone who has it can do that, so treat it like a password. You can add <code>&text=</code> with something to pass on, or send text to it with POST.</p>
@@ -642,7 +644,7 @@ function RoutineView({ id }) {
     ${r.approved && html`<h2>Memory</h2><${Memory} id=${id} memory=${r.memory} />
     <h2>Leave it a note</h2><${ReplyBox} routineId=${id} about="A note from you" />
     <h2>Runs</h2>${r.usage?.perRun ? html`<p>One run usually takes about ${count(r.usage.perRun)} tokens. This month it used ${spent(r.usage)}${r.usage.expected ? `, and probably ${count(r.usage.used + r.usage.expected)} by the end of it` : ""}. <a href="#/usage">See all usage</a></p>` : null}
-    <${RunTable} runs=${r.runs} />`}`;
+    <${RunTable} runs=${r.runs} state=${state} />`}`;
 }
 
 const Copy = ({ text, label }) => html`<div class="copy"><span class="small soft">${label}</span><code>${text}</code><button type="button" onClick=${() => navigator.clipboard.writeText(text).then(() => toast("Copied."), () => toast("Couldn't copy it. Select the text instead."))}>Copy</button></div>`;
@@ -763,7 +765,7 @@ function RoutineForm({ id, initial, state, draft }) {
         </div>
         <div class="row small" style=${{ margin: "0 0 14px 24px" }}>${[["issues", "New issues"], ["pulls", "New pull requests"], ["failures", "Failed builds"]].map(([key, label]) => html`<label><input type="checkbox" checked=${f.github.events.includes(key)} onChange=${(e) => github({ events: e.target.checked ? [...f.github.events, key] : f.github.events.filter((x) => x !== key) })} /> ${label}</label>`)}</div>`}
         <${Check} checked=${f.onSpare} set=${(onSpare) => set({ onSpare })} label="When there's plan left over" hint="For work that can wait. It runs in the last hour of your 5-hour limit or the last day of your weekly one, if enough is left and nothing else is running. It stops at 80% of the 5-hour limit and 90% of the weekly one." />
-        ${f.onSpare && html`<div class="cols"><${Field} label="At most once every" hint="Hours"><input type="number" min="1" value=${f.spare.gapHours} onInput=${(e) => set({ spare: { gapHours: e.target.valueAsNumber } })} /><//></div>${["antigravity", "gemini"].includes(f.provider ?? state.codex.provider) && html`<div class="note">This never starts it on ${PROVIDERS[f.provider ?? state.codex.provider]}, which doesn't tell Nightshift how much is left. Pick Claude, Codex or Automatic under Who does the work, or another way to start it.</div>`}`}
+        ${f.onSpare && html`<div class="cols"><${Field} label="At most once every" hint="Hours"><input type="number" min="1" value=${f.spare.gapHours} onInput=${(e) => set({ spare: { gapHours: e.target.valueAsNumber } })} /><//></div>${["antigravity", "gemini"].includes(f.provider ?? state.codex.provider) && html`<div class="note">This never starts it on ${providerChoiceLabel(f.provider ?? state.codex.provider)}, which doesn't tell Nightshift how much is left. Pick Claude, Codex or Automatic under Who does the work, or another way to start it.</div>`}`}
         <${Check} checked=${f.web} set=${(web) => set({ web })} label="When another program asks" hint="For scripts, a Stream Deck or home automation. You find its address on the routine's page once it's saved." />
         ${byItself ? html`<${Check} checked=${f.enabled} set=${(v) => set({ enabled: v })} label="Turned on" hint="If not, it only runs when you start it." />` : html`<small class="hint">As it is now, it only runs when you start it.</small>`}
       </fieldset>
@@ -790,7 +792,7 @@ function RoutineForm({ id, initial, state, draft }) {
       </fieldset>
 
       <fieldset><legend>Who does the work</legend>
-        <${Field} label="Provider" hint="The same permissions apply. Codex sends routine data to OpenAI. Antigravity and Gemini send it to Google. Antigravity uses your Google plan, and Gemini an API key that can cost extra."><select value=${f.provider ?? ""} onChange=${(e) => set({ provider: e.target.value || null })}><option value="">The one in Settings (${PROVIDERS[state.codex.provider]})</option>${Object.entries(PROVIDERS).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+        <${Field} label="Provider" hint="The same permissions apply. Codex sends routine data to OpenAI. Antigravity and Gemini send it to Google. Antigravity uses your Google plan, and Gemini an API key that can cost extra."><select value=${f.provider ?? ""} onChange=${(e) => set({ provider: e.target.value || null })}><option value="">The one in Settings (${providerChoiceLabel(state.codex.provider)})</option>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
         ${f.provider === "codex" && state.codex.account.signedIn !== true && html`<div class="note">Codex isn't signed in for Nightshift yet. You can do that under <a href="#/settings">Settings</a>. What you've filled in here is kept.</div>`}
         ${f.provider === "antigravity" && state.antigravity.account.signedIn !== true && html`<div class="note">Antigravity isn't signed in yet. You can do that under <a href="#/settings">Settings</a>. What you've filled in here is kept.</div>`}
         <${ModelField} value=${f.model} set=${(model) => set({ model })} models=${modelsFor(f.provider ?? state.codex.provider, state)} blank="The one in Settings" hint="You can also enter the exact ID of a model. A model of Claude's only counts when Claude does the work, and one of OpenAI's only with Codex." />
@@ -837,14 +839,15 @@ function EditRoutine({ id, state, copy }) {
 
 // Runs
 
-function RunTable({ runs, names }) {
+function RunTable({ runs, names, state }) {
   if (!runs.length) return html`<p class="soft">No runs yet.</p>`;
   return html`<div class="scroll"><table>
-    <tr>${names && html`<th>Routine</th>`}<th>Started</th><th>Result</th><th>Took</th><th>Tokens</th></tr>
+    <tr>${names && html`<th>Routine</th>`}<th>Started</th><th>Result</th><th>Provider</th><th>Took</th><th>Tokens</th></tr>
     ${runs.map((r) => html`<tr key=${r.id}>
       ${names && html`<td><a href="#/runs/${r.id}">${r.routineName}</a></td>`}
       <td class="nowrap">${names ? when(r.createdAt) : html`<a href="#/runs/${r.id}">${when(r.createdAt)}</a>`}</td>
       <td><${Status} run=${r} />${r.headline || r.error ? html`<div class="small soft">${r.status === "succeeded" ? r.headline : (r.error ?? r.headline)}</div>` : null}</td>
+      <td><${ProviderLabel} provider=${runProvider(r, configuredProvider(r, state))} /></td>
       <td class="nowrap">${took(r)}</td><td class="nowrap">${spent(r)}</td>
     </tr>`)}
   </table></div>`;
@@ -858,7 +861,7 @@ function Runs({ state }) {
   return html`<div class="head"><h1>Runs</h1></div>
     ${state.runs.length > 0 && html`<div class="find"><select aria-label="Routine" value=${routine} onChange=${(e) => setRoutine(e.target.value)}><option value="">Every routine</option>${names.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select>
       <label class="small"><input type="checkbox" checked=${trouble} onChange=${(e) => setTrouble(e.target.checked)} /> Only ones that didn't finish</label></div>`}
-    ${shown.length || !state.runs.length ? html`<${RunTable} runs=${shown} names />` : html`<p class="soft">None of the last ${state.runs.length} runs.</p>`}
+    ${shown.length || !state.runs.length ? html`<${RunTable} runs=${shown} names state=${state} />` : html`<p class="soft">None of the last ${state.runs.length} runs.</p>`}
     ${state.runs.length === 100 && html`<p class="small soft">These are the last 100 runs. A routine's own page shows more of its runs.</p>`}`;
 }
 
@@ -877,7 +880,7 @@ function LogEntry({ e }) {
   return html`<li><time>${time}</time><div>${body}</div></li>`;
 }
 
-function RunView({ id }) {
+function RunView({ id, state }) {
   const [r, error] = useData(`/runs/${id}`);
   if (!r) return html`<${Missing} error=${error} />`;
   const resend = async () => {
@@ -885,7 +888,7 @@ function RunView({ id }) {
     if (run) go(`/runs/${run.id}`);
   };
   const [startedBy, ...note] = (r.trigger === "agent" && r.cause ? r.cause : "").split("\n");
-  const facts = [startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), r.provider === "gemini" ? `Gemini, ${r.model}` : r.provider === "antigravity" ? `Antigravity, ${r.model}` : r.provider === "codex" ? `Codex, ${r.model}` : r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
+  const facts = [startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), html`<${ProviderLabel} provider=${runProvider(r, configuredProvider(r, state))} />`, (r.provider || !active(r)) && r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
   return html`<a class="back" href="#/routines/${r.routineId}">${r.routineName}</a>
     <div class="head"><h1>${r.headline ?? r.routineName}</h1><${Status} run=${r} />
       ${active(r) ? html`<button class="danger" onClick=${() => act("POST", `/runs/${id}/stop`)}>Stop</button>` : !inChat(r) && r.routineExists && (r.reply ? html`<button onClick=${resend}>Send reply again</button>` : html`<button onClick=${() => startRun(r.routineId)}>Run again</button>`)}
@@ -909,7 +912,15 @@ function RunView({ id }) {
 
 // Settings
 
-const PROVIDERS = { claude: "Claude", codex: "Codex (OpenAI)", antigravity: "Antigravity (your Google plan)", gemini: "Gemini (Google API key)", auto: "Automatic" };
+function configuredProvider(run, state) {
+  const routine = state.routines.find((r) => r.id === run.routineId);
+  return routine && !routine.problems.length ? routine.provider ?? state.codex.provider : null;
+}
+
+function ProviderLabel({ provider }) {
+  const { name, icon } = providerInfo(provider);
+  return html`<span class="provider-label"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${icon} /></svg> ${name}</span>`;
+}
 const modelsFor = (provider, { claude, codex, gemini, antigravity }) => provider === "gemini" ? gemini.models : provider === "antigravity" ? antigravity.account.models.filter((m) => m.startsWith("gemini-")) : [...(provider === "codex" ? [] : claude.models), ...(provider === "claude" ? [] : codex.account.models), ...(provider === "auto" && gemini.auto ? gemini.models : [])];
 
 const ModelField = ({ value, set, models, blank, id = "models", hint = "A short name means the newest one of its kind. You can also enter the exact ID of a model." }) => html`<${Field} label="Model" hint=${hint}><input list=${id} value=${value ?? ""} placeholder=${blank} onInput=${(e) => set(e.target.value.trim() || null)} /><datalist id=${id}>${models.map((m) => html`<option value=${m}></option>`)}</datalist><//>`;
@@ -917,9 +928,9 @@ const ModelField = ({ value, set, models, blank, id = "models", hint = "A short 
 const WINDOWS = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly limit for Opus", seven_day_sonnet: "Weekly limit for Sonnet" };
 
 /** What Anthropic or OpenAI said about your plan with the last answer. It covers everything you do with it. */
-function PlanCard({ plan, name = "Claude" }) {
+function PlanCard({ plan, provider }) {
   if (!plan?.windows.length) return null;
-  return html`<div class="card"><b>Your ${name} plan</b>
+  return html`<div class="card"><b>Your <${ProviderLabel} provider=${provider} /> plan</b>
     ${plan.windows.map((w) => html`<div class="plan" key=${w.name}><span>${WINDOWS[w.name] ?? w.name.replaceAll("_", " ")}</span><meter min="0" max="1" low="0.75" high="0.95" optimum="0" value=${w.used}></meter><span class="small">${Math.round(w.used * 100)}% used, starts again ${when(w.resetsAt).replace(/^(Today|Tomorrow)/, (d) => d.toLowerCase())}</span></div>`)}
     <div class="small soft">Includes what you use yourself. From the last answer to a routine, ${when(plan.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.</div></div>`;
 }
@@ -947,7 +958,7 @@ function ClaudeAccount({ claude }) {
         ${a.path && !a.signedIn && html`<div class="small">Opens the CLI's own sign-in in a window. The Claude desktop app has a separate one, so being signed in there isn't enough. Nightshift doesn't see your password or the sign-in itself.</div>`}
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
-    <${PlanCard} plan=${claude.plan} />
+    <${PlanCard} plan=${claude.plan} provider="claude" />
     <${ModelField} value=${f.model} set=${(model) => setF({ ...f, model })} models=${claude.models} blank="Whatever your plan starts with" />
     <div class="cols">
       <${Field} label="Runs at the same time" hint="Up to 5"><input ...${number("runsAtOnce", 1)} /><//>
@@ -977,8 +988,8 @@ function CodexAccount({ codex }) {
         ${a.path && !a.signedIn && html`<div class="small">Opens Codex's own sign-in in a window and your browser. Nightshift has a separate one, so being signed in to Codex elsewhere isn't enough, and your own Codex settings don't change. Nightshift doesn't see your password.</div>`}
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
-    <${PlanCard} plan=${codex.plan} name="Codex" />
-    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic compares Claude and Codex limits. Antigravity only works when you pick it, and a Gemini API key is a separate opt-in fallback below."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${Object.entries(PROVIDERS).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+    <${PlanCard} plan=${codex.plan} provider="codex" />
+    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic compares Claude and Codex limits. Antigravity only works when you pick it, and a Gemini API key is a separate opt-in fallback below."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
     ${codex.provider === "codex" && a.signedIn === false && html`<div class="note bad">Routines can't run on Codex until you've signed in.</div>`}
     <${ModelField} id="codex-models" value=${model} set=${setModel} models=${a.models} blank="Codex's own default" hint="For runs on Codex." />
     <button class="main" onClick=${async () => (await save({ codexModel: model })) && toast("Saved.")}>Save model</button>`;
@@ -1286,8 +1297,8 @@ function Usage({ state }) {
       <div class="card"><div class="small soft">${before}</div><b>${count(u.previous)}</b><div class="small soft">${u.since > u.before ? `tokens since ${new Date(u.since).toLocaleDateString([], { day: "numeric", month: "long" })}` : next ? "tokens" : "tokens in total"}</div></div>
     </div>
     ${u.overLimit && html`<div class="note">Your routines will probably go over your limit of ${count(u.overLimit)} tokens a day. Once they're there, none starts until the next day. You can change the limit under <a href="#/settings">Settings</a>.</div>`}
-    <${PlanCard} plan=${state.claude.plan} />
-    <${PlanCard} plan=${state.codex.plan} name="Codex" />
+    <${PlanCard} plan=${state.claude.plan} provider="claude" />
+    <${PlanCard} plan=${state.codex.plan} provider="codex" />
     ${u.tips?.length > 0 && html`<div class="card"><b>Worth a look</b>${u.tips.map((t) => html`<p class="small" key=${t.id + t.text}><a href="#/routines/${t.id}">${t.name}</a>: ${t.text}</p>`)}
       <div class="small soft">From each routine's last 5 runs. Nightshift works this out itself, so it uses no tokens.</div></div>`}
     <div class="card"><${DaysChart} days=${u.days} count=${count} label=${`Tokens per day. ${count(u.used)} used so far, ${whole(u)} expected by ${lastDay}. The same numbers are in the table below.`} />
@@ -1300,7 +1311,7 @@ function Usage({ state }) {
     ${!next && html`<p class="small soft">Read ${count(u.tokensIn)}, of which ${count(u.tokensCached)} from the cache. Written ${count(u.tokensOut)}.</p>`}
     <h2>Where the numbers come from</h2>
     <p class="small soft">${young ? html`<b>Nightshift hasn't been running for a week yet, so what it expects is still a rough guess.</b> ` : ""}What's expected is what a routine's last 10 runs took on average, times the runs its schedule has left, as if this PC stays on. Runs you start yourself, your replies and runs set off by files are assumed to go on as in the last four weeks.</p>
-    <p class="small soft">These are the tokens of your routines only, also of runs that failed. Claude sends the whole conversation again with every step, so most of what it reads is the same text from the cache, which counts for much less.</p>
+    <p class="small soft">These totals include routine runs from all providers, including runs that failed. Providers account for cached tokens differently.</p>
     </div>`;
 }
 
@@ -1313,9 +1324,9 @@ function Page({ route, state }) {
   if (view === "routines") {
     if (id === "new") return html`<${NewRoutine} key=${`new ${action ?? ""} ${extra ?? ""}`} from=${action} copyOf=${extra} state=${state} />`;
     if (action === "edit") return html`<${EditRoutine} key=${id} id=${id} state=${state} />`;
-    return id ? html`<${RoutineView} key=${id} id=${id} />` : html`<${Routines} state=${state} />`;
+    return id ? html`<${RoutineView} key=${id} id=${id} state=${state} />` : html`<${Routines} state=${state} />`;
   }
-  if (view === "runs") return id ? html`<${RunView} key=${id} id=${id} />` : html`<${Runs} state=${state} />`;
+  if (view === "runs") return id ? html`<${RunView} key=${id} id=${id} state=${state} />` : html`<${Runs} state=${state} />`;
   if (view === "chat") return id ? html`<${Conversation} key=${id} id=${id} />` : html`<${Chats} />`;
   if (view === "ideas") return html`<${Ideas} state=${state} />`;
   if (view === "usage") return html`<${Usage} state=${state} />`;
@@ -1367,7 +1378,7 @@ function App() {
       ${gone ? html`<${Problems} list=${[gone]} />` : error && state && html`<${Problems} list=${error.problems} />`}
       ${state?.paused && html`<div class="note">Everything is paused. Runs in progress will finish, but nothing new starts.</div>`}
       ${account && !codexWorks && view !== "settings" && (account.signedIn === false || account.missing) && html`<div class="note bad item"><span>${account.path ? "The Claude CLI isn't signed in" : "The Claude CLI isn't on this PC"}, so routines can't run.</span><a class="button" href="#/settings">${account.path ? "Sign in" : "See Settings"}</a></div>`}
-      ${plan?.blockedUntil && html`<div class="note">Your Claude plan's usage limit is used up. ${codexWorks ? "Routines that run on Claude" : "Routines"} go on by themselves ${when(plan.blockedUntil).replace(/^Today /, "at ")}.</div>`}
+      ${plan?.blockedUntil && html`<div class="note">Your Claude plan's usage limit is used up. Routines waiting for Claude quota can retry ${when(plan.blockedUntil).replace(/^Today /, "at ")}.</div>`}
       ${state ? html`<${Page} route=${route} state=${state} />` : html`<${Missing} error=${error} />`}
     </main>
     ${message && html`<div id="toast" role="status">${message}</div>`}

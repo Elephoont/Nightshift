@@ -2,14 +2,28 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.28
+
+- The form for creating, editing or copying a routine works again. In 1.18.27 it failed with an error, because it still used a list of provider names that had moved to another file. See [`ui/app.js`](../ui/app.js) and [the new test](../test/provider-labels.test.ts).
+- A queued run on **Automatic** shows **Automatic**, also if a provider was already tried. Before, it could keep showing that provider while another one might do the work. A run that was cut off halfway and carries on still shows its recorded provider.
+- A running run without a recorded provider shows **Provider unknown**, like an ended one. Before, it showed the routine's current choice. See [the draft spec](../openspec/changes/web-provider-labels/specs/provider-display/spec.md) and [`ui/providers.js`](../ui/providers.js).
+
+## 1.18.27
+
+Known problem: the form for creating, editing or copying a routine doesn't work in this version. 1.18.28 fixes it.
+
+- Lists of runs, a run's own page, the list of routines and a routine's page show the provider by name with a small icon. So do the Claude and Codex plan cards under **Settings** and **Usage**. The icons come with Nightshift.
+- A run shows the provider that was recorded for it. One that's queued or starting and has none yet shows the routine's current choice, such as **Automatic**. An ended run without a recorded provider shows **Provider unknown**. See [the draft spec](../openspec/changes/web-provider-labels/specs/provider-display/spec.md), [`ui/providers.js`](../ui/providers.js) and [`ui/app.js`](../ui/app.js).
+- The explanation under **Usage** says that the totals cover routine runs from all providers, and that providers count cached tokens differently. Before, it only described Claude.
+
 ## 1.18.26
 
-- If Nightshift couldn't find out whether Codex is signed in, for example while the PC was starting up, it now asks again while a run on **Automatic** waits for a usage limit. It leaves at least 2 minutes between tries. Once Codex turns out to be ready and has room, the run can start there. Before, it could wait for Claude's limit to reset. This applies to the same runs as the change in 1.18.25, and only if Codex has been used in Nightshift before. See [the draft spec](../openspec/changes/reconsider-automatic-quota-waits/specs/run-waits/spec.md), [`src/runner.ts`](../src/runner.ts) and [`src/codex.ts`](../src/codex.ts).
+- If Nightshift couldn't find out whether Codex is signed in, for example while the PC was starting up, it now asks again while a run on **Automatic** waits for a usage limit. It leaves at least 2 minutes between tries. Once Codex turns out to be ready and has room, the run can start there. Before, it could wait for Claude's limit to reset. This applies to the same runs as the change in 1.18.25, and only if Codex has been used in Nightshift before. See [the run waits spec](../openspec/specs/run-waits/spec.md), [`src/runner.ts`](../src/runner.ts) and [`src/codex.ts`](../src/codex.ts).
 - When a routine checks your limits before it starts another one, the part about Codex now says Codex. Before, it described that use as Claude's. See [`src/start.ts`](../src/start.ts).
 
 ## 1.18.25
 
-- A run on **Automatic** that Nightshift started by itself and that waits for a usage limit now starts as soon as another provider it may use is ready and has room. Before, it could wait for Claude's limit to reset while Codex was free, for example after a restart. Runs that wait for a time a routine chose, belong to one provider or were cut off halfway still wait as before. See [the draft spec](../openspec/changes/reconsider-automatic-quota-waits/specs/run-waits/spec.md) and [`src/runner.ts`](../src/runner.ts).
+- A run on **Automatic** that Nightshift started by itself and that waits for a usage limit now starts as soon as another provider it may use is ready and has room. Before, it could wait for Claude's limit to reset while Codex was free, for example after a restart. Runs that wait for a time a routine chose, belong to one provider or were cut off halfway still wait as before. See [the run waits spec](../openspec/specs/run-waits/spec.md) and [`src/runner.ts`](../src/runner.ts).
 - A run that waits in the queue because a limit is used up says whose limit it is, such as "Claude's usage limit is used up."
 
 ## 1.18.24

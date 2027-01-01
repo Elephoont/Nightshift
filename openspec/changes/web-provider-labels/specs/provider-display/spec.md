@@ -1,0 +1,11 @@
+## ADDED Requirements
+
+### Requirement: Display the provider in the web app
+
+Nightshift SHALL display a provider label with a bundled icon in run history, routine summaries and provider plan cards. Running and finished runs SHALL display the stored provider or Provider unknown if there is no recognized provider. A queued Automatic run SHALL display Automatic even after a provider attempt, unless it is carrying on with a stored provider. An unassigned queued run SHALL display the current configured provider choice. Routine summaries SHALL reflect the routine override or the app default.
+
+#### Scenario: Routine form displays the configured provider
+
+- **WHEN** a user opens the form to create, edit or copy a routine
+- **THEN** the inherited provider option displays the Settings choice with its full name
+- **AND** a spare-plan notice for Gemini or Antigravity displays the corresponding full name
