@@ -378,6 +378,8 @@ If the source folder is a Git checkout, Nightshift can also build a release file
 
 If an update fails, Nightshift starts a routine to find the cause, fix it and send it again: the one that sent the update, or if you pressed Install, one that may update Nightshift. It tries at most 3 times in a row. You can turn this off under **Settings**.
 
+If tests failed, the inbox message and the routine's instructions give the name, file and error of up to 5 of them, and the line if it's known. If a run that should fix the update fails before its agent did anything, for example because its provider didn't answer, Nightshift starts it again: after 2 minutes for the second try and after 5 for the third. These starts count towards the 3 tries, but such a failure doesn't count towards pausing the routine. If the third try fails that way too, the inbox says so once.
+
 Under **Can it update Nightshift itself?** you choose whether a routine may do this too: no, only once you've looked at the changes and approved them, or without asking you. It also needs a rule that lets it change the source folder. To let it find problems by itself, turn on **Nightshift's own run history** and **Nightshift's complete logs**.
 
 **Without asking you** means full control. New code runs with everything your Windows account can do, also the tests, and it can change Nightshift's own rules. The tests and the way back catch a version that's broken, not one that works but does something you don't want. The version before stays in `%LOCALAPPDATA%\Programs\Nightshift`, and the last five databases in `backups`.

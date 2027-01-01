@@ -278,7 +278,7 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
     }
   });
 
-  test("Auto uses Antigravity first and respects the API opt-in after a pre-work quota rejection", async () => {
+  test("Auto uses Antigravity first and respects the API opt-in after a pre-work quota rejection", async (t) => {
     const before = process.env.NIGHTSHIFT_AGY;
     process.env.NIGHTSHIFT_AGY = process.execPath;
     const paths = tempPaths();
@@ -339,7 +339,71 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
       const onlyAgy = queue("Only Antigravity is installed", "auto", "Say hi", "schedule");
       assert.deepEqual([db.run(onlyAgy)?.status, db.run(onlyAgy)?.quotaWait], ["queued", "antigravity"]);
 
+      await runner.stop(waitingId);
+      await runner.stop(pinnedId);
+      await runner.stop(onlyAgy);
       account.state.missing = false;
+      await t.test("a transient executable read failure backs off an existing wait", async (t) => {
+        const id = queue("Transient check waits without spinning", "auto", "Say hi", "schedule");
+        assert.equal(db.run(id)?.quotaWait, "claude");
+        const read = fs.readFileSync;
+        let attempts = 0;
+        const readMock = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+          if (args[0] === process.execPath) {
+            attempts++;
+            if (attempts <= 2) throw new Error("Fixture executable is temporarily locked");
+          }
+          return read(...args);
+        });
+        const clock = Date.now();
+        const nowMock = t.mock.method(Date, "now", () => clock);
+        try {
+          markBlocked(db, "antigravity", clock - 1);
+          runner.retry();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          runner.retry();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          assert.equal(attempts, 1);
+          assert.equal(db.events(id).filter((event) => event.text.includes("temporarily locked")).length, 1);
+          assert.equal(db.run(id)?.quotaWait, "claude");
+        } finally {
+          readMock.mock.restore();
+          nowMock.mock.restore();
+        }
+        const later = t.mock.method(Date, "now", () => clock + 15_000);
+        try {
+          runner.retry();
+        } finally {
+          later.mock.restore();
+        }
+        const result = await ended(id);
+        assert.deepEqual([result.status, result.provider], ["succeeded", "antigravity"]);
+      });
+      markBlocked(db, "antigravity", Date.now() + 3_600_000);
+      await t.test("Run now starts a run that is waiting after a failed check", async (t) => {
+        const { id } = routines.create({ name: "Run now during the check wait", provider: "auto", folder: root, permissions: permissions(), notify: "never" }, "Say hi");
+        const run = runner.queue(id, "schedule")!;
+        const read = fs.readFileSync;
+        let locked = true;
+        t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+          if (locked && args[0] === process.execPath) throw new Error("Fixture executable is temporarily locked");
+          return read(...args);
+        });
+        const clock = Date.now();
+        t.mock.method(Date, "now", () => clock);
+        markBlocked(db, "antigravity", clock - 1);
+        runner.retry();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.deepEqual([db.run(run.id)?.status, db.run(run.id)?.quotaWait], ["queued", "claude"]);
+        locked = false;
+        runner.retry();
+        assert.equal(db.run(run.id)?.status, "queued", "by itself it waits");
+        assert.equal(runner.queue(id, "manual")?.status, "running");
+        t.mock.restoreAll();
+        const result = await ended(run.id);
+        assert.deepEqual([result.status, result.provider], ["succeeded", "antigravity"]);
+      });
+      markBlocked(db, "antigravity", Date.now() + 3_600_000);
       const unsafeWait = queue("Unsafe copy waits for Claude", "auto", "Say hi", "schedule");
       const queued = db.run(unsafeWait)!;
       db.setSetting("unsafeAgy", agyCliKey(process.execPath));
@@ -350,12 +414,37 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
       assert.deepEqual(db.run(unsafeWait), queued);
       assert.equal(db.events(unsafeWait).length, eventCount);
       assert.match((await ended(queue("Unsafe explicit pin", "antigravity"))).error ?? "", /used a tool of its own without asking/);
-      await runner.stop(onlyAgy);
       await runner.stop(unsafeWait);
 
       db.setSetting("geminiAuto", "yes");
       const unsafeApi = await ended(queue("Unsafe copy uses enabled API", "auto"));
       assert.deepEqual([unsafeApi.status, unsafeApi.provider, apiCalls], ["succeeded", "gemini", 4]);
+      await t.test("an API-only Auto run waits for its reset only with opt-in", async (t) => {
+        const exists = fs.existsSync;
+        t.mock.method(fs, "existsSync", (file: Parameters<typeof exists>[0]) =>
+          typeof file === "string" && (path.basename(file).toLowerCase() === "claude.exe" || file === process.env.NIGHTSHIFT_CLAUDE)
+            ? false : exists(file));
+        account.state.missing = true;
+        const reset = Date.now() + 3_600_000;
+        markBlocked(db, "gemini", reset);
+        try {
+          const id = queue("Only the API is eligible", "auto");
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          assert.deepEqual([db.run(id)?.status, db.run(id)?.quotaWait, db.run(id)?.notBefore, apiCalls], ["queued", "gemini", reset, 4]);
+          db.setSetting("geminiAuto", "no");
+          const off = queue("API not opted in", "auto", "Say hi", "schedule");
+          assert.deepEqual([db.run(off)?.status, db.run(off)?.quotaWait, apiCalls], ["queued", "claude", 4]);
+          await runner.stop(off);
+          db.setSetting("geminiAuto", "yes");
+          markBlocked(db, "gemini", Date.now() - 1);
+          runner.retry();
+          const result = await ended(id);
+          assert.deepEqual([result.status, result.provider, apiCalls], ["succeeded", "gemini", 5]);
+        } finally {
+          account.state.missing = false;
+          markBlocked(db, "gemini", Date.now() - 1);
+        }
+      });
       db.setSetting("geminiAuto", "no");
 
       const updated = path.join(paths.antigravity, "updated.exe");
@@ -368,7 +457,7 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
       antigravity.before.push("--mode=no-hook");
       db.setSetting("geminiAuto", "yes");
       const failedCheck = await ended(queue("Failed check uses enabled API", "auto"));
-      assert.deepEqual([failedCheck.status, failedCheck.provider, apiCalls, db.setting("checkedAgy")], ["succeeded", "gemini", 5, ""]);
+      assert.deepEqual([failedCheck.status, failedCheck.provider, apiCalls, db.setting("checkedAgy")], ["succeeded", "gemini", 6, ""]);
 
       db.setSetting("geminiAuto", "no");
       const failedWait = queue("Failed check waits without checking again", "auto", "Say hi", "schedule");

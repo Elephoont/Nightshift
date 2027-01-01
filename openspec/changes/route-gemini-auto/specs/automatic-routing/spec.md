@@ -28,6 +28,18 @@ Automatic routing SHALL consider signed-in Antigravity when Claude and Codex are
 - **WHEN** Claude and Codex are unavailable, the API cannot be selected, and eligible Antigravity has a known quota reset
 - **THEN** Auto queues the run for that reset
 
+#### Scenario: A transient Antigravity check failure during quota reconsideration
+
+- **WHEN** a queued Auto run tries Antigravity and the executable check cannot complete while the copy is changing or temporarily unreadable
+- **THEN** the run pauses briefly before retrying the check
+- **AND** Nightshift checks the executable before starting it once it settles
+
+#### Scenario: The Gemini API is the only eligible provider but is quota-blocked
+
+- **WHEN** Claude, Codex, and Antigravity are unavailable and the opted-in Gemini API has a known quota reset
+- **THEN** Auto queues the run for that reset
+- **AND** Auto excludes the API when its opt-in is off
+
 #### Scenario: Explicit provider choice or work already started
 
 - **WHEN** a routine pins a provider, or an existing run must resume work it has begun

@@ -8,7 +8,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Design and plans](../PLAN.md) | Why Nightshift works the way it does, and where to add things |
 | [Changes](changelog.md) | What changed in recent versions |
 | [Antigravity quota](../openspec/specs/antigravity-quota/spec.md) | OpenSpec: how the quota report is shown and cleared |
-| [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests |
+| [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests, and when a run that should fix a failed update is tried again |
 | [Run waits](../openspec/specs/run-waits/spec.md) | OpenSpec: what happens to open approvals and questions when a run ends, how answers and notes reach a run that carries on, and when an **Automatic** run that waits for a usage limit can start on another provider |
 
 ## Find it in the README

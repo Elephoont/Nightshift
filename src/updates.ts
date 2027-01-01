@@ -30,6 +30,11 @@ type Smoke = "passed" | "failed" | "timed out";
 const FLAG = "--disable-warning=ExperimentalWarning";
 /** How often in a row a routine may try to fix an update, so that it can't go on using tokens for one that keeps failing. */
 const FIXES = 3;
+/** Minutes before the next try, if the one before it ended without having done anything. */
+const FIX_WAITS = [2, 5];
+/** In bytes, more than preinstall-evidence.mjs ever writes. */
+const EVIDENCE_LIMIT = 16_384;
+const tryWords = (n: number) => `This is try ${n} of ${FIXES}.`;
 
 export type UpdateStage = "checking" | "waiting" | "installing";
 /** The run that asked for it, or null if you did. */
@@ -146,6 +151,7 @@ export class Updater {
   constructor(deps: UpdaterDeps) {
     this.#d = deps;
     this.#app = deps.app ?? APP_ROOT;
+    deps.runner.on("change", this.#fixAgain);
   }
 
   get #folder(): string {
@@ -287,19 +293,23 @@ export class Updater {
       const args = [FLAG, "--test", "--test-reporter=tap", "--test-reporter-destination=stdout",
         `--test-reporter=${reporter}`, `--test-reporter-destination=${evidence}`, ...files];
       const tests = await this.#run(path.join(folder, "runtime", "node", "node.exe"), args, folder, env);
-      // The reporter writes once, with a fixed-size summary. Evidence is optional
+      // The reporter writes once, with a bounded summary. Evidence is optional
       // and never determines whether a candidate passes the exit-code gate.
       try {
         const fd = fs.openSync(evidence, "r");
         try {
-          const buffer = Buffer.alloc(2_048);
+          const buffer = Buffer.alloc(EVIDENCE_LIMIT);
           const bytes = fs.readSync(fd, buffer);
           if (bytes < buffer.length) job.testEvidence = buffer.toString("utf8", 0, bytes) || undefined;
         } finally {
           fs.closeSync(fd);
         }
       } catch {} // No evidence if the reporter couldn't finish.
-      if (tests.code !== 0) throw new Error(`Its tests failed, so it wasn't installed and nothing has changed.\n\n${tests.output}`);
+      if (tests.code !== 0) {
+        // The end of the log is mostly tests that passed, so it's only worth showing if it isn't known which one failed.
+        const named = /^fail /m.test(job.testEvidence ?? "");
+        throw new Error(`Its tests failed, so it wasn't installed and nothing has changed.${named ? "" : `\n\n${tests.output}`}`);
+      }
     }
     if (this.#closed) return;
     job.testsPassed = files.length > 0;
@@ -458,7 +468,7 @@ export class Updater {
     const cause = [
       `Nightshift ${job.version} didn't get installed. This run is only for fixing that, so leave the rest of your task for another time.`,
       `- The source is in \`${this.source}\`. Find the cause there before you change anything. It may be a test that only fails now and then, and not the update. Then make that test reliable.\n- Never remove, skip or weaken a test just to get past it.\n- When it's fixed, call install_update.\n- If you can't find the cause, or only the user can solve it, don't install anything and say in your report what you found.`,
-      `This is try ${n} of ${FIXES}.`,
+      tryWords(n),
       updateFailureDetails(notice),
     ].join("\n\n");
     const start = () => {
@@ -476,6 +486,32 @@ export class Updater {
     runner.on("change", start);
     return { routineId: routine.id, words: `${routine.name} is started to fix it, try ${n} of ${FIXES}. You can turn that off under Settings.` };
   }
+
+  /** Starts a fix again if its run failed before it did anything, such as when its provider didn't answer. It counts as a try. */
+  readonly #fixAgain = (): void => {
+    if (this.#closed || this.#job) return;
+    const { db, runner } = this.#d;
+    const last: { runId: string; n: number } | null = JSON.parse(db.setting("fixingUpdate") || "null");
+    const run = last && db.run(last.runId);
+    if (!run || run.trigger !== "update" || run.status !== "failed" || !run.unreached) return;
+    // Settle it first, because queueing a run emits "change" again.
+    db.setSetting("fixingUpdate", "");
+    const n = last.n + 1;
+    if (!this.fixes || this.#fixer({ runId: run.id, routineId: run.routineId }) === null) return;
+    if (n > FIXES) {
+      db.addInbox(run, "problem", "The update of Nightshift wasn't fixed", `${run.routineName} was started ${FIXES} times, and the last time it ended before it could do anything: ${run.error}\n\nIt isn't started again by itself. Your version of Nightshift keeps running.`);
+      return;
+    }
+    const minutes = FIX_WAITS[n - 2];
+    try {
+      const next = runner.queue(run.routineId, "update", { cause: run.cause?.replace(tryWords(last.n), tryWords(n)), notBefore: Date.now() + minutes * 60_000 });
+      if (!next) return; // another run of it is on its way, and that one is told about the update too
+      db.setSetting("fixingUpdate", JSON.stringify({ runId: next.id, n }));
+      db.addEvent(run.id, "note", `It hadn't done anything yet, so it starts again in ${minutes} minutes, try ${n} of ${FIXES}`);
+    } catch (e) {
+      console.error(`Couldn't start "${run.routineName}" again to fix the update:`, e);
+    }
+  };
 
   #tell(job: Job, worked: boolean, text: string, broken = false): void {
     const { db } = this.#d;
@@ -568,6 +604,7 @@ export class Updater {
 
   close(): void {
     this.#closed = true;
+    this.#d.runner.off("change", this.#fixAgain);
     clearTimeout(this.#releaseTimer);
     this.#releaseStop.abort();
     if (this.#child) killTree(this.#child);

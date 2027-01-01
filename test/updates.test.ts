@@ -1,8 +1,10 @@
 // Updating from inside the app, up to where the real installer takes over (see install.test.ts), and questions.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { childOf } from "../src/create.ts";
 import { APP_ROOT } from "../src/config.ts";
 import { appLog, fullRunLog } from "../src/history.ts";
@@ -128,6 +130,40 @@ for (const alreadyQueued of [true, false]) {
     assert.ok(sent.includes("Keep this reply."));
   });
 }
+
+test("a failed test is named with its error, ahead of the ones that passed", () => {
+  const root = tempDir();
+  fs.mkdirSync(path.join(root, "test"));
+  const write = (name: string, body: string) => fs.writeFileSync(path.join(root, "test", name), `import { describe, test } from "node:test";\n${body}`);
+  write("a.test.ts", `
+    for (let i = 0; i < 40; i++) test("private passing name " + i, () => {});
+    test("development handoffs survive an idle self-update", () => {});
+    describe("a group", () => {
+      test("the late one", async (t) => {
+        await t.test("its inner case", () => { throw new Error("expected 1\\n\\nbut got 2"); });
+      });
+    });
+  `);
+  write("b.test.ts", 'throw new Error("this file does not load");');
+  write("c.test.ts", 'for (let i = 0; i < 9; i++) test("one of many " + i, () => { throw new Error("é".repeat(5_000)); });');
+  const report = (...files: string[]) => {
+    const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+    const reporter = pathToFileURL(path.join(APP_ROOT, "src", "preinstall-evidence.mjs")).href;
+    return spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "--test", `--test-reporter=${reporter}`, "--test-reporter-destination=stdout", ...files.map((f) => `test/${f}`)], { cwd: root, env, encoding: "utf8" }).stdout;
+  };
+
+  const late = report("a.test.ts");
+  assert.match(late, /^Preinstall outcomes: 41 passed, 2 failed, 0 skipped, 0 todo\.\nfail its inner case \(test\/a\.test\.ts\)\n  expected 1\n  but got 2\n  at test\/a\.test\.ts:\d+\npass development handoffs/);
+  assert.doesNotMatch(late, /private passing name|fail the late one|fail a group|pass case/);
+
+  const crashed = report("b.test.ts");
+  assert.match(crashed, /\nfail test[\\/]b\.test\.ts \(test\/b\.test\.ts\)\n  Error: this file does not load\n  at test\/b\.test\.ts:\d+/);
+
+  const many = report("c.test.ts");
+  assert.equal(many.match(/^fail one of many/gm)?.length, 5);
+  assert.match(many, /\n4 more failures not shown\./);
+  assert.ok(Buffer.byteLength(many) < 16_384, "the updater reads no more than that");
+});
 
 test("a run that another routine started waits for an update, or for its time", () => {
   const { db, routines, runner } = setUp();

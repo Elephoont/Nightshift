@@ -53,6 +53,7 @@ const RETRIED: Trigger[] = ["schedule", "missed", "after", "files", "pc", "githu
 const LOOK_AGAIN = 10 * 60_000;
 /** How often a CLI is checked for one run, if it keeps being updated meanwhile. */
 const CHECKS = 3;
+const AGY_CHECK_BACKOFF = 5_000;
 /** For a conversation that was cut off. */
 const GO_ON = "Write again to go on from there.";
 const KEEP_UNSEEN = 30 * 86_400_000;
@@ -136,6 +137,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
   /** By provider and copy, because one can be updated while the copy before it is still being checked. */
   readonly #checking = new Map<string, Promise<void>>();
   readonly #failedAgyChecks = new Set<string>();
+  readonly #agyCheckBackoff = new Map<string, number>();
   #agyRoutingCopy: { stamp: string; key: string } | undefined;
   /** Installs new versions. Set once the app has made one, because it needs this runner itself. */
   updater: Updater | null = null;
@@ -247,6 +249,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (trigger !== "manual" || !busy.notBefore) return null;
       // It's only waiting to try again, so don't make you wait too.
       db.updateRun(busy.id, { notBefore: null });
+      this.#agyCheckBackoff.delete(busy.id);
       this.#pump();
       return db.run(busy.id);
     }
@@ -347,7 +350,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
       // This can take a while during startup. The next tick can use the result.
       void codex.fresh(now).catch((e) => console.error("Couldn't refresh Codex for a quota wait:", e));
     }
-    if (waits.some((run) => run.notBefore <= now || this.#quotaReady(run))) this.#pump();
+    if (waits.some((run) => (this.#agyCheckBackoff.get(run.id) ?? 0) <= now &&
+        (run.notBefore <= now || this.#quotaReady(run)))) this.#pump();
   }
 
   #automaticQuotaRoutine(run: Run): Routine | null {
@@ -446,6 +450,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
   async #leave(run: Run, error: string | null): Promise<void> {
     if (this.#leaving.has(run.id)) return;
     this.#leaving.add(run.id);
+    this.#agyCheckBackoff.delete(run.id);
     const { db, routines } = this.#d;
     try {
       this.#settleEdits(run.id, false);
@@ -901,7 +906,10 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       const busy = [...this.#active.values()].filter((a) => !a.waiting && !a.run.thread);
       if (run.status !== "queued" || this.#active.has(run.id) || this.#leaving.has(run.id) || (!run.thread && busy.length >= runsAtOnce)) continue;
-      if (run.notBefore && run.notBefore > Date.now() && !this.#quotaReady(run)) continue;
+      const now = Date.now();
+      if ((this.#agyCheckBackoff.get(run.id) ?? 0) > now) continue;
+      this.#agyCheckBackoff.delete(run.id);
+      if (run.notBefore && run.notBefore > now && !this.#quotaReady(run)) continue;
       // Routines that keep starting each other would keep an update waiting forever. It goes first, and they go on in the new version.
       if (run.trigger === "agent" && this.updater?.busy) continue;
       if (run.notBefore) {
@@ -1002,6 +1010,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       let quotaProvider = provider;
       let blockedUntil = currentPlan(db, Date.now(), provider)?.blockedUntil;
       const checkingAgy = automatic && provider === "antigravity" && !blockedUntil;
+      let failedAgyCheck = false;
       if (checkingAgy) {
         try {
           agyExe = findAgy();
@@ -1009,6 +1018,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
           cli = await this.#checkCli(provider, agyExe, log);
         } catch (e) {
           if (active.ending || this.#closing) throw e;
+          failedAgyCheck = true;
           log("note", (e as Error).message);
           const now = this.#standing();
           now.antigravity.ready = false;
@@ -1024,7 +1034,9 @@ export class Runner extends EventEmitter<{ change: [] }> {
         if (active.ending) throw new Error("Stopped.");
       }
       // A refresh or failed check can change who is available after the queue admitted this run.
-      if (automatic && blockedUntil && (RETRIED.includes(run.trigger) || quotaProvider === "antigravity" || checkingAgy)) {
+      if (automatic && blockedUntil && (RETRIED.includes(run.trigger) || quotaProvider === "antigravity" || quotaProvider === "gemini" || failedAgyCheck)) {
+        // A file can look eligible in the routing cache while an exact-byte check cannot read it.
+        if (failedAgyCheck) this.#agyCheckBackoff.set(run.id, Date.now() + AGY_CHECK_BACKOFF);
         this.#tokens.delete(token);
         this.#active.delete(run.id);
         this.#parkForQuota(run, quotaProvider, blockedUntil);
@@ -1346,7 +1358,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
     this.#closeWaits(active);
     // A tool can arrive before the first model event. Never replay it on a fresh provider.
     const begun = active.reached || run.carryOn;
-    const unreached = !active.ending && !!trouble && !begun;
+    // The fix of an update that got nowhere is tried again, whatever stopped it (see updates.ts).
+    const unreached = !active.ending && !begun && (!!trouble || run.trigger === "update");
     if (trouble && !active.ending && !this.#closing) {
       if (trouble.kind === "signin") this.#accountOf(provider)?.refused(trouble.message);
       // Google's two don't report limits by themselves.
@@ -1494,7 +1507,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     // Hearing about the same outage every hour doesn't help you.
     if (run.unreached && RETRIED.includes(run.trigger) && db.runsOf(run.routineId, 2)[1]?.unreached) return;
 
-    const again = run.thread ? run.status === "interrupted" && GO_ON : run.unreached && RETRIED.includes(run.trigger) && "It'll try again at its next start. Until that works, you won't get this message for every run.";
+    const again = run.thread ? run.status === "interrupted" && GO_ON : run.unreached && run.trigger === "update" ? "It hadn't done anything yet. Unless you've turned off fixing updates, it's tried again in a few minutes, up to 3 times in all." : run.unreached && RETRIED.includes(run.trigger) && "It'll try again at its next start. Until that works, you won't get this message for every run.";
     const body = [run.error, again, run.summary && `What it had so far:\n\n${run.summary}`].filter(Boolean).join("\n\n");
     put("problem", `${run.routineName} ${run.status === "limit" ? "hit a limit" : run.status === "interrupted" ? "was cut off" : "failed"}`, body);
 

@@ -273,7 +273,8 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
   test("it updates itself, and undoes an update that doesn't start", async () => {
     const t = await setUp();
     assert.equal((await t.install()).code, 0);
-    await t.api("/routines", "POST", ROUTINE);
+    const { id: fixer } = await t.api("/routines", "POST", { ...ROUTINE, updates: "allow" });
+    await t.api("/paused", "PUT", { paused: true }); // the run that fixes a failed update stays queued
     const same = await t.api("/update");
     assert.deepEqual([same.source, same.files, same.problem], [t.source, [], null]);
 
@@ -304,7 +305,12 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     assert.match(rejected.body, /Its tests failed/);
     assert.doesNotMatch(rejected.body, /Source provenance:|Release asset SHA-256/);
     assert.match(rejected.body, /Update attempt [\w-]+\nPreinstall outcomes: 0 passed, 1 failed, 0 skipped, 0 todo\./);
-    assert.match(rejected.body, /fail a single-file page recovers an exact long filename and its patch/);
+    const named = /fail a single-file page recovers an exact long filename and its patch \(test\/evidence\.test\.ts\)\n  fixture failure\n  at test\/evidence\.test\.ts:\d+/;
+    assert.match(rejected.body, named);
+    assert.doesNotMatch(rejected.body, /TAP version|duration_ms/, "the end of the log says nothing more");
+    const fix = await until("the run that fixes it", async () => (await t.api(`/routines/${fixer}`)).lastRun);
+    assert.deepEqual([fix.trigger, fix.status], ["update", "queued"]);
+    assert.match(fix.cause, named);
     assert.equal((await t.api("/state")).version, "9.9.8");
     fs.rmSync(candidateTest);
 

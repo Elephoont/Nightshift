@@ -70,7 +70,10 @@ export function pickProvider(choice: ProviderChoice, now: Standings): Provider {
   if (choice !== "auto") return choice;
   const ready = availableProvider(now);
   if (ready) return ready;
-  if (!now.claude.ready && !now.codex.ready && now.antigravity?.ready && now.antigravity.plan?.blockedUntil) return "antigravity";
+  if (!now.claude.ready && !now.codex.ready) {
+    if (now.antigravity?.ready && now.antigravity.plan?.blockedUntil) return "antigravity";
+    if (now.gemini?.ready && now.gemini.plan?.blockedUntil) return "gemini";
+  }
   if (!now.codex.ready) return "claude";
   if (!now.claude.ready) return "codex";
   return left(now.codex) > left(now.claude) ? "codex" : "claude";

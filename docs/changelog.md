@@ -2,6 +2,21 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.38
+
+It includes the changes listed under 1.18.37, which was never installed. The release file built during this update failed its smoke test. That doesn't affect the installed version.
+
+- If an update fails its tests, the inbox notice and the instructions for the run that fixes it start with the failed tests: name, file, error and, if it's known, the line. They show 5 at most and count the rest. The end of the test log is only added if no failed test could be named. Before, that log was mostly tests that had passed, and the name could be cut off. The version that's running writes the notice, so this starts with updates that 1.18.38 or later carries out. See [Updating from inside Nightshift](../README.md#updating-from-inside-nightshift), [the test reporter](../src/preinstall-evidence.mjs), [the updater](../src/updates.ts) and [the update validation spec](../openspec/specs/update-validation/spec.md).
+- If a run that should fix an update fails before its agent did anything, for example because its provider timed out, it starts again after 2 minutes, and after 5 if that happens once more. Each start counts towards the limit of 3 tries, and such a failure doesn't count towards pausing the routine. If the third try ends that way too, the inbox says so once. Before, nothing followed up on it. See [`src/updates.ts`](../src/updates.ts), [`src/runner.ts`](../src/runner.ts) and [the tests](../test/runner-waits.test.ts).
+- **Run now** starts a waiting run on **Automatic** right away, also within the 5 seconds after an Antigravity check that couldn't finish. In 1.18.37 the run could stay queued until another run started or ended. See [`src/runner.ts`](../src/runner.ts) and [the Antigravity tests](../test/agy.test.ts).
+
+## 1.18.37
+
+Source only. This version failed preinstall testing and was not installed.
+
+- If a run on **Automatic** is waiting for a usage limit and Nightshift can't finish checking Antigravity, for example because its file is locked or being updated, the run goes back to waiting and leaves at least 5 seconds before the next check. Before, it could repeat the check and its log note right away. Antigravity is still checked before anything is started with it. See [`src/runner.ts`](../src/runner.ts) and [the draft spec](../openspec/changes/route-gemini-auto/specs/automatic-routing/spec.md).
+- If Claude, Codex and Antigravity can't be used at all and you've allowed the Gemini API for **Automatic**, a run waits for the API's quota to reset when that's used up. Before, it could fail because Claude was missing. Without that permission, **Automatic** still neither uses the API nor waits for it. See [`src/providers.ts`](../src/providers.ts) and [the Antigravity tests](../test/agy.test.ts).
+
 ## 1.18.36
 
 - When the updater builds a release asset, it now checks the saved file against its SHA-256, unpacks it into a new folder and runs the release smoke test there, for 15 seconds at most. The installation notice says whether that smoke test passed, failed or timed out. Before, it always said pending. A failed or timed-out smoke test doesn't stop the local install. If the saved file changes afterwards or the new version doesn't start, the notice gives no asset digest or smoke result. The first live result comes with a later update that 1.18.36 carries out. See [Updating from inside Nightshift](../README.md#updating-from-inside-nightshift), [the updater](../src/updates.ts), [the smoke test](../test/release-smoke.test.ts) and [the draft update-validation spec](../openspec/changes/record-release-provenance/specs/update-validation/spec.md).

@@ -8,7 +8,7 @@ Record the preinstall outcome for each Nightshift update attempt.
 
 ### Requirement: Keep bounded preinstall evidence
 
-Nightshift SHALL attach completed preinstall evidence to the attempted version's update notice with its unique attempt ID. The evidence SHALL include outcome counts, named results for the installer and long-filename verification cases when reported, bounded case rows, and an omission count when rows are capped. Case evidence SHALL exclude test diagnostics, console output, arbitrary test names, and skip reasons.
+Nightshift SHALL attach completed preinstall evidence to the attempted version's update notice with its unique attempt ID. The evidence SHALL include outcome counts, named results for the installer and long-filename verification cases when reported, bounded case rows, and an omission count when rows are capped. Evidence for cases that passed or were skipped SHALL exclude test diagnostics, console output, arbitrary test names, and skip reasons. Failed cases SHALL come first, each with its name, file, and a bounded error.
 
 #### Scenario: A candidate passes with a skipped case
 
@@ -19,5 +19,27 @@ Nightshift SHALL attach completed preinstall evidence to the attempted version's
 #### Scenario: A candidate fails preinstall
 
 - **WHEN** the preinstall suite exits unsuccessfully and reports a failed case
-- **THEN** the failed attempt carries the completed evidence when available
+- **THEN** the inbox notice and the repair run's prompt name the failed case with its error, ahead of cases that passed
+- **AND** the end of the test log is only included when no failed case could be named
 - **AND** the candidate is not installed
+
+### Requirement: Retry a repair run that did nothing
+
+Nightshift SHALL start a repair run again when it fails before its agent did anything. Each start SHALL count towards the limit of three tries in a row, and later tries SHALL wait a few minutes.
+
+#### Scenario: The provider times out
+
+- **WHEN** a repair run fails before its agent did anything and fewer than three tries were made
+- **THEN** a new repair run with the same failure details is queued for a few minutes later
+- **AND** the failure does not count towards pausing the routine
+
+#### Scenario: The third try also did nothing
+
+- **WHEN** the third repair run fails before its agent did anything
+- **THEN** the inbox says once that the update wasn't fixed
+- **AND** no further repair run starts by itself
+
+#### Scenario: The repair had begun, or repairs are off
+
+- **WHEN** a repair run fails after its agent began, or the user has turned repairs off
+- **THEN** it is not started again by itself

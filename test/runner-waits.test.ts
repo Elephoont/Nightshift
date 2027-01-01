@@ -10,6 +10,7 @@ import { markBlocked } from "../src/settings.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
 import type { RunTools } from "../src/tools.ts";
+import { Updater } from "../src/updates.ts";
 import { permissions, tempPaths } from "./helpers.ts";
 
 async function fixture(t: TestContext) {
@@ -222,6 +223,64 @@ test("a carry-on with no pending replies keeps its ordinary prompt", async (t) =
   const attempt = await resume();
   assert.match(attempt.prompt, /^# Carry on\b/);
   assert.doesNotMatch(attempt.prompt, /Pending answers and notes/);
+});
+
+async function fixFixture(t: TestContext) {
+  const f = await fixture(t);
+  await f.complete();
+  f.deps.routines.change(f.routineId, { updates: "allow" });
+  const updater = new Updater({ paths: f.deps.paths, db: f.db, runner: f.runner, routines: f.deps.routines, installed: false });
+  t.after(() => updater.close());
+  const first = f.runner.queue(f.routineId, "update", { cause: "Fix it.\n\nThis is try 1 of 3.\n\nThe failing test." })!;
+  f.db.setSetting("fixingUpdate", JSON.stringify({ runId: first.id, n: 1 }));
+  await setImmediate();
+  return { ...f, updater, first, fixes: () => f.db.runsOf(f.routineId, 10).filter((r) => r.trigger === "update") };
+}
+
+test("the fix of an update that dies before it did anything is tried again, up to 3 times", async (t) => {
+  const f = await fixFixture(t);
+  for (const [n, minutes] of [[2, 2], [3, 5]]) {
+    const before = f.fixes()[0];
+    const failedAt = Date.now();
+    f.attempts.at(-1)!.finished.reject(new Error("workspace routing discovery timed out"));
+    await setImmediate();
+    assert.deepEqual([f.db.run(before.id)!.status, f.db.run(before.id)!.unreached], ["failed", true]);
+    const [next] = f.fixes();
+    assert.deepEqual([f.fixes().length, next.status, next.cause], [n, "queued", `Fix it.\n\nThis is try ${n} of 3.\n\nThe failing test.`]);
+    assert.ok(next.notBefore! >= failedAt + minutes * 60_000 && next.notBefore! <= Date.now() + minutes * 60_000);
+    f.runner.retry(next.notBefore! - 1);
+    assert.equal(f.db.run(next.id)!.status, "queued");
+    f.runner.queue(f.routineId, "manual"); // instead of waiting for it
+    await setImmediate();
+    assert.equal(f.attempts.length, n + 1);
+  }
+  f.attempts.at(-1)!.finished.reject(new Error("workspace routing discovery timed out"));
+  await setImmediate();
+  f.runner.emit("change");
+  assert.equal(f.fixes().length, 3);
+  const given = f.db.inbox().filter((item) => item.title === "The update of Nightshift wasn't fixed");
+  assert.equal(given.length, 1);
+  assert.match(given[0].body, /workspace routing discovery timed out/);
+  assert.equal(f.db.pauseOf(f.routineId), null, "an outage doesn't pause the routine");
+});
+
+test("the fix of an update isn't repeated once it has begun, or if fixing is off", async (t) => {
+  await t.test("begun", async (t) => {
+    const f = await fixFixture(t);
+    f.attempts.at(-1)!.events.reached();
+    f.attempts.at(-1)!.finished.reject(new Error("It broke halfway"));
+    await setImmediate();
+    assert.deepEqual([f.fixes().length, f.fixes()[0].status, f.fixes()[0].unreached], [1, "failed", false]);
+  });
+  await t.test("off", async (t) => {
+    const f = await fixFixture(t);
+    f.updater.fixes = false;
+    f.attempts.at(-1)!.finished.reject(new Error("timed out"));
+    await setImmediate();
+    f.updater.fixes = true;
+    f.runner.emit("change");
+    assert.equal(f.fixes().length, 1, "also not later, when it's turned on again");
+  });
 });
 
 function quotaFixture(t: TestContext) {
