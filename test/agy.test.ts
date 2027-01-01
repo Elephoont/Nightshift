@@ -250,7 +250,7 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
       const approved = agyApproval(updated);
       const copyFile = fs.copyFileSync;
       await t.test("approval revoked during preparation stops the launch", async (t) => {
-        const staging = t.mock.method(fs, "copyFileSync", (from, to, flags) => {
+        const staging = t.mock.method(fs, "copyFileSync", (from: fs.PathLike, to: fs.PathLike, flags?: number) => {
           copyFile(from, to, flags);
           if (from === updated) db.setSetting("checkedAgy", "");
         });
@@ -261,7 +261,7 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
       });
       db.setSetting("checkedAgy", approved);
       await t.test("an executable replaced after approval stops the launch", async (t) => {
-        const staging = t.mock.method(fs, "copyFileSync", (from, to, flags) => {
+        const staging = t.mock.method(fs, "copyFileSync", (from: fs.PathLike, to: fs.PathLike, flags?: number) => {
           if (from === updated) fs.appendFileSync(updated, "changed");
           copyFile(from, to, flags);
         });

@@ -37,4 +37,8 @@ jobs:
       - name: Tests
         if: ${{ !cancelled() }}
         shell: powershell
+        # Some tests make hard links to Node, which only works on the drive the repository is on.
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: .\runtime\node\node.exe --disable-warning=ExperimentalWarning --test "test/*.test.ts"
