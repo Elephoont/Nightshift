@@ -572,6 +572,7 @@ const RulesSummary = ({ r, r: { permissions: p } }) => html`<div class="card">
   <${MatchRules} title="Commands" other="Any other command" rules=${p.commands} otherwise=${p.otherCommands} />
   <${MatchRules} title="Websites" other="Any other website" rules=${p.sites} otherwise=${p.otherSites} />
   ${r.connections.length ? html`<p class="small">Can also use: ${connections.filter((c) => r.connections.includes(c.id)).map((c) => c.label.replace(/^[A-Z]/, (l) => l.toLowerCase())).join(", ")}.</p>` : null}
+  ${r.connections.includes("github-manage") && r.githubManageRepo ? html`<p class="small">GitHub repository <code>${r.githubManageRepo}</code></p>` : null}
   ${r.folder !== "sandbox" && canChange(p) ? html`<p class="small">Its changes: ${CHANGES[r.changes][0].replace(/^[A-Z]/, (l) => l.toLowerCase())}.</p>` : null}
   <p class="small">Can create other routines: ${CREATING[r.createRoutines].toLowerCase().replace(" i ", " you ")}.</p>
   ${r.updates !== "refuse" ? html`<p class="small">Can update Nightshift itself: ${{ ask: "yes, but you approve each update", allow: "yes, without asking you" }[r.updates]}.</p>` : null}
@@ -648,7 +649,7 @@ const Copy = ({ text, label }) => html`<div class="copy"><span class="small soft
 
 const BLANK = {
   name: "", instructions: "", schedule: null, after: null, afterWhen: "finished", watch: null, spare: null, pc: null, github: null, web: false, enabled: true, ifMissed: "run-once", provider: null, model: null, folder: "sandbox", changes: "ask",
-  permissions: { ...STARTS[0][1], files: [], commands: [], sites: [] }, connections: [], createRoutines: "ask", updates: "refuse", starts: [],
+  permissions: { ...STARTS[0][1], files: [], commands: [], sites: [] }, connections: [], githubManageRepo: null, createRoutines: "ask", updates: "refuse", starts: [],
   limits: { minutes: 20, toolCalls: 150, tokens: 2000000, approvalMinutes: 60 }, notify: "only-if-needed",
 };
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -707,7 +708,7 @@ function RoutineForm({ id, initial, state, draft }) {
       pc: f.onPc ? { ...f.pc, program: ["close", "crash"].includes(f.pc.event) ? f.pc.program.trim() || null : null } : null, github: f.onGitHub ? f.github : null, spare: f.onSpare ? f.spare : null, web: f.web,
       watch: f.watching ? { folder: f.watch.folder.trim() || null, files: f.watch.files.trim() || null, gapMinutes: f.watch.gapMinutes } : null, ifMissed: f.ifMissed,
       provider: f.provider || null, model: f.model || null, folder: f.own ? f.path : "sandbox", changes: f.changes, notify: f.notify, limits: f.limits,
-      connections: f.connections, createRoutines: f.createRoutines, updates: f.updates, starts: f.starts.filter((s) => others.some((r) => r.id === s)),
+      connections: f.connections, githubManageRepo: f.connections.includes("github-manage") ? f.githubManageRepo?.trim() || null : null, createRoutines: f.createRoutines, updates: f.updates, starts: f.starts.filter((s) => others.some((r) => r.id === s)),
       permissions: { ...f.permissions, files: f.permissions.files.filter((r) => r.path.trim()), commands: f.permissions.commands.filter((r) => r.match.trim()), sites: f.permissions.sites.filter((r) => r.match.trim()) },
     };
     const missing = [f.when.kind === "custom" && !body.schedule && "Enter a cron expression, or pick another schedule.", f.own && !f.path.trim() && "Enter the folder it should work in."].filter(Boolean);
@@ -779,6 +780,7 @@ function RoutineForm({ id, initial, state, draft }) {
         <${RulesEditor} p=${f.permissions} set=${perm} />
         <p style=${{ margin: "18px 0 4px" }}>What else can it use?</p>
         ${state.connections.map(({ id: key, label, hint }) => html`<${Check} checked=${f.connections.includes(key)} set=${(on) => set({ connections: on ? [...f.connections, key] : f.connections.filter((s) => s !== key) })} label=${label} hint=${hint} />`)}
+        ${f.connections.includes("github-manage") && html`<${Field} label="GitHub repository" hint="Enter owner/repository. This connection also needs GitHub repository management enabled in Settings."><input ...${text("githubManageRepo")} placeholder="owner/repository" /><//>`}
         <div style=${{ marginTop: "18px" }}><${Field} label="Can it create other routines?" hint="They work in the same folder and never get more access than this one has."><select value=${f.createRoutines} onChange=${(e) => set({ createRoutines: e.target.value })}>${Object.entries(CREATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//></div>
         <${Field} label="Can it update Nightshift itself?" hint="It installs what's in Nightshift's source folder, so give it a rule that lets it change files there. Routines it creates can't do this."><select value=${f.updates} onChange=${(e) => set({ updates: e.target.value })}>${Object.entries(UPDATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
         ${f.updates === "allow" && html`<div class="note">This gives it full control. New code runs with everything your Windows account can do, and it can change Nightshift's own rules, also the ones on this page. Nightshift runs the tests first and goes back if the new version doesn't start, but it can't notice every mistake.</div>`}
@@ -829,7 +831,7 @@ function EditRoutine({ id, state, copy }) {
   if (!initial || initial.problems.length) return html`<${Missing} error=${error ?? (initial && { problems: initial.problems })} />`;
   // Only its settings. The rest of what the page gets, such as its runs, changes all the time.
   const settings = Object.fromEntries(Object.keys(BLANK).map((k) => [k, initial[k]]));
-  if (copy) return html`<${RoutineForm} initial=${{ ...settings, name: `Copy of ${initial.name}` }} state=${state} draft=${`copy of ${id}`} />`;
+  if (copy) return html`<${RoutineForm} initial=${{ ...settings, name: `Copy of ${initial.name}`, connections: settings.connections.filter((key) => key !== "github-manage"), githubManageRepo: null }} state=${state} draft=${`copy of ${id}`} />`;
   return html`<${RoutineForm} id=${id} initial=${settings} state=${state} />`;
 }
 
@@ -1152,8 +1154,9 @@ function LinuxServer({ publicKey, folder }) {
 
 function OutsideSettings({ state: { github, network } }) {
   return html`<h2>GitHub</h2>
-    <p class="small">Only for routines that start on news from GitHub. Make a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> that can only read Issues, Pull requests and Actions, for just the repositories you need. Routines never get to see it.${github.login ? ` Now used: the token of ${github.login}.` : ""}</p>
+    <p class="small">Nightshift uses your token for GitHub triggers and, if enabled, repository management. Make a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> for the repositories you need. Give it read access for triggers and the permissions needed for any management operations you want. Routines never get to see it.${github.login ? ` Now used: the token of ${github.login}.` : ""}</p>
     <${Token} label="GitHub token" path="/github/token" has=${github.hasToken} />
+    <${Check} checked=${github.management} set=${(on) => act("PUT", "/github/management", { on })} label="Allow routines to manage GitHub repositories" hint="Each routine needs its own repository grant." />
     <h2>Other devices</h2>
     <${Check} checked=${network.on} set=${(on) => act("PUT", "/network", { on })} label="Let other devices on my network reach Nightshift" hint=${`They can only start routines that have an address for that, and report how a PC is doing. This page stays closed to them. It uses port ${network.port}, and Windows may ask whether to allow it: allow it for private networks only.`} />
     ${network.problem && html`<${Problems} list=${[network.problem]} />`}

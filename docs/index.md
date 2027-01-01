@@ -8,6 +8,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Design and plans](../PLAN.md) | Why Nightshift works the way it does, and where to add things |
 | [Changes](changelog.md) | What changed in recent versions |
 | [Antigravity quota](../openspec/specs/antigravity-quota/spec.md) | OpenSpec: how the quota report is shown and cleared |
+| [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests |
 
 ## Find it in the README
 
@@ -16,6 +17,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - [Updating from inside Nightshift](../README.md#updating-from-inside-nightshift)
 - Who does the work: [Claude](../README.md#your-claude-plan), [Codex](../README.md#codex-next-to-claude), [Antigravity](../README.md#antigravity-on-your-google-plan) or [Gemini](../README.md#gemini-with-a-google-api-key)
 - [What starts a routine](../README.md#what-starts-a-routine)
+- [Let a routine manage a GitHub repository](../README.md#let-a-routine-manage-a-repository)
 - [Routines that start other routines](../README.md#routines-that-start-other-routines)
 - [Permissions](../README.md#permissions)
 - [Settings by hand](../README.md#settings-by-hand)

@@ -141,6 +141,7 @@ export interface Routine {
   permissions: Permissions;
   /** Ids of what it can use besides files, commands and websites (see connections.ts). All off unless you turn them on. */
   connections: string[];
+  githubManageRepo: string | null;
   /** Whether its agent may create other routines. They never get more access than this one has. */
   createRoutines: Answer;
   /** Whether its agent may install a new version of Nightshift: never, once you approve it, or by itself. */

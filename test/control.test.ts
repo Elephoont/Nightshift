@@ -44,6 +44,14 @@ describe("what gives a routine more access", () => {
     some(rules(was), rules({ ...was, otherSites: "allow" }), /any website that has no rule/);
   });
 
+  test("GitHub grant comparison is case-insensitive and requires a repository", () => {
+    const grant = (githubManageRepo: string | null) => placed({ connections: ["github-manage"], githubManageRepo });
+    none(grant("Owner/Repo"), grant("owner/repo"));
+    none(grant("Owner/Repo"), grant(null));
+    some(grant(null), grant("Owner/Repo"), /Owner\/Repo/);
+    some(grant("Owner/Repo"), grant("Owner/Other"), /Owner\/Other/);
+  });
+
   test("everything else, and new routines", () => {
     const was = placed({ changes: "ask", createRoutines: "ask", connections: ["git", "runs"] });
     none(was, placed({ changes: "never", createRoutines: "refuse", connections: ["runs"], schedule: "0 9 * * 1", model: "haiku", limits: { minutes: 90 } }));
@@ -148,6 +156,41 @@ describe("controlling the running app", { skip, concurrency: 3, timeout: 600_000
     await assert.rejects(undo(edited), /undone already/);
     await undo((await changes("Fresh"))[0]);
     assert.equal(await routine("Fresh"), undefined);
+  });
+
+  test("GitHub grants persist and agent creation, editing and undo ask for the repository", async () => {
+    const target = await create("Repo worker", "Read the repo");
+    const grant = { connections: ["github-manage"], githubManageRepo: "Owner/First" };
+    const next = { githubManageRepo: "Owner/Second" };
+    const toggle = (on: boolean) => app.api("PUT", "/github/management", { on });
+    assert.equal((await app.api("GET", "/state")).github.management, false);
+    await toggle(true);
+    assert.equal((await app.api("GET", "/state")).github.management, true);
+    await toggle(false);
+    assert.equal((await app.api("GET", "/state")).github.management, false);
+
+    const editor = await boss("Repo editor", [
+      tool("make_routine", { name: "Repo copy", instructions: "Read the repo", settings: grant }),
+      tool("edit_routine", { routine: target, changes: grant }),
+      tool("edit_routine", { routine: target, changes: next }),
+    ], { connections: ["control", ...grant.connections], githubManageRepo: grant.githubManageRepo });
+    const { id: run } = await app.api("POST", `/routines/${editor}/run`);
+    assert.match(await answer('Repo editor wants to create the routine "Repo copy"', true), /Owner\/First/);
+    assert.match(await answer('Repo editor wants to give "Repo worker" more access', true), /Owner\/First/);
+    assert.match(await answer('Repo editor wants to give "Repo worker" more access', true), /Owner\/Second/);
+    assert.equal((await app.ended(run)).status, "succeeded");
+    const loaded = await app.api("GET", `/routines/${target}`);
+    assert.deepEqual([loaded.connections, loaded.githubManageRepo], [grant.connections, next.githubManageRepo]);
+    const [retarget] = await changes("Repo worker");
+    const undoer = await boss("Repo undoer", [tool("undo_change", { change: retarget.id })]);
+    const { id: undoRun } = await app.api("POST", `/routines/${undoer}/run`);
+    assert.match(await answer('Repo undoer wants to undo a change to "Repo worker"', true), /then on:\s+.*Owner\/First/);
+    assert.equal((await app.ended(undoRun)).status, "succeeded");
+    assert.equal((await routine("Repo worker")).githubManageRepo, grant.githubManageRepo);
+
+    await app.api("PUT", `/routines/${target}`, { name: "Repo worker", instructions: "Read the repo", ...grant, ...next });
+    const updated = await app.api("GET", `/routines/${target}`);
+    assert.deepEqual([updated.connections, updated.githubManageRepo], [grant.connections, next.githubManageRepo]);
   });
 
   test("deleting and giving more access wait for your yes, also for itself", async () => {

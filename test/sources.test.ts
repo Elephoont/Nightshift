@@ -250,5 +250,5 @@ test("every template makes a routine that only reads", () => {
   } finally {
     console.error = error;
   }
-  assert.throws(() => parseRoutine("x", { name: "X", connections: ["git", "mail"] }, "y", "C:\\data"), /can only have git, packages, sessions, runs, logs, discord, control, ideas, not mail/);
+  assert.throws(() => parseRoutine("x", { name: "X", connections: ["git", "mail"] }, "y", "C:\\data"), /"connections" can only have [^\n]+, not mail\./);
 });

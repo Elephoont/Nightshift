@@ -7,5 +7,5 @@ context: |
   Keep small fixes lightweight. For substantial changes, write a scoped proposal, spec delta,
   and verifiable tasks. Check tests and observed behavior before archiving the change.
   Record changed paths, checks run, documentation implications, and pending installs.
-  Nightshift Documentation Sync maintains user-facing Markdown. Nightshift GitHub Maintenance
-  owns commits, pushes, and pull requests for a verified remote.
+  Keep user-facing Markdown in step with the implementation, and publish changes through
+  topic branches and pull requests.

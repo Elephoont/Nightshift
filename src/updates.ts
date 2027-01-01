@@ -9,6 +9,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { killTree } from "./claude.ts";
 import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./config.ts";
 import { lineDiff } from "./diff.ts";
@@ -42,6 +43,7 @@ interface Job {
   app: string;
   release?: boolean;
   testsPassed?: boolean;
+  testEvidence?: string;
 }
 
 export interface UpdaterDeps {
@@ -234,7 +236,23 @@ export class Updater {
     if (ready.code !== 0) throw new Error(`Its packages couldn't be installed, so nothing has changed.\n\n${ready.output}`);
     const files = preinstallTests(folder);
     if (files.length) {
-      const tests = await this.#run(path.join(folder, "runtime", "node", "node.exe"), [FLAG, "--test", ...files], folder, env);
+      const evidence = path.join(folder, ".preinstall-evidence");
+      const reporter = pathToFileURL(path.join(this.#app, "src", "preinstall-evidence.mjs")).href;
+      const args = [FLAG, "--test", "--test-reporter=tap", "--test-reporter-destination=stdout",
+        `--test-reporter=${reporter}`, `--test-reporter-destination=${evidence}`, ...files];
+      const tests = await this.#run(path.join(folder, "runtime", "node", "node.exe"), args, folder, env);
+      // The reporter writes once, with a fixed-size summary. Evidence is optional
+      // and never determines whether a candidate passes the exit-code gate.
+      try {
+        const fd = fs.openSync(evidence, "r");
+        try {
+          const buffer = Buffer.alloc(2_048);
+          const bytes = fs.readSync(fd, buffer);
+          if (bytes < buffer.length) job.testEvidence = buffer.toString("utf8", 0, bytes) || undefined;
+        } finally {
+          fs.closeSync(fd);
+        }
+      } catch {} // No evidence if the reporter couldn't finish.
       if (tests.code !== 0) throw new Error(`Its tests failed, so it wasn't installed and nothing has changed.\n\n${tests.output}`);
     }
     if (this.#closed) return;
@@ -338,6 +356,7 @@ export class Updater {
     const { db, runner } = this.#d;
     const run = job.by && db.run(job.by.runId);
     const title = worked ? `Nightshift ${job.version} is installed` : `Nightshift ${job.version} wasn't installed`;
+    if (job.testEvidence) text = `${text}\n\nUpdate attempt ${job.id}\n${job.testEvidence}`;
     const notice = `(From Nightshift itself) ${title}. ${text}`;
     const fix = broken && !job.release ? this.#fix(job, notice) : null;
     const noted = job.by?.routineId ?? fix?.routineId;

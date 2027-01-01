@@ -130,7 +130,7 @@ test("a routine named like a deleted one starts from nothing", () => {
 
 test("a created routine copies its creator, or asks for less", () => {
   const paths = tempPaths();
-  const creator = parseRoutine("maker", { name: "Maker", createRoutines: "ask", connections: ["sessions", "git"], limits: { tokens: 1234 }, permissions: permissions({ ...EDIT, commands: allowing("npm test") }) }, "x", paths.data);
+  const creator = parseRoutine("maker", { name: "Maker", createRoutines: "ask", connections: ["sessions", "git", "github-manage"], githubManageRepo: "Owner/Repo", limits: { tokens: 1234 }, permissions: permissions({ ...EDIT, commands: allowing("npm test") }) }, "x", paths.data);
   const wanted = { name: "Child", instructions: "y", why: "z", schedule: "0 9 * * *", readOnly: false, model: null };
   const child = childOf(creator, wanted);
   assert.deepEqual(child.permissions, creator.permissions);
@@ -139,7 +139,11 @@ test("a created routine copies its creator, or asks for less", () => {
   assert.equal(childOf({ ...creator, createRoutines: "allow" }, wanted).approved, true);
   assert.equal(childOf(creator, { ...wanted, model: "haiku" }).model, "haiku");
   assert.match(problems(() => childOf(creator, { ...wanted, model: "huge" })), /Choose from: fable, opus/);
-  assert.deepEqual(childOf(creator, { ...wanted, readOnly: true }).permissions.commands, []);
+  const readOnlyChild = childOf(creator, { ...wanted, readOnly: true });
+  assert.deepEqual(readOnlyChild.permissions.commands, []);
+  assert.deepEqual(readOnlyChild.connections, ["git", "sessions"]);
+  assert.equal(child.githubManageRepo, null);
+  assert.equal(readOnlyChild.githubManageRepo, null);
   for (const often of ["*/5 * * * *", "0,30 9 * * *", "* 3 1 1 *"]) assert.match(problems(() => checkPace(often)), /once an hour/, often);
   for (const fine of [null, "0 * * * *", "0 9 * * MON", "0 9,10 * * *"]) checkPace(fine);
 });

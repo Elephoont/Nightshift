@@ -53,9 +53,23 @@ async function setUp(extraEnv: Record<string, string> = {}) {
       return null;
     }
   };
-  const up = () => fetch(`http://127.0.0.1:${port}/`).then((r) => r.status === 401, () => false);
+  // The installer replaces the process on this port. A pooled socket can reset
+  // as the old process exits, even if the next process is ready to accept requests.
+  const request = async (route: string, options: RequestInit = {}) => {
+    const headers = new Headers(options.headers);
+    headers.set("connection", "close");
+    try {
+      return await fetch(`http://127.0.0.1:${port}${route}`, { ...options, headers });
+    } catch (cause) {
+      throw new Error(`Installer fixture: ${options.method ?? "GET"} ${route} failed`, { cause });
+    }
+  };
+  const up = () => request("/").then(async (response) => {
+    await response.text();
+    return response.status === 401;
+  }).catch(() => false);
   const api = async (route: string, method = "GET", body?: object) =>
-    (await fetch(`http://127.0.0.1:${port}/api${route}`, { method, headers: { cookie: `nightshift=${fs.readFileSync(path.join(data, "ui-token"), "utf8").trim()}`, "content-type": "application/json" }, body: body && JSON.stringify(body) })).json() as Promise<any>;
+    (await request(`/api${route}`, { method, headers: { cookie: `nightshift=${fs.readFileSync(path.join(data, "ui-token"), "utf8").trim()}`, "content-type": "application/json" }, body: body && JSON.stringify(body) })).json() as Promise<any>;
   const apps = () => fs.readdirSync(root).filter((n) => n.startsWith("app-")).sort();
   const version = (v: string) => fs.writeFileSync(path.join(source, "package.json"), fs.readFileSync(path.join(APP_ROOT, "package.json"), "utf8").replace(/"version": "[\d.]+"/, `"version": "${v}"`));
   after(async () => {
@@ -124,6 +138,22 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     assert.equal((await t.api("/update")).source, t.source, "the next one comes from the same place");
     await until("the installer to finish", () => t.registry("DisplayVersion") === "9.9.8");
 
+    t.version("9.9.7");
+    const candidateTest = path.join(t.source, "test", "evidence.test.ts");
+    fs.writeFileSync(candidateTest, `
+      import { test } from "node:test";
+      test("a single-file page recovers an exact long filename and its patch", () => {
+        throw new Error("fixture failure");
+      });
+    `);
+    await t.api("/update", "POST");
+    const rejected = await outcome(/^Nightshift 9\.9\.7 wasn't installed$/);
+    assert.match(rejected.body, /Its tests failed/);
+    assert.match(rejected.body, /Update attempt [\w-]+\nPreinstall outcomes: 0 passed, 1 failed, 0 skipped, 0 todo\./);
+    assert.match(rejected.body, /fail a single-file page recovers an exact long filename and its patch/);
+    assert.equal((await t.api("/state")).version, "9.9.8");
+    fs.rmSync(candidateTest);
+
     t.version("9.9.9");
     fs.writeFileSync(path.join(t.source, "src", "main.ts"), 'throw new Error("broken on purpose");');
     await t.api("/update", "POST");
@@ -177,6 +207,9 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
 test("the updater ran the staged smoke test file", () => {
   fs.writeFileSync(${JSON.stringify(marker)}, "passed");
 });
+test("a single-file page recovers an exact long filename and its patch", () => console.log("private-fixture-log"));
+test("development handoffs survive an idle self-update", { skip: "private-fixture-reason" }, () => {});
+for (let i = 0; i < 40; i++) test("private-fixture-name " + i, () => {});
 `);
     fs.writeFileSync(path.join(candidate, "test", "install.test.ts"), 'throw new Error("recursive installer fixture");');
     const inputs = fs.readdirSync(candidate, { recursive: true, withFileTypes: true })
@@ -242,6 +275,12 @@ if (-not [IO.File]::Exists($proceed)) { throw 'Release check fixture timed out' 
     assert.equal(downloads, beforeRestart + 1);
     const notice = await outcome("Nightshift 9.9.8 is installed");
     assert.match(notice.body, /preinstall tests passed/);
+    assert.match(notice.body, /Update attempt [\w-]+\nPreinstall outcomes: \d+ passed, 0 failed, 1 skipped, 0 todo\./);
+    assert.match(notice.body, /pass a single-file page recovers an exact long filename and its patch/);
+    assert.match(notice.body, /skip development handoffs survive an idle self-update/);
+    assert.match(notice.body, /\d+ more outcomes omitted/);
+    assert.doesNotMatch(notice.body, /private-fixture/);
+    assert.ok(notice.body.length < 2_048);
     assert.equal(fs.readFileSync(marker, "utf8"), "passed");
     await until("the installer to finish", () => t.registry("DisplayVersion") === "9.9.8");
     const state = await t.api("/state");

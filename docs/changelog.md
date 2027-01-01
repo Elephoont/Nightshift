@@ -2,6 +2,37 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.22
+
+- When Nightshift 1.18.22 checks a later update and the test summary is available, the inbox notice shows the candidate version, the update attempt ID, and counts of passed, failed, skipped and todo tests. The summary names the installer and long-filename verification cases when reported, uses short IDs for other cases, and counts any omitted rows. The summary leaves out raw test output and skip reasons. See [the update validation spec](../openspec/specs/update-validation/spec.md) and [the updater](../src/updates.ts).
+
+## 1.18.21
+
+The first preinstall check failed. After a fix to the installer test fixture, the retry passed preinstall and installed successfully.
+
+- The GitHub tool explains how to recover an exact filename omitted from a shortened pull request file list and use it to read the patch. See [the pagination example](../README.md#let-a-routine-manage-a-repository) and [the GitHub tool definition](../src/connections.ts).
+
+## 1.18.20
+
+- Shortened GitHub comment and pull request file pages prioritize body and patch excerpts over incidental metadata. File lists flag patches GitHub omitted.
+- Routines can read comment bodies and pull request file patches in chunks and restart from the beginning if the text changes. See [Let a routine manage a repository](../README.md#let-a-routine-manage-a-repository), [the draft spec](../openspec/changes/github-repo-connection/specs/github-repo-connection/spec.md) and [the GitHub request implementation](../src/github-management.ts).
+
+## 1.18.19
+
+- A shortened answer from GitHub keeps what a routine needs to decide: whether an issue is really a pull request, whether a pull request is a draft or can be merged, and the full commit SHA, also with a long branch name. Before, long texts and user details could push these out. See [`src/github-management.ts`](../src/github-management.ts).
+- A shortened answer warns the routine not to rewrite a description or comment from it, because part of the text may be missing. See [Let a routine manage a repository](../README.md#let-a-routine-manage-a-repository).
+
+## 1.18.18
+
+- What a routine gets back from GitHub is cut to 12,000 characters at most and marked as shortened. Numbers, names and full commit SHAs come first. Before, a long list could fill up a routine's context. See [`src/github-management.ts`](../src/github-management.ts).
+- Lists from GitHub say which page comes next. A routine can choose how many results it gets, up to 20, and list only open or closed issues and pull requests.
+- **What it may do** on a routine's page shows which GitHub repository it can manage. See [`ui/app.js`](../ui/app.js).
+
+## 1.18.17
+
+- A routine can manage the issues, comments and pull requests of one GitHub repository with the token from **Settings**. It's off until you turn it on under **Settings** and for the routine. See [Let a routine manage a repository](../README.md#let-a-routine-manage-a-repository), the [draft spec](../openspec/changes/github-repo-connection/specs/github-repo-connection/spec.md) and [`src/github-management.ts`](../src/github-management.ts).
+- The first try to install this version failed on two tests that didn't expect the new connection yet. The tests were corrected, and the second try passed.
+
 ## 1.18.16
 
 - An **Automatic** run that's stopped while Nightshift is still checking what's left of the plans keeps the real reason it stopped. If it was a **Plan left over** run, it doesn't use up its **At most once every** interval either. The same goes for Nightshift closing at that moment. See [`src/runner.ts`](../src/runner.ts).

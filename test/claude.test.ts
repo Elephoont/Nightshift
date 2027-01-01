@@ -204,7 +204,7 @@ describe("the Claude CLI", { skip, concurrency: 3, timeout: 300_000 }, () => {
     const state = await until("the account", async () => ((s) => (s.claude.account.path ? s : null))(await app.api("GET", "/state")));
     assert.equal(state.claude.account.path, claude!.exe);
     assert.deepEqual(state.claude.plan.windows.map((w: any) => [w.name, w.used]), [["five_hour", 0.25]]);
-    assert.deepEqual(state.connections.map((c: any) => c.id), ["git", "packages", "sessions", "runs", "logs", "discord", "control", "ideas"]);
+    assert.deepEqual(state.connections.map((c: any) => c.id), ["github-manage", "git", "packages", "sessions", "runs", "logs", "discord", "control", "ideas"]);
     await assert.rejects(app.api("PUT", "/claude", { model: null, runsAtOnce: 9, dailyTokens: 0 }), /runsAtOnce/);
   });
 

@@ -6,6 +6,7 @@ import { Cron } from "croner";
 import { parse, stringify } from "yaml";
 import { CONNECTIONS } from "../connections.ts";
 import { type Paths, readFile, writeFile } from "../config.ts";
+import { GITHUB_MANAGE, parseGitHubRepo } from "../github-management.ts";
 import { isInside, isName, isOddPath } from "../policy.ts";
 import { AFTER_WHEN, type Answer, CHANGES, type FileAnswers, GITHUB_EVENTS, type GitHubTrigger, type MatchRule, PC_EVENTS, type PcTrigger, type Permissions, PROVIDER_CHOICES, type Routine, type Watch } from "../types.ts";
 import { Reader, ValidationError } from "./validate.ts";
@@ -75,11 +76,14 @@ function parseGitHub(r: Reader): GitHubTrigger {
 export function parseRoutine(id: string, raw: unknown, instructions: string, dataDir: string): Routine {
   const r = new Reader(raw).known(
     "name", "schedule", "after", "afterWhen", "watch", "spare", "pc", "github", "web", "enabled", "ifMissed", "provider", "model", "folder", "changes", "permissions", "connections",
-    "createRoutines", "updates", "starts", "limits", "notify", "createdBy", "approved",
+    "githubManageRepo", "createRoutines", "updates", "starts", "limits", "notify", "createdBy", "approved",
   );
   const connections = CONNECTIONS.map((c) => c.id);
   const wrong = r.list("connections").filter((s) => !connections.includes(s));
   if (wrong.length) r.fail("connections", `can only have ${connections.join(", ")}, not ${wrong.join(", ")}`);
+  const repoText = r.optional("githubManageRepo");
+  const githubManageRepo = parseGitHubRepo(repoText);
+  if (repoText && !githubManageRepo) r.fail("githubManageRepo", "must be owner/repository, like octocat/hello-world");
   const l = r.child("limits").known("minutes", "toolCalls", "tokens", "approvalMinutes");
 
   const routine: Routine = {
@@ -102,6 +106,7 @@ export function parseRoutine(id: string, raw: unknown, instructions: string, dat
     changes: r.oneOf("changes", CHANGES, "direct"),
     permissions: parsePermissions(r.child("permissions")),
     connections: connections.filter((s) => r.list("connections").includes(s)),
+    githubManageRepo: r.list("connections").includes(GITHUB_MANAGE) ? githubManageRepo ?? null : null,
     createRoutines: r.oneOf("createRoutines", ANSWERS, "refuse"),
     updates: r.oneOf("updates", ANSWERS, "refuse"),
     starts: r.list("starts"),
@@ -214,8 +219,8 @@ export class Routines {
     const { id: _, instructions: __, ...settings } = parseRoutine(id, raw, instructions, this.#paths.data);
     writeFile(this.#at(id, "instructions.md"), instructions.trim() + "\n");
     // Only there if it's set, because versions from before this setting can't read a file that has it.
-    const { provider, ...others } = settings;
-    writeFile(this.#at(id, "routine.yaml"), stringify(provider ? settings : others));
+    const { provider, githubManageRepo, ...others } = settings;
+    writeFile(this.#at(id, "routine.yaml"), stringify({ ...others, ...(provider && { provider }), ...(githubManageRepo && { githubManageRepo }) }));
     return { id, instructions: instructions.trim(), ...settings };
   }
 

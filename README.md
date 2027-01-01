@@ -144,12 +144,13 @@ What a routine can use besides files, commands and websites. Each is off until y
 - **Nightshift's complete logs:** all of that too, and what Nightshift itself reported. This can include parts of files the routine may not read. It can't change or delete logs.
 - **Control of Nightshift itself:** see below.
 - **Ideas board:** see [Ideas](#ideas).
+- **GitHub repository management:** issues, comments and pull requests of one repository. See [Let a routine manage a repository](#let-a-routine-manage-a-repository).
 
 ### Letting Claude control Nightshift
 
 A routine with **Control of Nightshift itself** sees every routine with all its settings, memory and logs, and can create, change, pause and start them. **Ask Claude** has this from the start, so you can say things like *move the git summary to 7 in the morning* on Discord. You can turn it off like any connection.
 
-- **What you ask for just happens.** Three things wait for your yes: deleting a routine, giving one more access than it has, which includes the one that asks, and rewriting the instructions of a routine that may do more than the one that asks. You see the new instructions in full. A new routine may have as much access as the one that makes it, and more needs your yes.
+- **What you ask for just happens.** Three things wait for your yes: deleting a routine, giving one more access than it has, which includes the one that asks, and rewriting the instructions of a routine that may do more than the one that asks. You see the new instructions in full. A new routine may have as much access as the one that makes it, and more needs your yes. Managing a GitHub repository always does.
 - **Everything can be undone.** The **Routines** page lists what Claude changed, with **Undo**. You can also ask Claude to undo it. If a routine was changed again since, undo the later change first.
 - **It can hand any routine a task without asking,** also one that may do more than it can itself. So give this only to a routine you'd trust with that.
 - **A routine you haven't approved yet can't be changed this way,** so what you approve is what you were shown.
@@ -271,11 +272,46 @@ Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/s
 
 ## GitHub
 
-Without a token, Nightshift looks at public repositories every 20 minutes. With one, it looks every 5 minutes, and private repositories and build logs work too. Make a fine-grained token that can only read Issues, Pull requests and Actions, for just the repositories you need, and enter it under **Settings**. Routines never see it.
+Without a token, Nightshift looks at public repositories every 20 minutes. With one, it looks every 5 minutes, and private repositories and build logs work too. Make a fine-grained token for just the repositories you need, and enter it under **Settings**. To look for news, it only has to read Issues, Pull requests and Actions. Routines never see it.
 
-Nightshift only uses this token to look for news, even if it allows more. It isn't passed on to Git or GitHub CLI, so a routine that pushes commits or opens pull requests needs those to be signed in on this PC.
+Nightshift uses this token to look for news and, if you turn that on, to [let routines manage a repository](#let-a-routine-manage-a-repository). It isn't passed on to Git or GitHub CLI, so a routine that pushes commits needs Git to be signed in on this PC.
 
-A routine only gets issues and pull requests from people who work on the repository, unless you choose **Anyone**. What strangers write can try to mislead a routine, so give such a routine few permissions.
+A routine that starts on news only gets issues and pull requests from people who work on the repository, unless you choose **Anyone**. What strangers write can try to mislead a routine, so give such a routine few permissions.
+
+### Let a routine manage a repository
+
+This is off until you turn it on, and each routine can have one repository.
+
+1. Under **Settings**, **GitHub**, save a token that may do what you want the routine to do there, such as writing to Issues and Pull requests.
+2. Turn on **Allow routines to manage GitHub repositories** below it.
+3. On the routine's form, tick **GitHub repository management** and enter the repository as `owner/repository`. It counts from the routine's next run. The routine's page shows the repository under **What it may do**.
+
+| | What the routine can do |
+|---|---|
+| Repository | Read its details, branches, and the checks and statuses of a commit |
+| Issues | List, read, create, edit, close and reopen |
+| Comments on issues and pull requests | List, write and edit |
+| Pull requests | List, read, see changed files and reviews, create, edit, close, reopen, mark a draft as ready, and merge |
+
+- **It doesn't ask you before each change,** merges included. To limit what it can do, limit the token.
+- **A merge names the exact commit** that the routine looked at, so GitHub refuses it if the pull request has changed since.
+- **It can read what anyone wrote there.** The choice between people who work on the repository and **Anyone** only goes for news.
+- **Long answers are shortened** to save tokens. Nightshift marks shortened results. From 1.18.20, shortened comment and file pages prioritize identifiers and body or patch excerpts. Lists come in pages of up to 20. A routine can ask for the next page, for fewer results with more detail, or for only open or closed issues and pull requests.
+- **Read comments and patches in chunks (1.18.20 and later).** In `github_request`, use `read_comment_body` with the comment ID in `comment` from `list_comments`. For `read_pull_file_patch`, pass the pull request `number`, the exact `filename`, and the same `page` and `per_page` used in `list_pull_files`. A file marked `patchAvailable: false` has no patch supplied by GitHub.
+- **Recover a filename from a shortened file list (1.18.21 tool guidance).** Run `list_pull_files` for the same pull request with `per_page: 1`. Start at `(original page - 1) × original per_page + 1` and check up to the original page size. For example, page 2 with `per_page: 20` covers single-file pages 21–40. Once the filename appears, use it exactly as returned and pass that single-file `page` and `per_page: 1` to `read_pull_file_patch`.
+- **Continue a chunked read** from `offset: 0` with no `revision`. Each reply returns up to 1,800 UTF-16 code units of `text`. Pass the returned `revision` and use `nextOffset` as the next `offset` until `nextOffset` is `null`. If the text changes, restart at zero without a revision.
+- **Be careful with edits to long texts.** An edit replaces the whole description or comment. Read all chunks before editing a shortened comment. If an issue or pull request description is shortened, add a comment instead. The chunked body read covers comments.
+- **Everything else is refused,** such as deleting comments, pushing files, labels, releases and the repository's own settings.
+- **If Claude gives a routine this connection,** or another repository, you have to approve it first. Copies of a routine and routines that it creates start without it.
+- **To stop it,** turn the setting off or untick the connection. Nightshift checks both before every request, so that also counts for a run that's busy.
+
+If it doesn't work:
+
+- **The routine doesn't have the tool:** the setting, the connection, the repository or the token was missing when the run started.
+- **GitHub rejected the token:** save a new one under **Settings**.
+- **GitHub denied access:** the token lacks a permission, a rule of the repository forbids it, or GitHub wants fewer requests.
+- **GitHub could not find the resource:** it doesn't exist, or the token isn't for that repository.
+- **GitHub could not be reached, or its answer was unreadable:** a change may have gone through anyway. Look on GitHub before you have it try again.
 
 ## Other devices
 

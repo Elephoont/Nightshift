@@ -11,6 +11,7 @@ import { hasGemini, runGemini } from "./gemini.ts";
 import { canResumeCodex, CODEX_MISSING, type CodexAccount, codexSignIn, findCodex, runCodex } from "./codex.ts";
 import { PROGRAM, type Paths, readFile } from "./config.ts";
 import { CONNECTIONS } from "./connections.ts";
+import { githubManagementAccess } from "./github-management.ts";
 import { CONTROL, type Controls } from "./control.ts";
 import { checkPace, childOf, MAX_CREATED, MAX_WAITING, type Wanted } from "./create.ts";
 import { Copies } from "./copies.ts";
@@ -64,6 +65,7 @@ export interface RunnerDeps {
   codex?: CodexAccount;
   antigravity?: AgyAccount;
   geminiKey?: () => string | null;
+  githubToken?: () => string | null;
   /** Where agents reach this app. Known once the server is listening. */
   url(): string;
 }
@@ -982,7 +984,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
       const previous = db.runsOf(run.routineId, RUNS_IN_PROMPT + 1).filter((r) => r.id !== run.id && r.endedAt).slice(0, RUNS_IN_PROMPT);
       const startable = this.#startable(routine).map((r) => r.name);
-      const about = { routine, policy: rules, startable, now: new Date(), keptChanges: goesOnWithChanges };
+      const githubAccess = githubManagementAccess(db, routines, run.routineId, routine.githubManageRepo, this.#d.githubToken);
+      const about = { routine, policy: rules, startable, now: new Date(), keptChanges: goesOnWithChanges, githubManagement: !!githubAccess() };
       const prompt = cutOff
         ? buildCarryOn(about)
         : resume
@@ -1007,10 +1010,10 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       db.updateRun(run.id, { folder, model: model ?? "default" });
       const { connections } = routine;
-      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ rules: real, runSessions: () => db.sessionIds(), history: db, logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
+      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, rules: real, runSessions: () => db.sessionIds(), history: db, logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
         ...tool,
         // They look at your own folder, so a path in the copy means the same one there.
-        run: (args) => tool.run(copy ? Object.fromEntries(Object.entries(args ?? {}).map(([k, v]) => [k, typeof v === "string" && path.isAbsolute(v) && isInside(v, folder) ? path.join(real.folder, path.relative(folder, path.resolve(v))) : v])) : args),
+        run: (args) => tool.run(copy && tool.name !== "github_request" ? Object.fromEntries(Object.entries(args ?? {}).map(([k, v]) => [k, typeof v === "string" && path.isAbsolute(v) && isInside(v, folder) ? path.join(real.folder, path.relative(folder, path.resolve(v))) : v])) : args),
       }));
       // One that controls Nightshift has tools for this that can do more, and two sets would only confuse it.
       if (routine.createRoutines !== "refuse" && !connections.includes(CONTROL)) {

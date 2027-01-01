@@ -47,8 +47,9 @@ export function childOf(creator: Routine, wanted: Wanted): Omit<Routine, "id" | 
     provider: wanted.model ? "claude" : creator.provider,
     model: wanted.model ?? creator.model,
     permissions: wanted.readOnly ? readOnly(creator.permissions) : creator.permissions,
-    // You give control of Nightshift to one routine, not to whatever it makes. And "discord" can change your server.
-    connections: creator.connections.filter((c) => c !== "control" && !(wanted.readOnly && c === "discord")),
+    // Control and GitHub grants are specific to the routine. Discord can change your server.
+    connections: creator.connections.filter((c) => c !== "control" && c !== "github-manage" && !(wanted.readOnly && c === "discord")),
+    githubManageRepo: null,
     createRoutines: "refuse", // so they can't multiply
     updates: "refuse", // you give that to one routine, not to whatever it makes
     starts: [], // and the same goes for this

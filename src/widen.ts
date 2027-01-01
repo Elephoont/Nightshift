@@ -75,7 +75,11 @@ export function wider(was: Placed, now: Placed): string[] {
   found.push(...matches({ one: (m) => `It may read the website ${m}`, other: "It may read any website that has no rule" }, { rules: p.sites, other: p.otherSites }, { rules: q.sites, other: q.otherSites }));
 
   if (b.folder !== "sandbox" && REACH.indexOf(b.changes) > REACH.indexOf(a.changes)) found.push(b.changes === "direct" ? "It works directly in its folder, without a copy" : b.changes === "apply" ? "What it changes in its copy is applied by itself" : "What it changes in its copy can be applied, once you've looked at it");
-  for (const id of b.connections) if (!a.connections.includes(id)) found.push(`It may use the connection "${id}"`);
+  for (const id of b.connections) if (id !== "github-manage" && !a.connections.includes(id)) found.push(`It may use the connection "${id}"`);
+  if (b.connections.includes("github-manage") && b.githubManageRepo &&
+      (!a.connections.includes("github-manage") || a.githubManageRepo?.toLowerCase() !== b.githubManageRepo.toLowerCase())) {
+    found.push(`It may manage the GitHub repository "${b.githubManageRepo}"`);
+  }
   if (looser(b.createRoutines, a.createRoutines)) found.push(`It may create other routines, ${HOW[b.createRoutines]}`);
   if (looser(b.updates, a.updates)) found.push(`It may update Nightshift itself, ${HOW[b.updates]}`);
   for (const id of b.starts) if (!a.starts.includes(id)) found.push(`It may start the routine "${id}"`);

@@ -209,12 +209,14 @@ export class Controls {
       const raw = { ...settings, name: name.trim(), createdBy: self.id, approved: true };
       const routine = this.#check(raw, instructions, "new");
       this.#checkStarts(routine, null);
-      return { raw, routine, more: [...wider(this.#placed(self), this.#placed(routine)), ...(routine.connections.includes(CONTROL) ? ["It may control Nightshift, as this one does"] : [])] };
+      // A repository grant belongs to one routine, even if its maker has the same grant.
+      const maker = this.#placed({ ...self, githubManageRepo: null });
+      return { raw, routine, more: [...wider(maker, this.#placed(routine)), ...(routine.connections.includes(CONTROL) ? ["It may control Nightshift, as this one does"] : [])] };
     };
     const { routine, more } = plan();
     if (more.length) {
       const { id: _, instructions: text, ...all } = routine;
-      const yes = await by.confirm(`create the routine "${routine.name}"`, "It would get more access than the routine that makes it.", { "what it may do": more, instructions: text, "all its settings": all, ...(why && { "what the agent says about it": why }) });
+      const yes = await by.confirm(`create the routine "${routine.name}"`, "The new routine needs your approval for this access.", { "what it may do": more, instructions: text, "all its settings": all, ...(why && { "what the agent says about it": why }) });
       if (!yes) throw refused();
     }
     const { id } = routines.create(plan().raw, instructions);
@@ -405,7 +407,7 @@ const SETTINGS = [
   'pc ({event: "idle", "unlock", "close" or "crash", idleMinutes, program, gapMinutes} or null), github ({repo, events: ["issues", "pulls", "failures"], from: "members" or "anyone"} or null), web, enabled, ifMissed ("run-once", "skip"),',
   'provider ("claude", "codex" for OpenAI, "gemini" for Google with an API key, "antigravity" for Google on the user\'s own Google plan, "auto" for whichever of Claude and Codex has more of its limits left, or null for the default), model ("fable", "opus", "sonnet", "haiku", the id of an OpenAI model with codex or a gemini- model with gemini or antigravity, or null for the default), folder (a full path, or "sandbox" for a private one), changes ("ask", "apply", "never", "direct"),',
   "permissions ({ownFolder: {read, change}, files: [{path, read, change}], elsewhere: {read, change}, commands: [{match, answer}], otherCommands, sites: [{match, answer}], otherSites}, where every answer is \"allow\", \"ask\" or \"refuse\"),",
-  'connections (list of "git", "packages", "sessions", "runs", "logs", "discord", "control", "ideas"), createRoutines and updates ("allow", "ask", "refuse"), starts (ids of routines it may start), limits ({minutes, toolCalls, tokens, approvalMinutes}), notify ("always", "only-if-needed", "never").',
+  'connections (list of "git", "packages", "sessions", "runs", "logs", "discord", "control", "ideas", "github-manage"), githubManageRepo (owner/repository for "github-manage"), createRoutines and updates ("allow", "ask", "refuse"), starts (ids of routines it may start), limits ({minutes, toolCalls, tokens, approvalMinutes}), notify ("always", "only-if-needed", "never").',
 ].join(" ");
 
 const routine = { type: "string", description: "The routine's name or id." };

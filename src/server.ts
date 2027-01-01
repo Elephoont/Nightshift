@@ -206,7 +206,7 @@ export function createServer(d: ServerDeps): Hono {
       brief: briefSettings(d.db),
       discord: { ...discordSettings(d.db), ...d.discord.state, user: discordUser(d.db), server: discordServer(d.db), chatChannel: chatChannel(d.db), board: boardOn(d.db), hasToken: !!d.secrets.get("discord") },
       claudeLink: { on: d.link.on, folder: d.link.folder },
-      github: { hasToken: !!d.secrets.get("github"), login: d.db.setting("githubLogin") || null },
+      github: { management: d.db.setting("githubManagement") === "yes", hasToken: !!d.secrets.get("github"), login: d.db.setting("githubLogin") || null },
       network: { on: d.outside.enabled, port: LAN_PORT, problem: d.outside.problem, code: d.outside.port ? `http://${hostname()}:${d.outside.port}/report#${d.servers.key}` : null, servers: d.servers.all().map((s) => ({ ...s, trouble: d.servers.trouble.get(s.name) ?? null, address: d.remotes.all().find((r) => r.name === s.name)?.address ?? null })), key: d.remotes.publicKey(), folder: path.join(APP_ROOT, "server-watch") },
       routines: d.routines.all().map(describeRoutine),
       runs: d.db.recentRuns(100).map(({ summary: _, ...run }) => run),
@@ -532,6 +532,10 @@ export function createServer(d: ServerDeps): Hono {
   });
   app.post("/api/discord/test", async (c) => {
     await d.discord.test();
+    return ok(c);
+  });
+  app.put("/api/github/management", async (c) => {
+    d.db.setSetting("githubManagement", (await body(c)).on === true ? "yes" : "no");
     return ok(c);
   });
   app.put("/api/github/token", async (c) => {
