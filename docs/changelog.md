@@ -2,9 +2,14 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.35
+
+- **Automatic** passes over Antigravity if its CLI isn't on the PC, if that copy got around the rules in an earlier run, or if it failed Nightshift's safety check since Nightshift last started. The run then uses the Gemini API if you've allowed that, or keeps waiting for a usage limit to reset. An updated copy gets its own check. Routines set to **Antigravity** still fail with the reason, and the safety check itself is unchanged. See [the README](../README.md#antigravity-on-your-google-plan) and [`src/runner.ts`](../src/runner.ts).
+- If Claude and Codex can't be used at all, the Gemini API isn't available to **Automatic** and Antigravity's quota is used up, a run on **Automatic** waits for that quota to reset. Before, it could fail because Claude was missing. See [`src/providers.ts`](../src/providers.ts), [the Antigravity tests](../test/agy.test.ts) and [the draft spec](../openspec/changes/route-gemini-auto/specs/automatic-routing/spec.md).
+
 ## 1.18.34
 
-Known problem: **Automatic** can pick a copy of Antigravity that Nightshift then refuses to start, which makes the run fail.
+Known problem: **Automatic** can pick a copy of Antigravity that Nightshift then refuses to start, which makes the run fail. 1.18.35 fixes it.
 
 - **Automatic** can use Antigravity. When Claude and Codex are both unavailable or at their limits, it takes Antigravity if you're signed in there and its quota isn't known to be used up. The paid Gemini API comes after that, and still only if you've allowed it under **Settings**, **Gemini**. Before, **Automatic** skipped Antigravity. See [the README](../README.md#codex-next-to-claude) and [`src/providers.ts`](../src/providers.ts).
 - The same order applies when a provider turns a run away for a limit or sign-in before the run has done anything. Routines set to one provider stay with it, and **Plan left over** on **Automatic** still only uses Claude or Codex. See [`src/runner.ts`](../src/runner.ts), [the Antigravity tests](../test/agy.test.ts) and [the draft spec](../openspec/changes/route-gemini-auto/specs/automatic-routing/spec.md).

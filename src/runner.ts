@@ -135,6 +135,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
   #held = false;
   /** By provider and copy, because one can be updated while the copy before it is still being checked. */
   readonly #checking = new Map<string, Promise<void>>();
+  readonly #failedAgyChecks = new Set<string>();
+  #agyRoutingCopy: { stamp: string; key: string } | undefined;
   /** Installs new versions. Set once the app has made one, because it needs this runner itself. */
   updater: Updater | null = null;
   /** Your Discord bot, for routines that may use your server. Set in the same way. */
@@ -270,6 +272,24 @@ export class Runner extends EventEmitter<{ change: [] }> {
     return routine.provider ?? providerSettings(this.#d.db).provider;
   }
 
+  /** Eligibility for routing only. Dispatch still verifies the actual bytes before launch. */
+  #agyReady(): boolean {
+    if (this.#d.antigravity?.state.signedIn !== true) return false;
+    const exe = findAgy();
+    if (!exe) return false;
+    try {
+      const { size, mtimeMs, ctimeMs, ino } = fs.statSync(exe);
+      const legacy = [exe, size, mtimeMs].join("|");
+      const stamp = [legacy, ctimeMs, ino].join("|");
+      if (this.#agyRoutingCopy?.stamp !== stamp) this.#agyRoutingCopy = { stamp, key: agyCliKey(exe) };
+      const { key } = this.#agyRoutingCopy;
+      const unsafe = this.#unsafe();
+      return !unsafe.includes(key) && !unsafe.includes(legacy) && !this.#failedAgyChecks.has(key);
+    } catch {
+      return false;
+    }
+  }
+
   /** Who can work right now, and how much of their limits is left. */
   #standing(): Record<Provider, Standing> {
     const { db, account, codex } = this.#d;
@@ -278,19 +298,19 @@ export class Runner extends EventEmitter<{ change: [] }> {
       claude: { ready: !claude?.missing && claude?.signedIn !== false, plan: currentPlan(db) },
       gemini: { ready: db.setting("geminiAuto") === "yes" && !!this.#d.geminiKey?.(), plan: currentPlan(db, Date.now(), "gemini") },
       codex: { ready: codex?.state.signedIn === true, plan: currentPlan(db, Date.now(), "codex") },
-      antigravity: { ready: this.#d.antigravity?.state.signedIn === true, plan: currentPlan(db, Date.now(), "antigravity") },
+      antigravity: { ready: this.#agyReady(), plan: currentPlan(db, Date.now(), "antigravity") },
     };
   }
 
   /** Who would do this run right now, or the routine's next one. */
-  #pick(routine: Routine, run: Run | null): Provider {
+  #pick(routine: Routine, run: Run | null, now?: Record<Provider, Standing>): Provider {
     const { db } = this.#d;
     // Halfway, only the one that has the conversation can go on with it.
     if (run?.carryOn) return run.provider ?? "claude";
     const choice = this.#choice(routine);
     if (choice !== "auto") return choice;
     if (run?.trigger === "spare") return this.spareProvider(routine);
-    const now = this.#standing();
+    now ??= this.#standing();
     // The same goes for a conversation you reply in, as long as that one can work.
     const before = run?.thread ? db.runsInThread(run.thread).find((r) => r.id !== run.id && r.endedAt && r.sessionId) : run?.continues ? db.run(run.continues) : null;
     const same = before?.sessionId ? (before.provider ?? "claude") : null;
@@ -340,7 +360,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
   #quotaReady(run: Run): boolean {
     const routine = this.#automaticQuotaRoutine(run);
     if (!routine) return false;
-    const standing = this.#standing()[this.#pick(routine, run)];
+    const now = this.#standing();
+    const standing = now[this.#pick(routine, run, now)];
     return standing.ready && !standing.plan?.blockedUntil;
   }
 
@@ -976,15 +997,38 @@ export class Runner extends EventEmitter<{ change: [] }> {
         if (active.ending) throw new Error("Stopped.");
       }
       provider = this.#pick(routine, run);
-      // A refresh can change who is available after the queue admitted this run.
-      if (this.#choice(routine) === "auto" && !run.carryOn && RETRIED.includes(run.trigger)) {
-        const until = currentPlan(db, Date.now(), provider)?.blockedUntil;
-        if (until) {
-          this.#tokens.delete(token);
-          this.#active.delete(run.id);
-          this.#parkForQuota(run, provider, until);
-          return this.#pump();
+      const automatic = this.#choice(routine) === "auto" && !run.carryOn && run.trigger !== "spare";
+      let agyExe: string | null = null;
+      let quotaProvider = provider;
+      let blockedUntil = currentPlan(db, Date.now(), provider)?.blockedUntil;
+      const checkingAgy = automatic && provider === "antigravity" && !blockedUntil;
+      if (checkingAgy) {
+        try {
+          agyExe = findAgy();
+          if (!agyExe) throw new Error(AGY_MISSING);
+          cli = await this.#checkCli(provider, agyExe, log);
+        } catch (e) {
+          if (active.ending || this.#closing) throw e;
+          log("note", (e as Error).message);
+          const now = this.#standing();
+          now.antigravity.ready = false;
+          provider = this.#pick(routine, run, now);
+          quotaProvider = provider;
+          blockedUntil = now[provider].ready ? now[provider].plan?.blockedUntil : null;
+          if (!now[provider].ready) {
+            if (!run.notBefore || run.notBefore <= Date.now() || !run.quotaWait) throw e;
+            quotaProvider = run.quotaWait;
+            blockedUntil = run.notBefore;
+          }
         }
+        if (active.ending) throw new Error("Stopped.");
+      }
+      // A refresh or failed check can change who is available after the queue admitted this run.
+      if (automatic && blockedUntil && (RETRIED.includes(run.trigger) || quotaProvider === "antigravity" || checkingAgy)) {
+        this.#tokens.delete(token);
+        this.#active.delete(run.id);
+        this.#parkForQuota(run, quotaProvider, blockedUntil);
+        return this.#pump();
       }
       if (run.trigger === "spare" && this.#choice(routine) === "auto" && !spareNow(currentPlan(db, Date.now(), provider))) {
         active.ending = { status: "stopped", reason: "No spare window remains." };
@@ -994,9 +1038,9 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (run.trigger === "spare") db.setSetting(`spare:${run.routineId}`, String(startedAt));
       db.updateRun(run.id, { provider });
       if (provider !== "claude") log("note", `Runs on ${NAMES[provider]}${this.#choice(routine) === "auto" && !run.carryOn ? ", chosen automatically" : ""}`);
-      const exe = provider === "gemini" ? "Gemini API" : provider === "codex" ? findCodex() : provider === "antigravity" ? findAgy() : findClaude()?.exe;
+      const exe = provider === "gemini" ? "Gemini API" : provider === "codex" ? findCodex() : provider === "antigravity" ? agyExe ?? findAgy() : findClaude()?.exe;
       if (!exe) throw new Error(provider === "codex" ? CODEX_MISSING : provider === "antigravity" ? AGY_MISSING : MISSING);
-      if (provider !== "gemini") cli = await this.#checkCli(provider, exe, log);
+      if (provider !== "gemini" && !cli) cli = await this.#checkCli(provider, exe, log);
       const { dailyTokens } = claudeSettings(db);
       if (dailyTokens && db.tokensToday() >= dailyTokens) {
         active.ending = { status: "limit", reason: `Your routines have reached your limit of ${plural(dailyTokens, "token")} for today.` };
@@ -1382,11 +1426,15 @@ export class Runner extends EventEmitter<{ change: [] }> {
         if (!this.#checking.has(one)) this.#checking.set(one, check(exe, copy).finally(() => this.#checking.delete(one)));
         await this.#checking.get(one);
       } catch (e) {
+        if (provider === "antigravity") this.#failedAgyChecks.add(copy);
         throw new Error(`Couldn't confirm that this version of ${name} asks Nightshift before every tool call, so nothing was started with it. ${(e as Error).message} (${exe})`);
       }
       // It may have updated itself meanwhile, and the new copy hasn't been checked.
       if (identify(exe) !== copy) continue;
-      if (provider === "antigravity") this.#assertAgySafe(exe, copy);
+      if (provider === "antigravity") {
+        this.#assertAgySafe(exe, copy);
+        this.#failedAgyChecks.delete(copy);
+      }
       db.setSetting(setting, key);
       log("note", `This version of ${name} is new here, so it was checked first: it asks before every tool call`);
       return copy;

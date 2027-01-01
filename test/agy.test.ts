@@ -34,6 +34,7 @@ test("Auto uses one Gemini preference and pins always pick the named provider", 
   assert.equal(pickProvider("auto", { ...google, gemini: off }), "antigravity");
   assert.equal(pickProvider("auto", { ...google, antigravity: full }), "gemini");
   assert.equal(pickProvider("auto", { ...google, antigravity: full, gemini: off }), "claude");
+  assert.equal(pickProvider("auto", { claude: off, codex: off, antigravity: full }), "antigravity");
   assert.equal(pickProvider("antigravity", { ...google, antigravity: full }), "antigravity");
   assert.equal(pickProvider("gemini", { ...google, gemini: off }), "gemini");
   assert.deepEqual(goToOther("claude", "limit", google), { to: "antigravity", until: null });
@@ -286,9 +287,10 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
     const routines = new Routines(paths);
     const antigravity = new AgyAccount(paths.antigravity, () => {}, [MOCK]);
     let apiCalls = 0;
+    const account = { state: { missing: false }, refused() {}, worked() {} };
     const runner = new Runner({
       paths, db, routines, antigravity,
-      account: { refused() {}, worked() {} } as any,
+      account: account as any,
       url: () => url, geminiKey: () => "mock-key",
       runGemini: (_request, events, _tools, _homes, key) => {
         assert.equal(key, "mock-key");
@@ -298,9 +300,9 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
         return { finished: Promise.resolve("API finished"), async stop() {} };
       },
     });
-    const queue = (name: string, provider: "auto" | "antigravity" | "gemini", prompt = "Say hi") => {
+    const queue = (name: string, provider: "auto" | "antigravity" | "gemini", prompt = "Say hi", trigger: "manual" | "schedule" = "manual") => {
       const { id } = routines.create({ name, provider, folder: root, permissions: permissions(), notify: "never" }, prompt);
-      return runner.queue(id, "manual")!.id;
+      return runner.queue(id, trigger)!.id;
     };
     const ended = (id: string) => until("the run to end", () => (db.run(id)!.endedAt ? db.run(id)! : null));
     try {
@@ -331,6 +333,47 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
       const pinnedId = queue("Explicit Antigravity", "antigravity", "[[test-quota]]");
       await until("the pinned quota wait", () => db.run(pinnedId)?.status === "queued" && db.run(pinnedId)?.notBefore);
       assert.deepEqual([db.run(pinnedId)?.provider, apiCalls], ["antigravity", 3]);
+
+      db.setSetting("geminiAuto", "no");
+      account.state.missing = true;
+      const onlyAgy = queue("Only Antigravity is installed", "auto", "Say hi", "schedule");
+      assert.deepEqual([db.run(onlyAgy)?.status, db.run(onlyAgy)?.quotaWait], ["queued", "antigravity"]);
+
+      account.state.missing = false;
+      const unsafeWait = queue("Unsafe copy waits for Claude", "auto", "Say hi", "schedule");
+      const queued = db.run(unsafeWait)!;
+      db.setSetting("unsafeAgy", agyCliKey(process.execPath));
+      markBlocked(db, "antigravity", Date.now() - 1);
+      assert.deepEqual([queued.status, queued.quotaWait], ["queued", "claude"]);
+      const eventCount = db.events(unsafeWait).length;
+      runner.retry();
+      assert.deepEqual(db.run(unsafeWait), queued);
+      assert.equal(db.events(unsafeWait).length, eventCount);
+      assert.match((await ended(queue("Unsafe explicit pin", "antigravity"))).error ?? "", /used a tool of its own without asking/);
+      await runner.stop(onlyAgy);
+      await runner.stop(unsafeWait);
+
+      db.setSetting("geminiAuto", "yes");
+      const unsafeApi = await ended(queue("Unsafe copy uses enabled API", "auto"));
+      assert.deepEqual([unsafeApi.status, unsafeApi.provider, apiCalls], ["succeeded", "gemini", 4]);
+      db.setSetting("geminiAuto", "no");
+
+      const updated = path.join(paths.antigravity, "updated.exe");
+      fs.copyFileSync(process.execPath, updated);
+      process.env.NIGHTSHIFT_AGY = updated;
+      const updatedRun = await ended(queue("Updated copy is eligible", "auto"));
+      assert.deepEqual([updatedRun.status, updatedRun.provider, db.setting("checkedAgy")], ["succeeded", "antigravity", agyApproval(updated)]);
+
+      db.setSetting("checkedAgy", "");
+      antigravity.before.push("--mode=no-hook");
+      db.setSetting("geminiAuto", "yes");
+      const failedCheck = await ended(queue("Failed check uses enabled API", "auto"));
+      assert.deepEqual([failedCheck.status, failedCheck.provider, apiCalls, db.setting("checkedAgy")], ["succeeded", "gemini", 5, ""]);
+
+      db.setSetting("geminiAuto", "no");
+      const failedWait = queue("Failed check waits without checking again", "auto", "Say hi", "schedule");
+      assert.deepEqual([db.run(failedWait)?.status, db.run(failedWait)?.quotaWait], ["queued", "claude"]);
+      assert.equal(db.run(failedWait)?.startedAt, null);
     } finally {
       await runner.shutdown();
       db.close();
