@@ -991,7 +991,7 @@ function CodexAccount({ codex }) {
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
     <${PlanCard} plan=${codex.plan} provider="codex" />
-    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic compares Claude and Codex limits, then tries Gemini when neither can work. It tries signed-in Antigravity before the optional Gemini API."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic chooses between Claude, Codex and signed-in Antigravity each time a run starts, by the kind of work and how much of their limits is left. Claude goes first if there's little between them, and the others take over before it runs out. The paid Gemini API is only used if you allow that below and none of them can work. The log of each run says who was chosen and why."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
     ${codex.provider === "codex" && a.signedIn === false && html`<div class="note bad">Routines can't run on Codex until you've signed in.</div>`}
     <${ModelField} id="codex-models" value=${model} set=${setModel} models=${a.models} blank="Codex's own default" hint="For runs on Codex." />
     <button class="main" onClick=${async () => (await save({ codexModel: model })) && toast("Saved.")}>Save model</button>`;
@@ -1215,7 +1215,7 @@ function AntigravityAccount({ antigravity: s, chosen }) {
       </div>
       <${ModelField} id="antigravity-models" value=${model} set=${setModel} models=${a.models} blank="Antigravity's own default" hint="For runs on Antigravity. A routine's own model only counts there if it starts with gemini-." />
       <button class="main" onClick=${async () => (await act("PUT", "/antigravity", { model })) && toast("Saved.")}>Save model</button>
-      <p class="small soft">Pick Antigravity directly or let Automatic use it when Claude and Codex are unavailable or at their limits. Plan left over still needs a provider that reports comparable quota windows. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
+      <p class="small soft">Pick Antigravity directly, or let Automatic use it when it has more room than Claude and Codex or they can't work. Automatic goes by the report above and asks for a new one when it's older than 10 minutes. If the report can't be read, Antigravity's room counts as unknown. Plan left over still needs a provider that reports comparable quota windows. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
 }
 
 function GeminiAccount({ g }) {

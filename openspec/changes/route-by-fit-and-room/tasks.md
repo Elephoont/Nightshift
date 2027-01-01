@@ -1,0 +1,8 @@
+- [x] Rank ready providers by task fit and room, and handle unknown, nearly full and blocked quota apart.
+- [x] Read Antigravity's report per model, and ask for a new one at dispatch when it's older than 10 minutes.
+- [x] Log who was chosen and why, with room and fit in the detail.
+- [x] Update the texts in Settings and in the routine tools that explain Automatic.
+- [x] Classify known temporary Codex errors before a turn as an outage, and keep an update's repair run to three tries.
+- [x] Cover the choice with unit tests, and dispatch, pins, continuation, conversations, plan left over and the paid opt-in with runner tests.
+- [x] Run the routing, provider, wait, start, chat, update and control test files (203 passed).
+- [ ] Verify the full preinstall and restart of 1.18.39, then archive this change.

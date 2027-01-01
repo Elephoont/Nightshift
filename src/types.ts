@@ -1,6 +1,6 @@
 /** Whose model does the work (see providers.ts). */
 export type Provider = "claude" | "codex" | "gemini" | "antigravity";
-/** "auto" takes the one with more of its limits left when a run starts. */
+/** "auto" chooses when a run starts, by the kind of work and how much of each limit is left. */
 export const PROVIDER_CHOICES = ["claude", "codex", "gemini", "antigravity", "auto"] as const;
 export type ProviderChoice = (typeof PROVIDER_CHOICES)[number];
 
