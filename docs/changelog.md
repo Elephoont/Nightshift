@@ -2,6 +2,11 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.24
+
+- A run that was cut off by a usage limit or an outage now gets your unused answers and notes when it carries on, including those you left while it waited. Before, they could be marked as used without the run ever seeing them, so later runs didn't get them either.
+- Answers and notes count as used only once the run succeeds. If it fails, or you write something after it has carried on, they're kept for a later run. A run can see the same note twice, so it's told to check what it has already acted on. See [the run waits spec](../openspec/specs/run-waits/spec.md), [`src/runner.ts`](../src/runner.ts) and [`src/prompt.ts`](../src/prompt.ts).
+
 ## 1.18.23
 
 - A request for approval that's still open when a run's agent ends now expires, and a late yes does nothing. Before, answering it or letting it time out could show a finished run as running again. That kept the routine from starting, and the next restart marked the run as interrupted. A run that's waiting to try again stays queued.

@@ -120,7 +120,12 @@ function ground({ routine, policy, startable, githubManagement }: Pick<PromptInp
   ];
 }
 
-const notes = (replies: Reply[]) => replies.map((r) => `- About "${r.about}": ${r.text.trim()}`).join("\n");
+const notes = (replies: Reply[]) => replies.map((r) => {
+  const text = r.text.trim();
+  const failedUpdate = (r.about === "the update of Nightshift you asked for" || r.about === "an update of Nightshift that the user started")
+    && /^\(From Nightshift itself\) Nightshift \S+ wasn't installed\./.test(text);
+  return `- About "${r.about}": ${failedUpdate ? "\n\n" + updateFailureDetails(text) + "\n" : text}`;
+}).join("\n");
 
 /** For carrying on a conversation the agent still has in full. The rules are repeated, as they may have changed. */
 export function buildReply(input: Pick<PromptInput, "routine" | "policy" | "startable" | "githubManagement" | "replies" | "now"> & { reply: string; keptChanges?: boolean; inChat?: boolean; inApp?: boolean }): string {
@@ -134,8 +139,9 @@ export function buildReply(input: Pick<PromptInput, "routine" | "policy" | "star
 }
 
 /** For a run that was cut off by a limit of your plan or an outage. It still has the whole conversation. */
-export function buildCarryOn(input: Pick<PromptInput, "routine" | "policy" | "startable" | "githubManagement" | "now">): string {
+export function buildCarryOn(input: Pick<PromptInput, "routine" | "policy" | "startable" | "githubManagement" | "now" | "replies">): string {
   return [
+    ...(input.replies.length ? [section("Pending answers and notes", `Some of these may already be in this conversation. Check what you've already acted on before doing it again.\n\n${notes(input.replies)}`)] : []),
     section("Carry on", `It's now ${moment(input.now)}. You were cut off in the middle of this run, because Claude couldn't be reached or a usage limit was used up. That's over. Carry on where you left off, and don't repeat what you've already done. If a step was cut off halfway, check whether it worked first.`),
     ...ground(input),
   ].join("\n\n");

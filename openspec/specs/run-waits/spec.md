@@ -30,3 +30,10 @@ Nightshift SHALL release a pending question's live wait when the agent exits. Th
 
 - **WHEN** the user answers a question left open by a completed run
 - **THEN** Nightshift queues a continuation or saves the answer for the routine's next run
+
+#### Scenario: User leaves an answer or note during a queued retry
+
+- **WHEN** the interrupted run resumes
+- **THEN** its carry-on prompt includes the pending replies, with update failure diagnostics fenced as information
+- **AND** any repeated replies are labeled as context the agent may have already acted on
+- **AND** Nightshift consumes that prompt's replies only after success, leaving later arrivals and replies from failed attempts pending

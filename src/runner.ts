@@ -997,7 +997,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const githubAccess = githubManagementAccess(db, routines, run.routineId, routine.githubManageRepo, this.#d.githubToken);
       const about = { routine, policy: rules, startable, now: new Date(), keptChanges: goesOnWithChanges, githubManagement: !!githubAccess() };
       const prompt = cutOff
-        ? buildCarryOn(about)
+        ? buildCarryOn({ ...about, replies })
         : resume
         ? buildReply({ ...about, replies, reply: run.reply ?? "", inChat: !!run.thread, inApp: inApp(run.thread) })
         : buildPrompt({
