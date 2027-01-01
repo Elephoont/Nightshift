@@ -1,0 +1,326 @@
+// Who Automatic chooses, and why: by the kind of work and by how much of each limit is left.
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import path from "node:path";
+import { describe, test, type TestContext } from "node:test";
+import { AgyAccount } from "../src/agy.ts";
+import { type AgentEvents, ClaudeTrouble } from "../src/claude.ts";
+import { CodexAccount, isOutage, runCodex } from "../src/codex.ts";
+import { agyApproval, cliKey } from "../src/probe.ts";
+import { AGY_REPORT_FRESH, agyStanding, goToOther, pickProvider, routeProvider, type Standing, taskOf } from "../src/providers.ts";
+import { Runner, type RunnerDeps } from "../src/runner.ts";
+import { markBlocked, savePlan } from "../src/settings.ts";
+import { Db } from "../src/store/db.ts";
+import { Routines } from "../src/store/routines.ts";
+import type { Provider, Routine, Run } from "../src/types.ts";
+import { EDIT, permissions, tempDir, tempPaths, until } from "./helpers.ts";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const used = (...shares: number[]): Standing => ({ ready: true, plan: { blockedUntil: null, windows: shares.map((u, i) => ({ name: i ? "seven_day" : "five_hour", used: u, resetsAt: 1 })) } });
+const unknown: Standing = { ready: true, plan: null };
+const full: Standing = { ready: true, plan: { blockedUntil: 9, windows: [] } };
+const off: Standing = { ready: false, plan: null };
+
+const task = (change: Partial<Routine> = {}) => taskOf({ model: null, permissions: permissions(), connections: [], createRoutines: "refuse", updates: "refuse", starts: [], ...change });
+const reading = task();
+const files = task({ permissions: permissions(EDIT) });
+const managing = task({ connections: ["control"] });
+
+test("Claude goes first if there's little between them, and the others take over before it runs out", () => {
+  const pick = (claude: Standing, codex: Standing, antigravity: Standing = off, work = reading) => pickProvider("auto", { claude, codex, antigravity, gemini: unknown }, work);
+  assert.equal(pick(used(0.5), used(0.4)), "claude", "10 points is comparable");
+  assert.equal(pick(used(0.3), used(0.2)), "claude", "also where that isn't exactly 0.1 to a computer");
+  assert.equal(pick(used(0.5), used(0.39)), "codex");
+  assert.equal(pick(used(0.95), used(0.4)), "codex");
+  assert.equal(pick(used(0.1, 0.95), used(0.4)), "codex", "the tightest limit counts");
+  assert.equal(pick(used(0.95), off, used(0.2)), "antigravity");
+  assert.equal(pick(used(0.95), off, used(0.2), files), "antigravity");
+  assert.equal(pick(used(0.95), used(0.2), used(0.15)), "codex");
+  assert.equal(pick(used(0.95), used(0.92)), "codex", "with everyone nearly out, the most room counts");
+  assert.equal(pick(used(0.95), used(0.95)), "claude");
+  assert.equal(pick(used(0.95), off), "claude", "the paid API doesn't spare anyone's plan");
+});
+
+test("the kind of work counts, and comes from the settings only", () => {
+  const pick = (work: typeof reading, claude: Standing, codex: Standing, antigravity: Standing) => pickProvider("auto", { claude, codex, antigravity }, work);
+  assert.deepEqual([reading, files, managing].map((work) => pick(work, used(0.3), used(0.35), used(0))), ["antigravity", "claude", "claude"]);
+  assert.equal(pick(managing, used(0.3), used(0), off), "claude");
+  assert.equal(pick(managing, used(0.95), used(0), off), "codex", "it still spares Claude");
+  for (const change of [{ createRoutines: "ask" }, { updates: "allow" }, { starts: ["other"] }] as Partial<Routine>[]) assert.deepEqual(task(change), managing);
+  assert.equal(pick(task({ model: "gpt-9" }), used(0.3), used(0.45), used(0.3)), "codex");
+  assert.equal(pick(task({ model: "gemini-4" }), used(0.3), used(0.3), used(0.4)), "antigravity");
+  assert.equal(pick(task({ model: "opus" }), used(0.3), used(0.05), used(0.05)), "claude");
+  assert.equal(pick(task({ model: "opus" }), used(0.95), used(0.05), off), "codex");
+});
+
+test("room that isn't known is never taken for all of it", () => {
+  const pick = (claude: Standing, codex: Standing, antigravity: Standing = off, work = reading) => routeProvider("auto", { claude, codex, antigravity }, work);
+  assert.equal(pick(used(0.8), unknown, unknown).provider, "claude");
+  assert.equal(pick(unknown, used(0.8)).provider, "codex");
+  const spared = pick(used(0.95), off, { ready: true, plan: null, unknown: "its report is too old" });
+  assert.equal(spared.provider, "antigravity");
+  assert.match(spared.note!, /^Runs on Antigravity, chosen automatically: its room is unknown.*Claude 5%, Antigravity unknown$/);
+  assert.match(spared.detail!, /Antigravity: room unknown, because its report is too old/);
+  assert.doesNotMatch(spared.note! + spared.detail!, /100%/);
+  assert.equal(pick(unknown, unknown, unknown).provider, "claude");
+  assert.equal(pick(used(0.95), unknown, unknown, files).provider, "codex");
+});
+
+test("a choice says who and why, with everyone's room and fit, and your own choice has nothing to explain", () => {
+  const now = { claude: used(0.25), codex: used(0.1, 0.35), antigravity: used(0), gemini: off };
+  const { provider, note, detail } = routeProvider("auto", now, files);
+  assert.equal(provider, "claude");
+  assert.equal(note, "Runs on Claude, chosen automatically: it suits this work better. Room left: Claude 75%, Codex 65%, Antigravity 100%");
+  assert.match(routeProvider("auto", { ...now, claude: used(0.4) }, reading).note!, /^Runs on Antigravity, .+: nobody is known to have more room\./);
+  assert.match(routeProvider("auto", { claude: used(0.4), codex: used(0.35) }, reading).note!, /^Runs on Claude, .+: there's little between them/);
+  assert.match(detail!, /^Changing files or running commands\.\nClaude: 75% left of its 5-hour limit; suits it\nCodex: 65% left of its weekly limit; suits it\nAntigravity: 100% left of its 5-hour limit; counts as 20% less, because .+\nGemini API: off for Automatic$/);
+  assert.match(routeProvider("auto", { ...now, claude: full, codex: off }, files).note!, /nobody else can work right now\. Room left: Claude used up, Antigravity 100%$/);
+  assert.match(routeProvider("auto", { claude: full, codex: off, gemini: unknown }).note!, /^Runs on Gemini, chosen automatically: nobody else can work right now, and you allowed the paid API/);
+  for (const pin of ["claude", "codex", "gemini", "antigravity"] as const) assert.deepEqual(routeProvider(pin, { claude: full, codex: full }), { provider: pin, note: null, detail: null });
+  assert.deepEqual(goToOther("claude", "limit", { claude: full, codex: used(0.3), antigravity: used(0) }, managing), { to: "antigravity", until: null });
+  assert.deepEqual(goToOther("claude", "limit", { claude: full, codex: used(0.3), antigravity: used(0) }, files), { to: "codex", until: null });
+});
+
+test("Antigravity's report counts if it's clear and recent, and only for the model that would run", () => {
+  const now = Date.now();
+  const read = (report: string | null, model: string | null = "gemini-3.1-pro-high", at: number | null = now) => agyStanding(report, at, model, now);
+  const shares = (s: ReturnType<typeof read>) => s.plan?.windows.map((w) => [w.name, Math.round(w.used * 100), w.resetsAt && (w.resetsAt - now) / MINUTE]);
+  assert.deepEqual(shares(read("Gemini models   5-hour limit   80% left   Resets in 2h")), [["five_hour", 20, 120]]);
+  assert.deepEqual(shares(read("Gemini models   5-hour limit   80% left   Resets in 2h", null)), [["five_hour", 20, 120]]);
+  assert.deepEqual(shares(read("Weekly limit: 35% used, resets in 1 day 2h 5m\n5-hour limit: 90% remaining")), [["seven_day", 35, 1_565], ["five_hour", 10, null]], "no reset is made up");
+  assert.deepEqual(shares(read("5-hour 80% left, resets in 1h, weekly 10% left, resets in 2d")), [["five_hour", 20, 60], ["seven_day", 90, 2_880]]);
+
+  const perModel = "Gemini 3.1 Pro (High)\n  5-hour limit  70% left\n  Resets in 3h\nGemini 3.1 Pro (Low)\n  5-hour limit  2% left\nClaude and GPT models  0% left  Resets in 4h\nGemini models  weekly limit  60% left";
+  assert.deepEqual(shares(read(perModel)), [["five_hour", 30, 180], ["seven_day", 40, null]]);
+  assert.deepEqual(shares(read(perModel, null)), [["seven_day", 40, null]], "only what goes for every model, if it isn't known which one runs");
+  assert.match(read("Claude models  5-hour limit  80% left").unknown!, /says nothing about gemini-3\.1-pro-high/);
+  assert.deepEqual(shares(read("Pro plan  5-hour limit  50% left")), [["five_hour", 50, null]]);
+
+  const both = "5-hour limit 0% left Resets in 2h\nWeekly limit 100% used Resets in 3d";
+  assert.equal(read(both).plan!.blockedUntil, now + 72 * HOUR, "the last of its full limits is what it waits for");
+  const open = read("5-hour limit 0% left Resets in 2h\nWeekly limit 0% left");
+  assert.equal(open.plan!.blockedUntil, null);
+  assert.equal(pickProvider("auto", { claude: used(0.95), codex: off, antigravity: { ready: true, ...open } }), "claude");
+
+  for (const [report, at] of [[null, now], [" \n", now], ["5-hour limit 80% left", null], ["5-hour limit 80% left", now + HOUR], ["5-hour limit 80% left", now - AGY_REPORT_FRESH - 1], ["See your dashboard", now], ["5-hour limit 180% left", now], ["5-hour limit 0% left Resets in 1m", now - 2 * MINUTE]] as const) {
+    const answer = read(report, null, at);
+    assert.ok(answer.plan === null && answer.unknown, JSON.stringify([report, at, answer]));
+  }
+});
+
+/** A runner where Claude and Codex count as signed in, but whose programs aren't there, so a run that goes to them ends at once. */
+function fixture(t: TestContext, { codexReady = false, agy = false } = {}) {
+  const exists = fs.existsSync;
+  const gone = ["claude.exe", "claude", "codex.exe", "codex"];
+  t.mock.method(fs, "existsSync", (file: Parameters<typeof exists>[0]) => (typeof file === "string" && (gone.includes(path.basename(file).toLowerCase()) || file === process.env.NIGHTSHIFT_CLAUDE || file === process.env.NIGHTSHIFT_CODEX) ? false : exists(file)));
+  const before = process.env.NIGHTSHIFT_AGY;
+  process.env.NIGHTSHIFT_AGY = process.execPath;
+  const paths = tempPaths();
+  fs.mkdirSync(path.join(paths.antigravity, ".gemini"), { recursive: true });
+  fs.writeFileSync(path.join(paths.antigravity, ".gemini", "mock-signed-in"), "");
+  const db = new Db(paths.db);
+  const routines = new Routines(paths);
+  const codex = new CodexAccount(paths.codex, () => {}, () => {});
+  const codexState = { ...codex.state, signedIn: codexReady };
+  t.mock.getter(codex, "state", () => codexState);
+  t.mock.method(codex, "fresh", async () => {});
+  const antigravity = new AgyAccount(paths.antigravity, () => {}, [path.join(import.meta.dirname, "mock-agy.mjs")]);
+  const agyState = { ...antigravity.state, signedIn: agy, usage: "5-hour limit 80% left Resets in 2h" as string | null, usageCheckedAt: Date.now() as number | null };
+  t.mock.getter(antigravity, "state", () => agyState);
+  const look = t.mock.method(antigravity, "look", async () => agyState);
+  const account = { state: { missing: false, signedIn: true }, refused() {}, worked() {} };
+  const paid: string[] = [];
+  const runner = new Runner({
+    paths, db, routines, codex, antigravity, account: account as unknown as RunnerDeps["account"], url: () => "http://127.0.0.1:9", geminiKey: () => "mock-key",
+    runGemini: ({ prompt }) => (paid.push(prompt), { finished: Promise.resolve("Paid"), async stop() {} }),
+  });
+  db.setSetting("checkedAgy", agyApproval(process.execPath));
+  t.after(async () => {
+    await runner.shutdown();
+    db.close();
+    if (before === undefined) delete process.env.NIGHTSHIFT_AGY;
+    else process.env.NIGHTSHIFT_AGY = before;
+  });
+  const plan = (provider: Provider, share: number, reset = 2 * HOUR) => savePlan(db, { at: Date.now(), status: "allowed", type: null, resetsAt: null, windows: [{ name: "five_hour", used: share, resetsAt: Date.now() + reset }] }, provider);
+  const create = (provider: Routine["provider"] = "auto") => routines.create({ name: `Routine ${Math.random()}`, provider, permissions: permissions(), notify: "never" }, "Say hi").id;
+  const ended = async (run: Run | null) => {
+    const done = await until("the run to end", () => (db.run(run!.id)!.endedAt ? db.run(run!.id)! : null));
+    const notes = db.events(done.id).filter((e) => e.text.startsWith("Runs on "));
+    assert.ok(notes.length <= 1, "the choice is logged once");
+    return { ...done, note: notes[0]?.text ?? null, detail: notes[0]?.detail ?? null };
+  };
+  return { db, runner, routines, account, agyState, look, paid, plan, create, ended };
+}
+
+describe("Automatic in real runs", { skip: process.platform !== "win32" && "needs Windows", timeout: 120_000 }, () => {
+  test("at 95%, Claude is spared for signed-in Antigravity or Codex, and the log says why, also for Claude", async (t) => {
+    const f = fixture(t, { agy: true });
+    f.plan("claude", 0.95);
+    const agy = await f.ended(f.runner.queue(f.create(), "schedule"));
+    assert.deepEqual([agy.status, agy.provider], ["succeeded", "antigravity"], agy.error ?? "");
+    assert.equal(agy.note, "Runs on Antigravity, chosen automatically: nobody is known to have more room. Room left: Claude 5%, Antigravity 80%");
+    assert.match(agy.detail!, /Claude: 5% left of its 5-hour limit; suits it\nCodex: can't be used right now\nAntigravity: 80% left/);
+
+    f.plan("claude", 0.15);
+    const claude = await f.ended(f.runner.queue(f.create(), "manual"));
+    assert.equal(claude.provider, "claude");
+    assert.match(claude.note!, /^Runs on Claude, chosen automatically: .+ Room left: Claude 85%, Antigravity 80%$/);
+  });
+
+  test("the same for Codex", async (t) => {
+    const f = fixture(t, { codexReady: true });
+    f.plan("claude", 0.95);
+    f.plan("codex", 0.5);
+    const run = await f.ended(f.runner.queue(f.create(), "manual"));
+    assert.equal(run.provider, "codex");
+    assert.match(run.note!, /Room left: Claude 5%, Codex 50%$/);
+  });
+
+  test("an old report is asked for again at most once, and what stays unknown is called that", async (t) => {
+    const f = fixture(t, { agy: true });
+    Object.assign(f.agyState, { usageCheckedAt: Date.now() - HOUR });
+    f.plan("claude", 0.5);
+    assert.equal((await f.ended(f.runner.queue(f.create(), "manual"))).provider, "claude", "room that's known goes first");
+    f.plan("claude", 0.95);
+    const run = await f.ended(f.runner.queue(f.create(), "manual"));
+    assert.deepEqual([run.provider, f.look.mock.callCount()], ["antigravity", 1]);
+    assert.match(run.note!, /Antigravity unknown$/);
+    assert.match(run.detail!, /because its report is too old/);
+  });
+
+  test("a full report parks the run until the last of its limits is over", async (t) => {
+    const f = fixture(t, { agy: true });
+    const at = Date.now();
+    Object.assign(f.agyState, { usage: "5-hour limit 0% left Resets in 2h\nWeekly limit 0% left Resets in 3d", usageCheckedAt: at });
+    f.account.state.missing = true;
+    const run = f.runner.queue(f.create(), "schedule")!;
+    assert.deepEqual([run.status, run.quotaWait, run.notBefore], ["queued", "antigravity", at + 72 * HOUR]);
+    f.agyState.usage = "5-hour limit 60% left\nWeekly limit 60% left";
+    f.runner.retry();
+    assert.equal((await f.ended(run)).provider, "antigravity");
+  });
+
+  test("your own choice, a conversation and plan left over keep their rules", async (t) => {
+    const f = fixture(t, { codexReady: true, agy: true });
+    f.plan("claude", 0.95);
+    f.plan("codex", 0.1);
+    const pinned = await f.ended(f.runner.queue(f.create("claude"), "manual"));
+    assert.deepEqual([pinned.provider, pinned.note], ["claude", null]);
+
+    const id = f.create();
+    const earlier = f.db.addRun({ routineId: id, routineName: "Talk", trigger: "manual", model: "default" });
+    f.db.updateRun(earlier.id, { provider: "claude", sessionId: "11111111-1111-4111-8111-111111111111", status: "succeeded", startedAt: 1, endedAt: 2 });
+    const reply = await f.ended(f.runner.reply(earlier.id, "Go on"));
+    assert.deepEqual([reply.provider, reply.note], ["claude", "Runs on Claude, chosen automatically: it has the conversation so far"]);
+
+    const halfway = f.db.addRun({ routineId: id, routineName: "Halfway", trigger: "manual", model: "default" });
+    f.db.updateRun(halfway.id, { provider: "claude", carryOn: true });
+    f.runner.setPaused(false);
+    assert.equal((await f.ended(halfway)).provider, "claude");
+
+    // With both about to go unused, whoever has more left does it, however little that is.
+    const spare = f.routines.load(id)!;
+    assert.ok(spare.ok);
+    f.plan("claude", 0.5, HOUR / 2);
+    f.plan("codex", 0.45, HOUR / 2);
+    assert.equal(f.runner.spareProvider(spare.routine), "codex");
+    const leftover = await f.ended(f.runner.queue(id, "spare"));
+    assert.deepEqual([leftover.provider, leftover.note], ["codex", "Runs on Codex, chosen automatically: part of its plan would go unused"]);
+    f.plan("codex", 0.5, HOUR / 2);
+    assert.equal(f.runner.spareProvider(spare.routine), "claude");
+    assert.equal(f.look.mock.callCount(), 0);
+  });
+
+  test("the paid API needs your yes, and doesn't spare a plan that still works", async (t) => {
+    const f = fixture(t);
+    f.db.setSetting("geminiModel", "gemini-test");
+    f.db.setSetting("geminiAuto", "yes");
+    f.plan("claude", 0.95);
+    assert.equal((await f.ended(f.runner.queue(f.create(), "manual"))).provider, "claude");
+    markBlocked(f.db, "claude", Date.now() + HOUR);
+    f.db.setSetting("geminiAuto", "no");
+    const parked = f.runner.queue(f.create(), "schedule")!;
+    assert.equal(parked.quotaWait, "claude");
+    f.runner.retry();
+    assert.deepEqual([f.db.run(parked.id)!.status, f.paid.length], ["queued", 0]);
+    await f.runner.stop(parked.id);
+    f.db.setSetting("geminiAuto", "yes");
+    const run = await f.ended(f.runner.queue(f.create(), "manual"));
+    assert.deepEqual([run.provider, f.paid.length], ["gemini", 1]);
+    assert.match(run.note!, /you allowed the paid API for that/);
+  });
+});
+
+test("only words that are known to mean an outage count as one", () => {
+  for (const text of ["workspace routing discovery timed out", "error sending request for url (https://chatgpt.com/x)", "503 Service Unavailable"]) assert.ok(isOutage(text), text);
+  for (const text of ["timed out", "unknown model", "invalid config: connection refused", "401 Unauthorized: error sending request for url (https://x)", "usage limit reached, 503 Service Unavailable", "Your sign-in timed out", ""]) assert.ok(!isOutage(text), text);
+});
+
+describe("Codex can't be reached before it begins", { timeout: 60_000 }, () => {
+  /** Has every start of Codex run this pretend one, which turns down the request named in "at" with "message". */
+  function pretendCodex(t: TestContext, at: string, message: string) {
+    const script = path.join(tempDir(), "codex.mjs");
+    fs.writeFileSync(script, `
+      import readline from "node:readline";
+      const [at, message] = process.argv.slice(2);
+      const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+      const answers = { initialize: {}, "account/read": { account: { type: "apiKey" } }, "thread/start": { thread: { id: "one" } }, "turn/start": { turn: { id: "t" } } };
+      readline.createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (id === undefined) return;
+        if (at === "begun" && method === "turn/start") send({ method: "turn/started", params: { turn: { id: "t" } } });
+        send(method === at || (at === "begun" && method === "turn/start") ? { id, error: { message } } : { id, result: answers[method] });
+      });
+    `);
+    const spawn = childProcess.spawn;
+    t.mock.method(childProcess, "spawn", ((exe: string, args: string[], options: object) => (args.includes("app-server") ? spawn(process.execPath, [script, at, message], options) : spawn(exe, args, options))) as typeof spawn);
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+  }
+  const OUT = "workspace routing discovery timed out";
+
+  for (const [at, message, offline] of [["thread/start", OUT, true], ["turn/start", OUT, true], ["begun", OUT, false], ["thread/start", "unknown model", false]] as const) {
+    test(`${at}: ${message}`, async (t) => {
+      pretendCodex(t, at, message);
+      const home = tempDir();
+      const events = { started() {}, model() {}, reached() {}, used() {}, plan() {}, note() {}, said() {}, toolFinished() {}, approve: async () => ({ allowed: false, reason: "" }) } as AgentEvents;
+      const run = runCodex({ exe: process.execPath, codexHome: path.join(home, "codex-home"), cwd: home, home, model: null, prompt: "Hi", resume: null, can: { change: false, command: false, site: false }, mcp: { url: "http://127.0.0.1:9", token: "x" } }, events);
+      await assert.rejects(run.finished, (e: unknown) => e instanceof Error && e.message === message && (e instanceof ClaudeTrouble && e.kind === "offline") === offline);
+    });
+  }
+
+  test("a run that started by itself tries again, and one of yours and the fix of an update don't wait", async (t) => {
+    pretendCodex(t, "turn/start", OUT);
+    const before = process.env.NIGHTSHIFT_CODEX;
+    process.env.NIGHTSHIFT_CODEX = process.execPath;
+    const paths = tempPaths();
+    const db = new Db(paths.db);
+    const routines = new Routines(paths);
+    const runner = new Runner({ paths, db, routines, account: { refused() {}, worked() {} } as unknown as RunnerDeps["account"], url: () => "http://127.0.0.1:9" });
+    try {
+      db.setSetting("checkedCodex", cliKey(process.execPath));
+      const start = (trigger: "schedule" | "manual" | "update") => runner.queue(routines.create({ name: trigger, provider: "codex", permissions: permissions(), notify: "never" }, "Say hi").id, trigger)!.id;
+      const waiting = start("schedule");
+      await until("it to wait", () => db.run(waiting)!.notBefore);
+      const run = db.run(waiting)!;
+      assert.deepEqual([run.status, run.tries, run.carryOn, run.error], ["queued", 1, false, OUT]);
+      assert.ok(Math.abs(run.notBefore! - Date.now() - 2 * MINUTE) < 30_000);
+      for (const trigger of ["manual", "update"] as const) {
+        const id = start(trigger);
+        await until("it to end", () => db.run(id)!.endedAt);
+        assert.deepEqual([db.run(id)!.status, db.run(id)!.tries, db.run(id)!.unreached], ["failed", 0, true], trigger);
+      }
+    } finally {
+      await runner.shutdown();
+      db.close();
+      if (before === undefined) delete process.env.NIGHTSHIFT_CODEX;
+      else process.env.NIGHTSHIFT_CODEX = before;
+    }
+  });
+});

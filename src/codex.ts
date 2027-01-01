@@ -118,7 +118,7 @@ function startServer(o: { exe: string; home: string; cwd: string; mcp?: { url: s
     if (typeof m.method !== "string") {
       const asked = waiting.get(m.id);
       waiting.delete(m.id);
-      if (m.error) asked?.reject(new Error(String(m.error.message ?? "Codex answered with an error.")));
+      if (m.error) asked?.reject(new Refused(String(m.error.message ?? "Codex answered with an error.")));
       else asked?.resolve(m.result);
     } else if (m.id !== undefined) {
       // It wants a yes for something of its own. Everything it may do goes through Nightshift's tools, so that's always no.
@@ -228,6 +228,17 @@ export function codexTrouble(error: any, until: number | null): Error {
   return new Error(text);
 }
 
+/** Codex answered a request of Nightshift's with an error. */
+class Refused extends Error {}
+
+/** What Codex says if it can't reach OpenAI for a moment. Only words that are known to mean that. */
+const OUTAGE = /workspace routing discovery timed out|error sending request for url|connection (?:refused|reset|timed out)|network is unreachable|dns error|failed to lookup address|\b50[234] (?:bad gateway|service unavailable|gateway time-?out)/i;
+/** These don't pass by themselves, also if the same message talks about a connection. */
+const LASTING = /\b40[0-9]\b|unauthorized|forbidden|log ?in|sign(?:ed)? ?in|auth(?:entication|orization)?\b|token|usage limit|quota|config|certificate/i;
+
+/** Whether a request that Codex turned down before it began its turn is worth trying again in a few minutes. */
+export const isOutage = (message: string): boolean => OUTAGE.test(message) && !LASTING.test(message);
+
 const sessionFolders = (home: string) => ["sessions", "archived_sessions"].map((n) => path.join(home, n));
 
 /** Whether Codex still has this conversation. */
@@ -252,6 +263,8 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
   let streamed = "", pendingText = "";
   let thread = "";
   let turn = "";
+  /** Whether its turn has begun, as far as it let us know. From then on, starting over could do things twice. */
+  let working = false;
   let plan: Plan | null = null;
   /** What the conversation had used before this turn. */
   let before: Tokens | null = request.resume ? null : { tokensIn: 0, tokensOut: 0, tokensCached: 0 };
@@ -267,6 +280,7 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
   };
 
   function onItem(item: any, done: boolean): void {
+    working = true;
     const did = ranByItself(item, done);
     if (did) {
       over.reject(new Error(`Codex used a tool of its own (${did}) without asking for permission first, so the run was stopped. This version of Codex may not be safe to use with Nightshift.`));
@@ -283,7 +297,9 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
 
   function heard(method: string, p: any): void {
     if (stopping) return;
+    if (method.startsWith("turn/")) working = true;
     if (method === "item/agentMessage/delta" && typeof p.delta === "string") {
+      working = true;
       events.reached();
       pendingText += p.delta;
       if (pendingText.length >= 400 || pendingText.includes("\n")) {
@@ -329,7 +345,8 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
       return words;
     } catch (e) {
       // If it was stopped for using its own tools, that's what matters.
-      throw stopping ? await result.then(() => new Error("Stopped."), (why) => why) : e;
+      if (stopping) throw await result.then(() => new Error("Stopped."), (why) => why);
+      throw e instanceof Refused && !working && isOutage(e.message) ? new ClaudeTrouble("offline", e.message) : e;
     } finally {
       if (!stopping) await server.finish();
       await stop();

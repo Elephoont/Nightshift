@@ -1,9 +1,11 @@
-// Who does the work: Claude through its CLI, or OpenAI through Codex. Each routine can pick one, leave it to
-// Settings, or take whichever has more of its limits left. What a routine may do doesn't depend on it.
+// Who does the work: Claude through its CLI, OpenAI through Codex, or Google through Antigravity or its paid API. Each
+// routine can pick one, leave it to Settings, or have Automatic choose by the kind of work and by how much of each
+// limit is left. What a routine may do doesn't depend on it.
 import fs from "node:fs";
+import { abilities } from "./policy.ts";
 import type { Db } from "./store/db.ts";
 import type { Reader } from "./store/validate.ts";
-import { PROVIDER_CHOICES, type Plan, type Provider, type ProviderChoice } from "./types.ts";
+import { PROVIDER_CHOICES, type Provider, type ProviderChoice, type Routine } from "./types.ts";
 
 export const NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Antigravity" };
 
@@ -39,52 +41,151 @@ export function modelFor(provider: Provider, own: string | null, defaults: { cla
 export interface Standing {
   /** It's here and signed in. */
   ready: boolean;
-  plan: (Pick<Plan, "windows"> & { blockedUntil: number | null }) | null;
+  plan: { windows: { name: string; used: number; resetsAt: number | null }[]; blockedUntil: number | null } | null;
+  /** Why it isn't known how much is left, if there's more to say than that. */
+  unknown?: string;
 }
 
-/** How much of the tightest limit is left, from 0 to 1. Below 0 if it's used up. Nothing known counts as all of it. */
-function left({ plan }: Standing): number {
-  if (plan?.blockedUntil) return -1;
-  return 1 - Math.max(0, ...(plan?.windows ?? []).map((w) => w.used));
-}
-
+/** The ones that work on a plan. The Gemini API is paid for separately, so it isn't compared with them. */
+const PLANS = ["claude", "codex", "antigravity"] as const; // in the order they're preferred
+type OnPlan = (typeof PLANS)[number];
 type Standings = Record<"claude" | "codex", Standing> & Partial<Record<"antigravity" | "gemini", Standing>>;
 
-function available(standing: Standing | undefined): standing is Standing {
-  return !!standing?.ready && left(standing) >= 0;
+/** With this much or less left, it's spared as long as someone else can do the work. */
+const NEARLY_OUT = 0.1;
+/** With no more than this between them, the order of PLANS decides. */
+const COMPARABLE = 0.1;
+/** How much less room someone counts as having for work that suits another one better. */
+const WEAKER_FIT = 0.2;
+/** 0.3 - 0.2 is a little more than 0.1 to a computer. */
+const ROUNDING = 1e-9;
+
+/** How much of the tightest limit is left, from 0 to 1. Below 0 if it's blocked, and null if that isn't known. */
+export function roomLeft(standing: Standing): number | null {
+  const { plan } = standing;
+  if (plan?.blockedUntil) return -1;
+  return plan?.windows.length ? Math.max(0, 1 - Math.max(...plan.windows.map((w) => w.used))) : null;
 }
 
-/** Gemini has one place in Auto, with its signed-in plan ahead of the separately enabled API. */
-function availableProvider(now: Standings, except?: Provider): Provider | null {
-  const claude = except !== "claude" && available(now.claude);
-  const codex = except !== "codex" && available(now.codex);
-  if (codex && (!claude || left(now.codex) > left(now.claude))) return "codex";
-  if (claude) return "claude";
-  if (except !== "antigravity" && available(now.antigravity)) return "antigravity";
-  if (except !== "gemini" && available(now.gemini)) return "gemini";
-  return null;
+const available = (standing: Standing | undefined): standing is Standing => !!standing?.ready && roomLeft(standing) !== -1;
+
+/** What kind of work a routine is, going by its settings only. Its instructions could say anything. */
+export interface Task {
+  about: string;
+  /** Who suits it less, and why. */
+  weaker: Partial<Record<OnPlan, string>>;
 }
 
-/** Who does a run right now. Claude does if there's nothing to choose between them. */
-export function pickProvider(choice: ProviderChoice, now: Standings): Provider {
-  if (choice !== "auto") return choice;
-  const ready = availableProvider(now);
-  if (ready) return ready;
+const ANY_TASK: Task = { about: "Any kind of work", weaker: {} };
+
+export function taskOf(routine: Pick<Routine, "model" | "permissions" | "connections" | "createRoutines" | "updates" | "starts">): Task {
+  const { model } = routine;
+  const maker: OnPlan | null = !model ? null : isClaudeModel(model) ? "claude" : isOpenAiModel(model) ? "codex" : model.startsWith("gemini-") ? "antigravity" : null;
+  if (maker) return { about: `Work for the model ${model}`, weaker: Object.fromEntries(PLANS.filter((p) => p !== maker).map((p) => [p, `it doesn't have the model ${model}`])) };
+  if (routine.connections.includes("control") || routine.createRoutines !== "refuse" || routine.updates !== "refuse" || routine.starts.length) {
+    const why = "Claude suits work that manages Nightshift better";
+    return { about: "Managing Nightshift or other routines", weaker: { codex: why, antigravity: why } };
+  }
+  const can = abilities(routine.permissions);
+  if (can.change || can.command) return { about: "Changing files or running commands", weaker: { antigravity: "Claude and Codex suit work on files and commands better" } };
+  return { about: "Reading and reporting", weaker: {} };
+}
+
+const percent = (room: number) => `${Math.round(room * 100)}%`;
+
+interface Choice {
+  provider: Provider;
+  /** In half a sentence. */
+  why: string;
+}
+
+/** Who can work right now and suits it best. The Gemini API only if nobody on a plan can, and if you turned that on. */
+function choose(now: Standings, task: Task, except?: Provider): Choice | null {
+  const can = PLANS.flatMap((provider) => {
+    const standing = now[provider];
+    if (provider === except || !available(standing)) return [];
+    const room = roomLeft(standing);
+    return [{ provider, room, worth: (room ?? 0) - (task.weaker[provider] ? WEAKER_FIT : 0) }];
+  });
+  if (!can.length) return except !== "gemini" && available(now.gemini) ? { provider: "gemini", why: "nobody else can work right now, and you allowed the paid API for that" } : null;
+  if (can.length === 1) return { provider: can[0].provider, why: "nobody else can work right now" };
+
+  const healthy = can.filter((c) => c.room !== null && c.room > NEARLY_OUT + ROUNDING);
+  if (healthy.length) {
+    const best = Math.max(...healthy.map((c) => c.worth));
+    const close = healthy.filter((c) => best - c.worth <= COMPARABLE + ROUNDING);
+    const chosen = close.find((c) => !task.weaker[c.provider]) ?? close[0];
+    const roomier = healthy.filter((c) => c.room! > chosen.room!);
+    const fits = !task.weaker[chosen.provider] && roomier.every((c) => task.weaker[c.provider]);
+    const why = !roomier.length ? "nobody is known to have more room" : fits ? "it suits this work better" : "there's little between them, and it goes first then";
+    return { provider: chosen.provider, why };
+  }
+  const unknown = can.filter((c) => c.room === null);
+  if (unknown.length) {
+    const chosen = unknown.find((c) => !task.weaker[c.provider]) ?? unknown[0];
+    return { provider: chosen.provider, why: can.length > unknown.length ? "its room is unknown, but the rest is nearly out" : "it isn't known how much room anyone has" };
+  }
+  // All that's left is what was being spared, so the one that lasts longest goes first.
+  return { provider: can.reduce((a, b) => (b.room! > a.room! ? b : a)).provider, why: "everyone is nearly out, and it has the most left" };
+}
+
+export interface Route {
+  provider: Provider;
+  /** One line for the log about who it is and why, and what was known about each of them. Null if you chose it yourself. */
+  note: string | null;
+  detail: string | null;
+}
+
+const LIMITS: Record<string, string> = { five_hour: "5-hour limit", seven_day: "weekly limit" };
+
+/** What's known about everyone, for who wants to know why. */
+function describe(now: Standings, task: Task): string {
+  const room = (standing: Standing): string => {
+    const left = roomLeft(standing);
+    if (left === -1) return `used up until ${new Date(standing.plan!.blockedUntil!).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`;
+    if (left === null) return `room unknown${standing.unknown ? `, because ${standing.unknown}` : ""}`;
+    const tightest = standing.plan!.windows.reduce((a, b) => (b.used > a.used ? b : a));
+    return `${percent(left)} left of its ${LIMITS[tightest.name] ?? tightest.name.replaceAll("_", " ")}`;
+  };
+  const lines = PLANS.map((provider) => {
+    const standing = now[provider];
+    const fit = task.weaker[provider] ? `counts as ${percent(WEAKER_FIT)} less, because ${task.weaker[provider]}` : "suits it";
+    return `${NAMES[provider]}: ${standing?.ready ? `${room(standing)}; ${fit}` : "can't be used right now"}`;
+  });
+  const { gemini } = now;
+  return [`${task.about}.`, ...lines, `Gemini API: ${!gemini?.ready ? "off for Automatic" : gemini.plan?.blockedUntil ? room(gemini) : "only if none of these can work, because it's paid for separately"}`].join("\n");
+}
+
+/** Who does a run right now, and why. */
+export function routeProvider(choice: ProviderChoice, now: Standings, task: Task = ANY_TASK): Route {
+  if (choice !== "auto") return { provider: choice, note: null, detail: null };
+  const { provider, why } = choose(now, task) ?? { provider: whoWaits(now), why: "nobody can work right now" };
+  const rooms = PLANS.flatMap((p) => {
+    const standing = now[p];
+    if (!standing?.ready) return [];
+    const room = roomLeft(standing);
+    return [`${NAMES[p]} ${room === null ? "unknown" : room < 0 ? "used up" : percent(room)}`];
+  });
+  return { provider, note: `Runs on ${NAMES[provider]}, chosen automatically: ${why}${rooms.length ? `. Room left: ${rooms.join(", ")}` : ""}`, detail: describe(now, task) };
+}
+
+/** Whose limit a run waits for, or who it's tried on anyway, if nobody can work. */
+function whoWaits(now: Standings): Provider {
   if (!now.claude.ready && !now.codex.ready) {
     if (now.antigravity?.ready && now.antigravity.plan?.blockedUntil) return "antigravity";
     if (now.gemini?.ready && now.gemini.plan?.blockedUntil) return "gemini";
   }
-  if (!now.codex.ready) return "claude";
-  if (!now.claude.ready) return "codex";
-  return left(now.codex) > left(now.claude) ? "codex" : "claude";
+  return !now.claude.ready && now.codex.ready ? "codex" : "claude";
 }
 
+export const pickProvider = (choice: ProviderChoice, now: Standings, task?: Task): Provider => routeProvider(choice, now, task).provider;
+
 /** Where an Auto run that was turned away before doing any work can go. */
-export function goToOther(from: Provider, why: "limit" | "signin", now: Standings): { to: Provider; until: number | null } | null {
+export function goToOther(from: Provider, why: "limit" | "signin", now: Standings, task: Task = ANY_TASK): { to: Provider; until: number | null } | null {
   // API access has no saved sign-in refusal, so a rejected key cannot safely be retried by switching.
   if (from === "gemini" && why === "signin") return null;
-  const ready = availableProvider(now, from);
-  if (ready) return { to: ready, until: null };
+  const ready = choose(now, task, from);
+  if (ready) return { to: ready.provider, until: null };
   // With every available account limited, keep the existing quota wait. For a refused sign-in,
   // a known reset on a signed-in account gives the run somewhere to go.
   if (why === "limit") return null;
@@ -94,6 +195,77 @@ export function goToOther(from: Provider, why: "limit" | "signin", now: Standing
     if (to !== from && standing?.ready && until) return { to, until };
   }
   return null;
+}
+
+// What Antigravity says about its limits. It's text for people, so anything that isn't clear counts as unknown.
+
+/** How old its report may be to go by. */
+export const AGY_REPORT_FRESH = 30 * 60_000;
+const SHARE = /(\d+(?:\.\d+)?)\s*%\s*(left|remaining|available|used)\b/gi;
+const RESET = /\bresets? (?:in|after) (?=\d)(?:(\d+) ?d[a-z]*[ ,]*)?(?:(\d+) ?h[a-z]*[ ,]*)?(?:(\d+) ?m[a-z]*[ ,]*)?(?:(\d+) ?s[a-z]*)?/i;
+const FIVE_HOUR = /\b(5|five)[- ]?h(ou)?rs?\b/i;
+const WEEKLY = /\b(weekly|week|7[- ]?days?|seven[- ]days?)\b/i;
+/** The makers and names of models there. A limit that has one of these in front is only about those models. */
+const MODEL_WORDS = ["gemini", "claude", "gpt", "opus", "sonnet", "haiku", "flash", "pro", "oss"];
+const NO_MODEL = new Set(["model", "models", "limit", "limits", "quota", "quotas", "usage", "plan", "tier", "your", "the", "for"]);
+
+const wordsOf = (text: string): string[] => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+/** Which model a piece of its report is about, in words. Empty if it's about everything. */
+function modelIn(text: string): string[] {
+  const words = wordsOf(text.replace(RESET, " ").replace(FIVE_HOUR, " ").replace(WEEKLY, " ")).filter((w) => !NO_MODEL.has(w));
+  // "Pro plan" is what you pay for, and "Gemini 3 Pro" is a model.
+  return words.some((w) => MODEL_WORDS.includes(w)) && !/\b(plan|tier)\b/i.test(text) ? words : [];
+}
+
+function resetAfter(text: string, from: number): number | null {
+  const [, d, h, m, s] = RESET.exec(text) ?? [];
+  const ms = ((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(m ?? 0)) * 60_000 + Number(s ?? 0) * 1_000;
+  return ms > 0 && ms <= 8 * 86_400_000 ? from + ms : null;
+}
+
+/** What its report says about the limits of the model that would run, or null for its own default. */
+export function agyStanding(report: string | null, checkedAt: number | null, model: string | null, now = Date.now()): Pick<Standing, "plan" | "unknown"> {
+  const unknown = (why: string) => ({ plan: null, unknown: why });
+  if (!report?.trim()) return unknown("it gave no report");
+  if (checkedAt === null || !Number.isFinite(checkedAt) || checkedAt > now + 60_000) return unknown("its report has no usable time");
+  if (now - checkedAt > AGY_REPORT_FRESH) return unknown("its report is too old");
+
+  const limits: { name: string; used: number; resetsAt: number | null; model: string[] }[] = [];
+  let heading = "";
+  for (const line of report.split(/\r?\n/)) {
+    const shares = [...line.matchAll(SHARE)];
+    if (!shares.length) {
+      const reset = resetAfter(line, checkedAt);
+      // "Resets in 2h" can have a line of its own, below the limit it's about.
+      if (reset !== null && limits.length) limits.at(-1)!.resetsAt ??= reset;
+      else if (line.trim() && !/^\W*resets?\b/i.test(line)) heading = line;
+      continue;
+    }
+    for (const [i, share] of shares.entries()) {
+      const label = line.slice(i ? shares[i - 1].index + shares[i - 1][0].length : 0, share.index);
+      const number = Number(share[1]) / 100;
+      if (number > 1) return unknown("its report couldn't be read");
+      const about = [label, heading].find((t) => FIVE_HOUR.test(t) || WEEKLY.test(t)) ?? "";
+      limits.push({
+        name: FIVE_HOUR.test(about) ? "five_hour" : WEEKLY.test(about) ? "seven_day" : "limit",
+        used: share[2].toLowerCase() === "used" ? number : 1 - number,
+        resetsAt: resetAfter(line.slice(share.index, shares[i + 1]?.index), checkedAt),
+        model: [modelIn(label), modelIn(heading)].find((m) => m.length) ?? [],
+      });
+    }
+  }
+  if (!limits.length) return unknown("its report couldn't be read");
+
+  // "Gemini models" is about gemini-3-pro too. Without a model, only what goes for all of Gemini is certain to count.
+  const own = new Set(wordsOf(model ?? "gemini"));
+  const mine = limits.filter((l) => l.model.every((w) => own.has(w)));
+  if (!mine.length) return unknown(`its report says nothing about ${model ?? "its default model"}`);
+  const windows = mine.filter((l) => l.resetsAt === null || l.resetsAt > now).map(({ name, used, resetsAt }) => ({ name, used, resetsAt }));
+  if (!windows.length) return unknown("its limit has started again since its report");
+  // It's blocked until the last of its full limits is over. If one of them doesn't say when, nobody knows.
+  const full = windows.filter((w) => w.used >= 1).map((w) => w.resetsAt);
+  return { plan: { windows, blockedUntil: full.length && !full.includes(null) ? Math.max(...(full as number[])) : null } };
 }
 
 /** After this long a refusal is tried again, in case it was a fault on the other side. A try that's refused costs nothing. */

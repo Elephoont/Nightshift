@@ -20,7 +20,7 @@ import { decideIdea } from "./ideas.ts";
 import { abilities, alwaysAllow, decide, FilePolicy, isInside, meaning, type Meaning, moveRules, type PolicyContext, realPath } from "./policy.ts";
 import { agyApproval, cliKey, probe, probeAgy, probeCodex } from "./probe.ts";
 import { buildCarryOn, buildPrompt, buildReply } from "./prompt.ts";
-import { goToOther, modelFor, NAMES, pickProvider, providerSettings, type Standing } from "./providers.ts";
+import { agyStanding, goToOther, modelFor, NAMES, providerSettings, roomLeft, type Route, routeProvider, type Standing, taskOf } from "./providers.ts";
 import { search } from "./search.ts";
 import { claudeSettings, currentPlan, markBlocked, savePlan } from "./settings.ts";
 import { spareNow, tight } from "./spare.ts";
@@ -54,6 +54,8 @@ const LOOK_AGAIN = 10 * 60_000;
 /** How often a CLI is checked for one run, if it keeps being updated meanwhile. */
 const CHECKS = 3;
 const AGY_CHECK_BACKOFF = 5_000;
+/** How old what Antigravity says about its limits may be when Automatic chooses. The same as for Codex. */
+const AGY_LOOK_AFTER = 10 * 60_000;
 /** For a conversation that was cut off. */
 const GO_ON = "Write again to go on from there.";
 const KEEP_UNSEEN = 30 * 86_400_000;
@@ -139,6 +141,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
   readonly #failedAgyChecks = new Set<string>();
   readonly #agyCheckBackoff = new Map<string, number>();
   #agyRoutingCopy: { stamp: string; key: string } | undefined;
+  #agyLooked = 0;
   /** Installs new versions. Set once the app has made one, because it needs this runner itself. */
   updater: Updater | null = null;
   /** Your Discord bot, for routines that may use your server. Set in the same way. */
@@ -293,41 +296,78 @@ export class Runner extends EventEmitter<{ change: [] }> {
     }
   }
 
+  /** Asks Antigravity again what's left of its limits, if that's been a while. A failed look counts too, so it isn't asked for every run. */
+  async #freshAgy(now = Date.now()): Promise<void> {
+    const { antigravity } = this.#d;
+    if (!antigravity || now - Math.max(this.#agyLooked, antigravity.state.usageCheckedAt ?? 0) <= AGY_LOOK_AFTER || !this.#agyReady()) return;
+    this.#agyLooked = now;
+    try {
+      await antigravity.look();
+    } catch (e) {
+      console.error("Couldn't ask Antigravity about its limits:", e);
+    }
+  }
+
+  /** What's left of Antigravity's limits for this routine: what a run found out, or else what it says itself. */
+  #agyPlan(routine: Routine): Pick<Standing, "plan" | "unknown"> {
+    const plan = currentPlan(this.#d.db, Date.now(), "antigravity");
+    if (plan?.blockedUntil) return { plan };
+    const { usage = null, usageCheckedAt = null, models = [] } = this.#d.antigravity?.state ?? {};
+    const model = this.#model(routine, "antigravity");
+    // A model that it doesn't offer is left out when the run starts.
+    return agyStanding(usage, usageCheckedAt, model && models.length && !models.includes(model) ? null : model);
+  }
+
   /** Who can work right now, and how much of their limits is left. */
-  #standing(): Record<Provider, Standing> {
+  #standing(routine: Routine): Record<Provider, Standing> {
     const { db, account, codex } = this.#d;
     const claude = account?.state;
     return {
       claude: { ready: !claude?.missing && claude?.signedIn !== false, plan: currentPlan(db) },
       gemini: { ready: db.setting("geminiAuto") === "yes" && !!this.#d.geminiKey?.(), plan: currentPlan(db, Date.now(), "gemini") },
       codex: { ready: codex?.state.signedIn === true, plan: currentPlan(db, Date.now(), "codex") },
-      antigravity: { ready: this.#agyReady(), plan: currentPlan(db, Date.now(), "antigravity") },
+      antigravity: { ready: this.#agyReady(), ...this.#agyPlan(routine) },
     };
   }
 
   /** Who would do this run right now, or the routine's next one. */
   #pick(routine: Routine, run: Run | null, now?: Record<Provider, Standing>): Provider {
+    return this.#route(routine, run, now).provider;
+  }
+
+  /** The same, with why for the log if Automatic chose. */
+  #route(routine: Routine, run: Run | null, now?: Record<Provider, Standing>): Route {
     const { db } = this.#d;
+    const plain = (provider: Provider, note: string | null = null): Route => ({ provider, note, detail: null });
     // Halfway, only the one that has the conversation can go on with it.
-    if (run?.carryOn) return run.provider ?? "claude";
+    if (run?.carryOn) return plain(run.provider ?? "claude");
     const choice = this.#choice(routine);
-    if (choice !== "auto") return choice;
-    if (run?.trigger === "spare") return this.spareProvider(routine);
-    now ??= this.#standing();
+    if (choice !== "auto") return plain(choice);
+    if (run?.trigger === "spare") {
+      const provider = this.spareProvider(routine);
+      return plain(provider, `Runs on ${NAMES[provider]}, chosen automatically: part of its plan would go unused`);
+    }
+    now ??= this.#standing(routine);
     // The same goes for a conversation you reply in, as long as that one can work.
     const before = run?.thread ? db.runsInThread(run.thread).find((r) => r.id !== run.id && r.endedAt && r.sessionId) : run?.continues ? db.run(run.continues) : null;
     const same = before?.sessionId ? (before.provider ?? "claude") : null;
-    if (same && now[same].ready && !now[same].plan?.blockedUntil) return same;
-    return pickProvider(choice, now);
+    if (same && now[same].ready && !now[same].plan?.blockedUntil) return plain(same, `Runs on ${NAMES[same]}, chosen automatically: it has the conversation so far`);
+    return routeProvider(choice, now, taskOf(routine));
+  }
+
+  /** Until when whoever would do this run is blocked. Automatic also goes by what Antigravity says itself. */
+  #blockedUntil(routine: Routine, run: Run, provider: Provider): number | null {
+    if (this.#choice(routine) === "auto" && !run.carryOn) return this.#standing(routine)[provider].plan?.blockedUntil ?? null;
+    return currentPlan(this.#d.db, Date.now(), provider)?.blockedUntil ?? null;
   }
 
   /** What's known about the limits that a routine's next run counts towards. */
   spareProvider(routine: Routine, now = Date.now()): Provider {
     const choice = this.#choice(routine);
     if (choice !== "auto") return choice;
-    const { claude, codex } = this.#standing();
+    const { claude, codex } = this.#standing(routine);
     if (codex.ready && !codex.plan?.blockedUntil && spareNow(currentPlan(this.#d.db, now, "codex"), now) &&
-        (!claude.ready || claude.plan?.blockedUntil || !spareNow(currentPlan(this.#d.db, now), now) || pickProvider("auto", { claude, codex }) === "codex")) return "codex";
+        (!claude.ready || claude.plan?.blockedUntil || !spareNow(currentPlan(this.#d.db, now), now) || roomLeft(codex)! > roomLeft(claude)!)) return "codex";
     return "claude";
   }
 
@@ -364,7 +404,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
   #quotaReady(run: Run): boolean {
     const routine = this.#automaticQuotaRoutine(run);
     if (!routine) return false;
-    const now = this.#standing();
+    const now = this.#standing(routine);
     const standing = now[this.#pick(routine, run, now)];
     return standing.ready && !standing.plan?.blockedUntil;
   }
@@ -923,7 +963,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (RETRIED.includes(run.trigger)) {
         const loaded = routines.load(run.routineId);
         const provider = loaded?.ok ? this.#pick(loaded.routine, run) : "claude";
-        const until = currentPlan(db, Date.now(), provider)?.blockedUntil;
+        const until = loaded?.ok ? this.#blockedUntil(loaded.routine, run, provider) : currentPlan(db)?.blockedUntil;
         if (until) {
           this.#parkForQuota(run, provider, until);
           continue;
@@ -1001,14 +1041,18 @@ export class Runner extends EventEmitter<{ change: [] }> {
       routine = loaded.routine;
       const { limits } = routine;
       if (this.#choice(routine) === "auto") {
+        // Who has the conversation is clear already, and plan left over is never Antigravity's.
+        const looks = run.carryOn || run.trigger === "spare" ? null : this.#freshAgy();
         await this.#d.codex?.fresh();
+        await looks;
         if (active.ending) throw new Error("Stopped.");
       }
-      provider = this.#pick(routine, run);
+      let route = this.#route(routine, run);
+      provider = route.provider;
       const automatic = this.#choice(routine) === "auto" && !run.carryOn && run.trigger !== "spare";
       let agyExe: string | null = null;
       let quotaProvider = provider;
-      let blockedUntil = currentPlan(db, Date.now(), provider)?.blockedUntil;
+      let blockedUntil = this.#blockedUntil(routine, run, provider);
       const checkingAgy = automatic && provider === "antigravity" && !blockedUntil;
       let failedAgyCheck = false;
       if (checkingAgy) {
@@ -1020,11 +1064,12 @@ export class Runner extends EventEmitter<{ change: [] }> {
           if (active.ending || this.#closing) throw e;
           failedAgyCheck = true;
           log("note", (e as Error).message);
-          const now = this.#standing();
+          const now = this.#standing(routine);
           now.antigravity.ready = false;
-          provider = this.#pick(routine, run, now);
+          route = this.#route(routine, run, now);
+          provider = route.provider;
           quotaProvider = provider;
-          blockedUntil = now[provider].ready ? now[provider].plan?.blockedUntil : null;
+          blockedUntil = now[provider].ready ? now[provider].plan?.blockedUntil ?? null : null;
           if (!now[provider].ready) {
             if (!run.notBefore || run.notBefore <= Date.now() || !run.quotaWait) throw e;
             quotaProvider = run.quotaWait;
@@ -1049,7 +1094,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       // A spare opportunity withdrawn during refresh does not consume the gap.
       if (run.trigger === "spare") db.setSetting(`spare:${run.routineId}`, String(startedAt));
       db.updateRun(run.id, { provider });
-      if (provider !== "claude") log("note", `Runs on ${NAMES[provider]}${this.#choice(routine) === "auto" && !run.carryOn ? ", chosen automatically" : ""}`);
+      if (route.note || provider !== "claude") log("note", route.note ?? `Runs on ${NAMES[provider]}`, route.detail);
       const exe = provider === "gemini" ? "Gemini API" : provider === "codex" ? findCodex() : provider === "antigravity" ? agyExe ?? findAgy() : findClaude()?.exe;
       if (!exe) throw new Error(provider === "codex" ? CODEX_MISSING : provider === "antigravity" ? AGY_MISSING : MISSING);
       if (provider !== "gemini" && !cli) cli = await this.#checkCli(provider, exe, log);
@@ -1364,7 +1409,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (trouble.kind === "signin") this.#accountOf(provider)?.refused(trouble.message);
       // Google's two don't report limits by themselves.
       if ((provider === "gemini" || provider === "antigravity") && trouble.kind === "limit") markBlocked(db, provider, trouble.until ?? Date.now() + LIMIT_WAIT);
-      const wait = this.#switch(trouble, run, routine, provider, begun) ?? this.#wait(trouble, run);
+      const wait = this.#switch(trouble, run, routine, provider, begun) ?? this.#wait(trouble, run, begun);
       if (wait) {
         log("error", error!);
         log("note", `${begun ? "It carries on where it was" : "It hasn't done anything yet, so it starts again"} ${wait.words}`);
@@ -1474,20 +1519,22 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (trouble.kind === "offline" || begun || !routine || run.trigger === "spare" || this.#choice(routine) !== "auto") return null;
     const now = Date.now();
     if (trouble.kind === "limit") markBlocked(this.#d.db, provider, trouble.until && trouble.until > now ? trouble.until : now + LIMIT_WAIT);
-    const other = goToOther(provider, trouble.kind, this.#standing());
+    const other = goToOther(provider, trouble.kind, this.#standing(routine), taskOf(routine));
     if (!other) return null;
     const on = `on ${NAMES[other.to]}`;
     return other.until ? { until: other.until, words: `${on} at ${new Date(other.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, when its limit should be over` } : { until: now, words: `right away ${on}` };
   }
 
   /** When a run that couldn't go on tries again, or null if it doesn't. */
-  #wait(trouble: ClaudeTrouble, run: Run): { until: number; words: string } | null {
+  #wait(trouble: ClaudeTrouble, run: Run, begun: boolean): { until: number; words: string } | null {
     if (run.trigger === "spare") return null; // later, it would use plan that isn't left over
     const now = Date.now();
     if (trouble.kind === "limit") {
       const until = trouble.until && trouble.until > now ? trouble.until : now + LIMIT_WAIT;
       return { until, words: `at ${new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, when your plan's limit should be over` };
     }
+    // The updater starts the fix of an update again itself, and counts how often.
+    if (run.trigger === "update" && !begun) return null;
     const minutes = trouble.kind === "offline" && RETRIED.includes(run.trigger) ? RETRY_MINUTES[run.tries] : undefined;
     return minutes ? { until: now + minutes * 60_000, words: `in ${plural(minutes, "minute")}` } : null;
   }

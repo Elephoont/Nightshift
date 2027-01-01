@@ -2,6 +2,16 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.39
+
+The release file built during this update failed its smoke test. That doesn't affect the installed version.
+
+- **Automatic** chooses between Claude, Codex and signed-in Antigravity at each start, by the kind of work and how much is left of each one's tightest limit. Claude goes first if there's little between them, and a plan that's nearly used up is spared while another can do the work. Before, Antigravity was only used when neither Claude nor Codex could work. The paid Gemini API still needs your permission and comes last. Pinned providers, conversations, runs that were cut off halfway and **Plan left over** keep their rules. See [the README](../README.md#codex-next-to-claude), [`src/providers.ts`](../src/providers.ts), [the routing tests](../test/routing.test.ts) and [the draft spec](../openspec/changes/route-by-fit-and-room/specs/automatic-routing/spec.md).
+- If it isn't known how much a provider has left, **Automatic** treats that as unknown and prefers one that's known to have room. For Antigravity it reads the CLI's quota report, counts only the limits of the model that would run, and asks for a new report when the last one is more than 10 minutes old. The automated tests only use made-up reports. In a first real run the report couldn't be read, so what Antigravity had left counted as unknown. See [`src/providers.ts`](../src/providers.ts) and [`src/runner.ts`](../src/runner.ts).
+- The log of a run on **Automatic** says in one line who was chosen and why, also if that's Claude. The details show how much each one had left and how well it suits the work.
+- If Codex reports a known connection problem before it began its turn, such as "workspace routing discovery timed out", a run that started by itself tries again after 2, 5, 15 and 30 minutes. Before, it failed at once. Problems with the sign-in, limits or settings, unknown errors, and anything after the turn began are handled as before. See [`src/codex.ts`](../src/codex.ts).
+- A run that should fix a failed update is only started again by the updater if it fails before its agent did anything, so it gets 3 tries in all. Before, the retries for an unreachable provider came on top of that. See [`src/runner.ts`](../src/runner.ts) and [`src/updates.ts`](../src/updates.ts).
+
 ## 1.18.38
 
 It includes the changes listed under 1.18.37, which was never installed. The release file built during this update failed its smoke test. That doesn't affect the installed version.
@@ -14,7 +24,7 @@ It includes the changes listed under 1.18.37, which was never installed. The rel
 
 Source only. This version failed preinstall testing and was not installed.
 
-- If a run on **Automatic** is waiting for a usage limit and Nightshift can't finish checking Antigravity, for example because its file is locked or being updated, the run goes back to waiting and leaves at least 5 seconds before the next check. Before, it could repeat the check and its log note right away. Antigravity is still checked before anything is started with it. See [`src/runner.ts`](../src/runner.ts) and [the draft spec](../openspec/changes/route-gemini-auto/specs/automatic-routing/spec.md).
+- If a run on **Automatic** is waiting for a usage limit and Nightshift can't finish checking Antigravity, for example because its file is locked or being updated, the run goes back to waiting and leaves at least 5 seconds before the next check. Before, it could repeat the check and its log note right away. Antigravity is still checked before anything is started with it. See [`src/runner.ts`](../src/runner.ts) and [the automatic routing spec](../openspec/specs/automatic-routing/spec.md).
 - If Claude, Codex and Antigravity can't be used at all and you've allowed the Gemini API for **Automatic**, a run waits for the API's quota to reset when that's used up. Before, it could fail because Claude was missing. Without that permission, **Automatic** still neither uses the API nor waits for it. See [`src/providers.ts`](../src/providers.ts) and [the Antigravity tests](../test/agy.test.ts).
 
 ## 1.18.36
@@ -25,14 +35,14 @@ Source only. This version failed preinstall testing and was not installed.
 ## 1.18.35
 
 - **Automatic** passes over Antigravity if its CLI isn't on the PC, if that copy got around the rules in an earlier run, or if it failed Nightshift's safety check since Nightshift last started. The run then uses the Gemini API if you've allowed that, or keeps waiting for a usage limit to reset. An updated copy gets its own check. Routines set to **Antigravity** still fail with the reason, and the safety check itself is unchanged. See [the README](../README.md#antigravity-on-your-google-plan) and [`src/runner.ts`](../src/runner.ts).
-- If Claude and Codex can't be used at all, the Gemini API isn't available to **Automatic** and Antigravity's quota is used up, a run on **Automatic** waits for that quota to reset. Before, it could fail because Claude was missing. See [`src/providers.ts`](../src/providers.ts), [the Antigravity tests](../test/agy.test.ts) and [the draft spec](../openspec/changes/route-gemini-auto/specs/automatic-routing/spec.md).
+- If Claude and Codex can't be used at all, the Gemini API isn't available to **Automatic** and Antigravity's quota is used up, a run on **Automatic** waits for that quota to reset. Before, it could fail because Claude was missing. See [`src/providers.ts`](../src/providers.ts), [the Antigravity tests](../test/agy.test.ts) and [the automatic routing spec](../openspec/specs/automatic-routing/spec.md).
 
 ## 1.18.34
 
 Known problem: **Automatic** can pick a copy of Antigravity that Nightshift then refuses to start, which makes the run fail. 1.18.35 fixes it.
 
 - **Automatic** can use Antigravity. When Claude and Codex are both unavailable or at their limits, it takes Antigravity if you're signed in there and its quota isn't known to be used up. The paid Gemini API comes after that, and still only if you've allowed it under **Settings**, **Gemini**. Before, **Automatic** skipped Antigravity. See [the README](../README.md#codex-next-to-claude) and [`src/providers.ts`](../src/providers.ts).
-- The same order applies when a provider turns a run away for a limit or sign-in before the run has done anything. Routines set to one provider stay with it, and **Plan left over** on **Automatic** still only uses Claude or Codex. See [`src/runner.ts`](../src/runner.ts), [the Antigravity tests](../test/agy.test.ts) and [the draft spec](../openspec/changes/route-gemini-auto/specs/automatic-routing/spec.md).
+- The same order applies when a provider turns a run away for a limit or sign-in before the run has done anything. Routines set to one provider stay with it, and **Plan left over** on **Automatic** still only uses Claude or Codex. See [`src/runner.ts`](../src/runner.ts), [the Antigravity tests](../test/agy.test.ts) and [the automatic routing spec](../openspec/specs/automatic-routing/spec.md).
 
 ## 1.18.33
 
