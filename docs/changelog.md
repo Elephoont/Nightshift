@@ -4,9 +4,8 @@ Versions here are versions of the source. Being listed doesn't mean that a versi
 
 ## 1.18.14
 
-Only in the source, and not verified. On 1 January 2027 one of its preinstall tests failed, the one for this change, so it wasn't installed.
-
-- Meant to change: a **Plan left over** run on **Automatic** that stops because nothing is left over after all no longer uses up its **At most once every** interval. See [`src/runner.ts`](../src/runner.ts) and [`src/scheduler.ts`](../src/scheduler.ts).
+- A **Plan left over** run on **Automatic** that stops because nothing is left over after all no longer uses up its **At most once every** interval. See [`src/runner.ts`](../src/runner.ts) and [`src/scheduler.ts`](../src/scheduler.ts).
+- The first try to install this version failed on the test for this change. The test's setup was at fault, and the second try passed.
 
 ## 1.18.11 to 1.18.13
 

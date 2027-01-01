@@ -115,7 +115,8 @@ You can combine these, or use none and start it by hand.
 
 - **Something on this PC:** nobody uses it for a while, you unlock it, or a program closes or crashes. Nightshift looks every 5 seconds.
 - **News on GitHub:** a new issue, a new pull request or a failed build. The routine gets the text of the issue, the changes in the pull request or the end of the build's log. See [GitHub](#github).
-- **Plan left over.** For work that can wait. It runs in the last hour of your 5-hour limit or the last day of your weekly one, if enough is left and nothing else is running, one routine at a time. It stops at 80% of the 5-hour limit and 90% of the weekly one. Nightshift only hears how much is left when a routine runs, so at least one has to run some other way. **At most once every** sets the hours between two of these runs.- **Another program.** The routine gets its own address. Opening it starts the routine, so a script, a Stream Deck or home automation can do that. Add `&text=` or POST some text to pass something on. Anyone with the address can start the routine, so treat it like a password. Other devices can only use it if you allow that, see [Other devices](#other-devices).
+- **Plan left over.** For work that can wait. It runs in the last hour of your 5-hour limit or the last day of your weekly one, if enough is left and nothing else is running, one routine at a time. It stops at 80% of the 5-hour limit and 90% of the weekly one. Nightshift only hears how much is left when a routine runs, so at least one has to run some other way. **At most once every** sets the hours between two of these runs. With **Automatic**, a run that stops right away because nothing is left over any more doesn't count towards that.
+- **Another program.** The routine gets its own address. Opening it starts the routine, so a script, a Stream Deck or home automation can do that. Add `&text=` or POST some text to pass something on. Anyone with the address can start the routine, so treat it like a password. Other devices can only use it if you allow that, see [Other devices](#other-devices).
 - **You, from Discord or a chat.** See [Discord](#discord) and [Chat](#chat).
 
 **Turn off** on a routine's page stops all of them. You can still start it by hand.
@@ -272,6 +273,8 @@ Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/s
 
 Without a token, Nightshift looks at public repositories every 20 minutes. With one, it looks every 5 minutes, and private repositories and build logs work too. Make a fine-grained token that can only read Issues, Pull requests and Actions, for just the repositories you need, and enter it under **Settings**. Routines never see it.
 
+Nightshift only uses this token to look for news, even if it allows more. It isn't passed on to Git or GitHub CLI, so a routine that pushes commits or opens pull requests needs those to be signed in on this PC.
+
 A routine only gets issues and pull requests from people who work on the repository, unless you choose **Anyone**. What strangers write can try to mislead a routine, so give such a routine few permissions.
 
 ## Other devices
@@ -283,6 +286,17 @@ Under **Settings** you can let other devices on your network reach Nightshift, o
 You get a message when a program stops working, when it works again and when its PC goes quiet. It has to be wrong twice in a row, about 5 minutes apart, so a restart doesn't bother you. Nightshift can only tell you while it's running itself. The scripts only look. They never restart or change anything, and they send a line per program, with nothing from its logs.
 
 **Windows services on another PC of yours.** Allow other devices first. Copy the folder `server-watch` to that PC, to a place where it can stay, run `connect.cmd` and paste the code from **Settings**. It has Windows run the script every 5 minutes while you're signed in there. What it watches is in `watch.json`: the service, its log and the words in it that mean something worked or failed. `server-watch.ps1 -Show` shows what it would send, and `-Disconnect` stops it.
+
+`watch.json` isn't in the Git repository, because it describes your own PCs. If the folder doesn't have one, make it before you run `connect.cmd`:
+
+```json
+{
+  "everyMinutes": 5,
+  "programs": [{ "name": "My bot", "service": "MyBotService" }]
+}
+```
+
+It's made for Discord bots, so a program without a connection on port 443 counts as not working. `leastFreeGB`, next to `everyMinutes`, also watches the free space on the system drive.
 
 **Bots under pm2 on a Linux server.** The server can't reach your PC, so Nightshift asks it over SSH and nothing is opened on your side. Under **Settings**, press **Make the key** and follow the three steps. The key can only run `linux.mjs` there. It checks that pm2 has the bot running, that it doesn't keep restarting and that it has a connection to Discord. `node linux.mjs --remove` takes the key away again.
 
