@@ -6,6 +6,6 @@ $version = (Get-Content -Raw -LiteralPath (Join-Path $root 'package.json') | Con
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 $zip = Join-Path $dist "Nightshift-$version.zip"
-$items = 'install.cmd', 'nightshift.cmd', 'package.json', 'package-lock.json', 'tsconfig.json', 'README.md', 'PLAN.md', '.gitignore', 'src', 'ui', 'templates', 'scripts', 'server-watch', 'test'
+$items = 'install.cmd', 'nightshift.cmd', 'package.json', 'package-lock.json', 'tsconfig.json', 'README.md', 'PLAN.md', 'LICENSE', '.gitignore', 'src', 'ui', 'templates', 'scripts', 'server-watch', 'test'
 Compress-Archive -LiteralPath ($items | ForEach-Object { Join-Path $root $_ }) -DestinationPath $zip -Force
 $zip

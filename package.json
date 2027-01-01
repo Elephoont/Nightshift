@@ -1,6 +1,7 @@
 {
   "name": "nightshift-personal",
-  "version": "1.18.43",
+  "version": "1.18.44",
+  "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
   "description": "Runs Claude on a schedule on your own PC, through the Claude CLI and its own sign-in",

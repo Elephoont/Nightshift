@@ -1,7 +1,10 @@
 // Updating from inside the app, up to where the real installer takes over (see install.test.ts), and questions.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -10,6 +13,7 @@ import { APP_ROOT } from "../src/config.ts";
 import { appLog, fullRunLog } from "../src/history.ts";
 import { buildPrompt } from "../src/prompt.ts";
 import { answerText, parseQuestions } from "../src/questions.ts";
+import { ASSET, trackedReleasePaths } from "../src/release-update.ts";
 import { Runner } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { parseRoutine, Routines } from "../src/store/routines.ts";
@@ -258,6 +262,128 @@ test("the version that starts next says how it went", () => {
   updater.started();
   assert.equal(db.inbox().length, 3, "each only once");
   db.close();
+});
+
+/** Puts a kept release file where the updater looks for one. */
+function keep(data: string, attempt: string, version: string, given: object = {}) {
+  const folder = path.join(data, "updates", `release-${attempt}`);
+  fs.mkdirSync(folder, { recursive: true });
+  const text = `the files of ${version}`;
+  fs.writeFileSync(path.join(folder, ASSET), text);
+  const evidence = { attempt, version, preinstall: "passed", stagedSmoke: "passed", assetDigest: createHash("sha256").update(text).digest("hex"), ...given };
+  fs.writeFileSync(path.join(folder, "evidence.json"), JSON.stringify(evidence));
+  return folder;
+}
+
+test("only the unchanged file of a version that passed everything can be published", () => {
+  const { paths, db, updater } = setUp();
+  assert.throws(() => updater.keptRelease("2.0.0"), /no tested file of Nightshift 2\.0\.0/);
+  const folder = keep(paths.data, "2027-01-01T100000-a", "2.0.0");
+  assert.equal(updater.keptRelease("2.0.0").data.toString(), "the files of 2.0.0");
+  // A later attempt at the same version that failed its own test doesn't hide one that passed.
+  keep(paths.data, "2027-01-01T110000-b", "2.0.0", { stagedSmoke: "failed" });
+  assert.equal(updater.keptRelease("2.0.0").version, "2.0.0");
+  fs.appendFileSync(path.join(folder, ASSET), "!");
+  assert.throws(() => updater.keptRelease("2.0.0"), /isn't the one that was tested/);
+  for (const [version, given, why] of [["2.0.1", { stagedSmoke: "failed" }, /\(failed\)/], ["2.0.2", { stagedSmoke: undefined }, /\(no result\)/], ["2.0.3", { preinstall: "failed" }, /can't be published/]] as const) {
+    keep(paths.data, `2027-01-01T120000-${version.replaceAll(".", "")}`, version, given);
+    assert.throws(() => updater.keptRelease(version), why);
+  }
+  updater.close();
+  db.close();
+});
+
+test("the files of the last five versions that can be published are kept", () => {
+  const { paths, db, updater } = setUp();
+  for (let i = 1; i <= 7; i++) keep(paths.data, `2027-01-0${i}T100000-x`, `2.0.${i}`);
+  keep(paths.data, "2027-01-08T100000-again", "2.0.7");
+  keep(paths.data, "2027-01-09T100000-bad", "2.0.8", { stagedSmoke: "failed" });
+  keep(paths.data, "2027-01-10T100000-latest", "2.0.9", { stagedSmoke: "timed out" });
+  db.setSetting("latestReleaseEvidence", "release-2027-01-10T100000-latest");
+  fs.mkdirSync(path.join(paths.data, "updates", "2027-01-09T100000-copy"));
+  updater.tidy();
+  assert.deepEqual(fs.readdirSync(path.join(paths.data, "updates")).sort(), [
+    "release-2027-01-03T100000-x", "release-2027-01-04T100000-x", "release-2027-01-05T100000-x", "release-2027-01-06T100000-x",
+    "release-2027-01-08T100000-again", "release-2027-01-10T100000-latest",
+  ]);
+  updater.close();
+  db.close();
+});
+
+test("new files that Git doesn't ignore are part of a release, and ignored or deleted ones aren't", (t) => {
+  const { source, db, updater } = setUp();
+  t.after(() => { updater.close(); db.close(); });
+  const git = (...args: string[]) => spawnSync("git", args, { cwd: source });
+  if (git("init", "--quiet").error) return t.skip("Git is unavailable");
+  const write = (name: string) => fs.writeFileSync(path.join(source, "src", name), name);
+  write("deleted.ts");
+  fs.writeFileSync(path.join(source, ".gitignore"), "src/private.json\n");
+  git("add", ".");
+  fs.rmSync(path.join(source, "src", "deleted.ts"));
+  for (const name of ["new.ts", "private.json"]) write(name);
+  fs.writeFileSync(path.join(source, "notes.txt"), "not part of it");
+  assert.deepEqual(trackedReleasePaths(source), ["package.json", "src/a.ts", "src/new.ts"]);
+});
+
+test("updating from releases is a choice that's kept, and off means that nothing is asked", async (t) => {
+  let asked: string[] = [];
+  let answer: { status: number; body: unknown } = { status: 404, body: {} };
+  const server = createServer((req, res) => {
+    asked.push(req.url!);
+    res.writeHead(answer.status, { "content-type": "application/json" }).end(JSON.stringify(answer.body));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const env = { NIGHTSHIFT_TEST_KEY: "x", NIGHTSHIFT_TEST_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  Object.assign(process.env, env);
+  const { app, source, paths, db, routines, runner, updater } = setUp();
+  const again = new Updater({ paths, db, runner, routines, app, source, installed: true });
+  t.after(() => {
+    for (const name of [...Object.keys(env), "NIGHTSHIFT_RELEASE_REPO"]) delete process.env[name];
+    for (const u of [updater, again]) u.close();
+    server.closeAllConnections();
+    server.close();
+    db.close();
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 1_200)); // a test looks every half second
+  const seen = (u: Updater, text: RegExp) => until(`the check to say ${text}`, () => text.test(u.look().releases.last?.text ?? "") && u.look().releases.last);
+
+  updater.started();
+  await settle();
+  assert.deepEqual([updater.look().releases, asked], [{ on: false, repo: "", last: null }, []], "off until you turn it on");
+  assert.throws(() => updater.setReleases(true, ""), /Enter the repository first/);
+  assert.throws(() => updater.setReleases(true, "https://github.com/a/b"), /owner\/repository/);
+  updater.setReleases(false, "octocat/hello");
+  await settle();
+  assert.deepEqual([updater.releases, asked], [{ on: false, repo: "octocat/hello" }, []]);
+
+  updater.setReleases(true, "octocat/hello");
+  assert.equal((await seen(updater, /No release was found/) as { ok: boolean }).ok, true);
+  assert.ok(asked.every((url) => url === "/repos/octocat/hello/releases/latest"));
+  answer = { status: 200, body: { tag_name: "v1.0.0", draft: false, prerelease: false, assets: [] } };
+  await seen(updater, /latest release is v1\.0\.0, which isn't newer/);
+  answer = { status: 500, body: {} };
+  assert.equal((await seen(updater, /HTTP 500/) as { ok: boolean }).ok, false);
+
+  // It's the same after a restart, and another repository starts afresh.
+  updater.close();
+  asked = [];
+  again.started();
+  assert.deepEqual(again.releases, { on: true, repo: "octocat/hello" });
+  await until("it to look again", () => asked.length > 0);
+  again.setReleases(true, "octocat/other");
+  assert.equal(again.look().releases.last, null);
+  await until("it to look there", () => asked.includes("/repos/octocat/other/releases/latest"));
+  again.setReleases(false, "octocat/other");
+  await settle();
+  asked = [];
+  await settle();
+  assert.deepEqual(asked, [], "off again");
+
+  // The older way still works, until you choose something here.
+  process.env.NIGHTSHIFT_RELEASE_REPO = "octocat/env";
+  assert.deepEqual(again.releases, { on: false, repo: "octocat/other" });
+  for (const key of ["releaseUpdates", "releaseRepo"]) db.setSetting(key, "");
+  assert.deepEqual(again.releases, { on: true, repo: "octocat/env" });
 });
 
 test("it compares the files that the installer copies", () => {

@@ -18,7 +18,8 @@ import { claude, skip } from "./app.ts";
 import { permissions, tempDir, until } from "./helpers.ts";
 import { startMockApi } from "./mock-api.ts";
 
-const FILES = ["package.json", "package-lock.json", "nightshift.cmd", "README.md", "PLAN.md", "src", "ui", "templates", "server-watch", "scripts"];
+const FILES = ["package.json", "package-lock.json", "nightshift.cmd", "README.md", "PLAN.md", "LICENSE", "src", "ui", "templates", "server-watch", "scripts"];
+const isFile = (item: string) => item.includes(".") || item === "LICENSE";
 const freePort = () =>
   new Promise<number>((resolve) => {
     const server = net.createServer().listen(0, "127.0.0.1", () => {
@@ -33,7 +34,11 @@ async function setUp(extraEnv: Record<string, string> = {}) {
   fs.mkdirSync(path.join(menu, "Startup"), { recursive: true });
   // A source folder we can break. Node and the packages are links, so it's quick to make.
   fs.mkdirSync(source);
-  for (const f of FILES) fs.cpSync(path.join(APP_ROOT, f), path.join(source, f), { recursive: true });
+  for (const f of FILES) {
+    // A version before 1.18.44 tests the next one in a copy without its license.
+    if (f === "LICENSE" && !fs.existsSync(path.join(APP_ROOT, f))) fs.writeFileSync(path.join(source, f), "The license of the fixture\n");
+    else fs.cpSync(path.join(APP_ROOT, f), path.join(source, f), { recursive: true });
+  }
   for (const f of ["runtime", "node_modules"]) fs.symlinkSync(path.join(APP_ROOT, f), path.join(source, f), "junction");
   const port = await freePort();
   const key = `HKCU:\\Software\\NightshiftTest-${randomBytes(4).toString("hex")}`;
@@ -107,7 +112,7 @@ test("source manifest digests order paths and identify file bytes", () => {
 
 test("release packaging is reproducible and requires unchanged tracked inputs", () => {
   const root = tempDir();
-  const inputs = [...FILES.map((item) => item.includes(".") ? item : `${item}/fixture`), "test/release-smoke.test.ts"];
+  const inputs = [...FILES.map((item) => isFile(item) ? item : `${item}/fixture`), "test/release-smoke.test.ts"];
   for (const input of inputs) {
     const file = path.join(root, input);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -231,7 +236,9 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
         import assert from "node:assert/strict";
         test("fixture staged smoke", async () => {
           if (!process.cwd().includes(".release-smoke-")) return;
-          assert.equal(existsSync("src/untracked.txt"), false);
+          assert.equal(existsSync("src/untracked.txt"), true);
+          assert.equal(existsSync("src/ignored.txt"), false);
+          assert.equal(existsSync("LICENSE"), true);
           ${stagedAction}
         });
       `);
@@ -239,7 +246,9 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
       const git = (...args: string[]) => execFileSync("git", args, { cwd: t.source, stdio: "pipe" });
       git("init", "--quiet");
       git("add", "--", ...FILES, smoke);
-      fs.writeFileSync(path.join(t.source, "src", "untracked.txt"), "local fixture");
+      // A new file belongs to the version that's tested, also before someone adds it. One that Git ignores doesn't.
+      fs.writeFileSync(path.join(t.source, ".gitignore"), "src/ignored.txt\n");
+      for (const name of ["untracked.txt", "ignored.txt"]) fs.writeFileSync(path.join(t.source, "src", name), "local fixture");
       const tracked = trackedReleasePaths(t.source);
       const asset = buildRelease(t.source, tracked);
       const assetDigest = createHash("sha256").update(asset).digest("hex");
@@ -350,7 +359,6 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     test.after(() => { server.closeAllConnections(); server.close(); });
     const t = await setUp({
-      NIGHTSHIFT_RELEASE_REPO: "fixture/nightshift",
       NIGHTSHIFT_TEST_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     });
     const first = await t.install();
@@ -359,6 +367,11 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     assert.notEqual(before.version, "9.9.8");
     await t.api("/routines", "POST", ROUTINE);
     fs.rmSync(path.join(t.menu, "Startup", "Nightshift.lnk"));
+    const memory = path.join(t.data, "routines", "kept", "memory.md");
+    fs.writeFileSync(memory, "Remember this.\n");
+    // Turned on under Settings, which has to last through a restart and the update itself.
+    const source = { on: true, repo: "fixture/nightshift" };
+    assert.deepEqual(await t.api("/update/releases", "PUT", source), { ok: true });
 
     const candidate = tempDir();
     for (const item of FILES) fs.cpSync(path.join(t.source, item), path.join(candidate, item), { recursive: true });
@@ -455,7 +468,12 @@ if (-not [IO.File]::Exists($proceed)) { throw 'Release check fixture timed out' 
     await until("the installer to finish", () => t.registry("DisplayVersion") === "9.9.8");
     const state = await t.api("/state");
     assert.deepEqual([state.version, state.routines.map((r: any) => r.name), state.shortcuts.startup], ["9.9.8", ["Kept"], false]);
-    assert.equal((await t.api("/update")).source, t.source);
+    const settings = await t.api("/update");
+    assert.equal(settings.source, t.source);
+    assert.deepEqual({ on: settings.releases.on, repo: settings.releases.repo }, source);
+    assert.equal(fs.readFileSync(memory, "utf8"), "Remember this.\n");
+    const license = Buffer.from(packaged.LICENSE, "base64");
+    assert.deepEqual(fs.readFileSync(path.join(t.root, fs.readFileSync(path.join(t.root, "current.txt"), "utf8").trim(), "LICENSE")), license);
     assert.equal(t.apps().length, 2);
     assert.equal(JSON.parse(fs.readFileSync(path.join(t.source, "package.json"), "utf8")).version, before.version);
 

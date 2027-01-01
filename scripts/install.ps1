@@ -74,7 +74,9 @@ $switched = $false
 $stopped = $false
 $backup = $null
 try {
-  foreach ($item in 'package.json', 'package-lock.json', 'nightshift.cmd', 'README.md', 'PLAN.md', 'src', 'ui', 'templates', 'scripts', 'server-watch') {
+  foreach ($item in 'package.json', 'package-lock.json', 'nightshift.cmd', 'README.md', 'PLAN.md', 'LICENSE', 'src', 'ui', 'templates', 'scripts', 'server-watch') {
+    # A version before 1.18.44 doesn't know about this file, so an update that it prepares comes without.
+    if ($item -eq 'LICENSE' -and -not (Test-Path -LiteralPath (Join-Path $source $item))) { continue }
     Copy-Item -LiteralPath (Join-Path $source $item) -Destination $app -Recurse
   }
   # Not needed to run it, but an update shows you what changed in the tests too.

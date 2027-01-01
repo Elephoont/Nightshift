@@ -24,11 +24,16 @@ From a command prompt, `nightshift.cmd --quit` stops it and `nightshift.cmd --co
 
 ### GitHub release updates
 
-An installed copy can opt in to updates from a trusted public GitHub repository. Set the Windows user environment variable `NIGHTSHIFT_RELEASE_REPO` to `owner/repository` and sign out of Windows and back in so Nightshift starts with the new setting. Leave it unset to use the local update workflow. Only configure a repository whose maintainers you trust to run code on your PC.
+An installed copy can update itself from the releases of a public GitHub repository. This is off until you turn it on:
+
+1. Under **Settings**, **Updates**, **From GitHub**, enter the repository as `owner/repository`. Only enter one whose owner you trust to run code on your PC.
+2. Turn on **Update from GitHub releases**. Below it you see what the last check found, or why it didn't work.
+
+A release replaces the version you have, including changes you've made to Nightshift yourself. Leave this off on a PC where you work on its source. Turning it off stops the checks, but not an update that is already being tested or installed. The environment variable `NIGHTSHIFT_RELEASE_REPO` still turns it on too, until you choose something under **Settings**. Versions before 1.18.44 can't install these releases, so update such a PC by hand once.
 
 Nightshift checks the latest stable release a minute after startup and every six hours. For a newer `vX.Y.Z` release, it downloads the `nightshift-source.json` asset and checks the SHA-256 digest in GitHub's release metadata. The asset maps relative source paths to base64 file contents. Its package version must match the release tag.
 
-From a clean release checkout, run `node scripts/build-release.ts` with Node 22.21 or newer and Git on your PATH. This creates `nightshift-source.json` in your current directory and prints its SHA-256. Supply a different output path as the first argument to build a second copy for comparison. The builder reads tracked installer inputs from the checkout and includes a smoke test that checks routine loading, package versions and UI syntax. Run the full test suite on the release checkout before publishing.
+From a clean release checkout, run `node scripts/build-release.ts` with Node 22.21 or newer and Git on your PATH. This creates `nightshift-source.json` in your current directory and prints its SHA-256. Supply a different output path as the first argument to build a second copy for comparison. The builder reads the installer inputs that Git tracks in the checkout, and new ones it doesn't ignore, and includes a smoke test that checks routine loading, package versions and UI syntax. Run the full test suite on the release checkout before publishing.
 
 Nightshift stages the release separately and uses the regular installer once routines are idle. The installer keeps your settings and restores the previous version if the new one fails to start. A failed install from a release is reported in the inbox and won't keep retrying the same asset. If Nightshift closes before the installation itself begins, the next check can offer that asset again. The local source folder is preserved.
 
@@ -310,6 +315,8 @@ This is off until you turn it on, and each routine can have one repository.
 | Issues | List, read, create, edit, close and reopen |
 | Comments on issues and pull requests | List, write and edit |
 | Pull requests | List, read, see changed files and reviews, create, edit, close, reopen, mark a draft as ready, and merge |
+| Labels | List, create, and set those of an issue or pull request |
+| Releases | List, read, and publish a version of Nightshift that was tested and installed on this PC |
 
 - **It doesn't ask you before each change,** merges included. To limit what it can do, limit the token.
 - **A merge names the exact commit** that the routine looked at, so GitHub refuses it if the pull request has changed since.
@@ -319,9 +326,18 @@ This is off until you turn it on, and each routine can have one repository.
 - **Recover a filename from a shortened file list (1.18.21 tool guidance).** Run `list_pull_files` for the same pull request with `per_page: 1`. Start at `(original page - 1) × original per_page + 1` and check up to the original page size. For example, page 2 with `per_page: 20` covers single-file pages 21–40. Once the filename appears, use it exactly as returned and pass that single-file `page` and `per_page: 1` to `read_pull_file_patch`.
 - **Continue a chunked read** from `offset: 0` with no `revision`. Each reply returns up to 1,800 UTF-16 code units of `text`. Pass the returned `revision` and use `nextOffset` as the next `offset` until `nextOffset` is `null`. If the text changes, restart at zero without a revision.
 - **Be careful with edits to long texts.** An edit replaces the whole description or comment. Read all chunks before editing a shortened comment. If an issue or pull request description is shortened, add a comment instead. The chunked body read covers comments.
-- **Everything else is refused,** such as deleting comments, pushing files, labels, releases and the repository's own settings.
+- **Everything else is refused,** such as deleting comments or releases, pushing files and the repository's own settings.
 - **If Claude gives a routine this connection,** or another repository, you have to approve it first. Copies of a routine and routines that it creates start without it.
 - **To stop it,** turn the setting off or untick the connection. Nightshift checks both before every request, so that also counts for a run that's busy.
+
+#### Publish a version of Nightshift
+
+With `publish_release`, a routine publishes a version for [other PCs to update from](#github-release-updates). It gives the version, the full commit SHA and the release notes. Nightshift uploads the file it tested itself, so the routine never handles it.
+
+- **What has to be right:** the version passed its tests and the smoke test of its release file, and was installed here. The commit is on the default branch and has exactly the files that were tested. If not, nothing is published and the answer names the files that differ.
+- **The last five versions** that can be published are kept, so a version can still be published after the next one is installed. It doesn't become the latest release then.
+- **If it stops halfway,** there's only a draft. The same call again goes on with it, and never makes a second release or replaces a published file.
+- **The token** needs write access to Contents, and also to Workflows if the commit changes files in `.github/workflows`.
 
 If it doesn't work:
 
@@ -401,7 +417,7 @@ An agent that needs a decision only you can make asks in your inbox, with answer
 3. It waits until no routine is running, and holds back new ones.
 4. It runs the normal installer, and the inbox says how it went. If the new version doesn't start, the old one comes back.
 
-If the source folder is a Git checkout, Nightshift can also build a release file from the tested copy, unpack it separately and run a short smoke test on it, for 15 seconds at most. After a successful update, the inbox message gives the file's SHA-256 and says whether that test passed, failed or timed out. If it didn't pass, the message also says why, in 500 characters at most. This is only a record for publishing a release, so a failed smoke test doesn't stop the update on your PC. Nightshift keeps the file in `updates` in the data folder and doesn't publish it.
+If the source folder is a Git checkout, Nightshift can also build a release file from the tested copy, unpack it separately and run a short smoke test on it, for 15 seconds at most. After a successful update, the inbox message gives the file's SHA-256 and says whether that test passed, failed or timed out. If it didn't pass, the message also says why, in 500 characters at most. This is only a record for publishing a release, so a failed smoke test doesn't stop the update on your PC. Nightshift keeps the file in `updates` in the data folder. It's only published if a routine that may manage the repository [asks for that](#publish-a-version-of-nightshift).
 
 If an update fails, Nightshift starts a routine to find the cause, fix it and send it again: the one that sent the update, or if you pressed Install, one that may update Nightshift. It tries at most 3 times in a row. You can turn this off under **Settings**.
 

@@ -2,6 +2,18 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.44
+
+No release has been published with it yet. The tests use a pretend GitHub. The release file built during this update failed its smoke test, because 1.18.43 built it and left out `src/github-management.ts`. That doesn't affect the installed version.
+
+- A routine that may manage a GitHub repository can publish a version of Nightshift that was tested and installed on this PC. It names the version, the full commit SHA and the notes, and Nightshift uploads the file that it tested. Nothing is published if the file's smoke test didn't pass, the commit isn't on the default branch or the commit's release files differ from the tested ones. The answer then says why, and names up to 20 files that differ. See [Publish a version of Nightshift](../README.md#publish-a-version-of-nightshift), [`src/release-publish.ts`](../src/release-publish.ts), [the tests](../test/release-publish.test.ts) and [the release publishing spec](../openspec/specs/release-publishing/spec.md).
+- If publishing stops halfway, the same call goes on with the draft or finds the finished release. It doesn't make a second release or replace a published file. A version that's published after a newer one doesn't become the latest release.
+- You can turn on updates from a repository's releases under **Settings**, **Updates**, **From GitHub**, and see there how the last check went. It's off by default. Before, only the environment variable `NIGHTSHIFT_RELEASE_REPO` could turn it on, and that still works until you choose something in Settings. Versions before 1.18.44 can't install these releases, so they need one update by hand first. See [GitHub release updates](../README.md#github-release-updates) and [`src/updates.ts`](../src/updates.ts).
+- Such a routine can also list and read releases, list and create labels, and set the labels of an issue or pull request. See [Let a routine manage a repository](../README.md#let-a-routine-manage-a-repository) and [`src/github-management.ts`](../src/github-management.ts).
+- A release file now includes new source files that Git doesn't track yet, unless Git ignores them. Before, they were left out, which made the smoke test of 1.18.43 fail. The version that's running builds the file, so this starts with updates that 1.18.44 or later carries out. See [`src/release-update.ts`](../src/release-update.ts).
+- Nightshift keeps the release files of the last five versions that can be published, and that of the latest install whatever came of its smoke test. Before, it kept only the latest. See [`src/updates.ts`](../src/updates.ts).
+- The [GPL 3.0 license](../LICENSE) is part of the source, the installed program and the release file.
+
 ## 1.18.43
 
 The release file built during this update failed its smoke test, because `src/github-management.ts` was missing from it. That doesn't affect the installed version.

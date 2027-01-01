@@ -5,7 +5,7 @@ import path from "node:path";
 
 export const ASSET = "nightshift-source.json";
 /** What install.ps1 copies. A test makes sure the two lists stay the same. */
-export const ITEMS = ["package.json", "package-lock.json", "nightshift.cmd", "README.md", "PLAN.md", "src", "ui", "templates", "scripts", "server-watch", "test"];
+export const ITEMS = ["package.json", "package-lock.json", "nightshift.cmd", "README.md", "PLAN.md", "LICENSE", "src", "ui", "templates", "scripts", "server-watch", "test"];
 export const ALSO = ["install.cmd", "tsconfig.json"];
 export const MAX_FILES = 2_000;
 export const SMOKE = "test/release-smoke.test.ts";
@@ -36,7 +36,8 @@ interface Release {
   assets: { name: string; id: number; digest: string }[];
 }
 
-function newer(tag: string, current: string): string | null {
+/** The version a tag stands for, if that's newer than the other one. */
+export function newer(tag: string, current: string): string | null {
   const version = tag.replace(/^v/, "");
   if (!VERSION.test(version) || !VERSION.test(current)) return null;
   const old = current.split(".").map(Number);
@@ -67,7 +68,15 @@ async function bytes(response: Response, limit: number): Promise<Buffer> {
   }
 }
 
-export async function releaseUpdate(repo: string, current: string, attempted: string, signal: AbortSignal, testBase?: string) {
+export interface ReleaseCheck {
+  /** What it found, for the Settings page. */
+  text: string;
+  update: { version: string; key: string; files: unknown } | null;
+}
+
+const nothing = (text: string): ReleaseCheck => ({ text, update: null });
+
+export async function releaseUpdate(repo: string, current: string, attempted: string, signal: AbortSignal, testBase?: string): Promise<ReleaseCheck> {
   if (!/^[\w-]+\/[\w.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) throw new Error("Use owner/repository for Nightshift releases.");
   const base = `${testBase ?? "https://api.github.com"}/repos/${repo}/releases`;
   const get = (url: string, accept: string) => fetch(url, {
@@ -77,24 +86,24 @@ export async function releaseUpdate(repo: string, current: string, attempted: st
   const response = await get(`${base}/latest`, "application/vnd.github+json");
   if (response.status === 404) {
     await response.body?.cancel();
-    return null;
+    return nothing("No release was found there. The repository has to be public and have one.");
   }
   const release = JSON.parse((await bytes(response, 1024 * 1024)).toString("utf8")) as Release;
-  if (release.draft !== false || release.prerelease !== false || typeof release.tag_name !== "string") return null;
+  if (release.draft !== false || release.prerelease !== false || typeof release.tag_name !== "string") return nothing("No finished release was found there.");
   const version = newer(release.tag_name, current);
-  if (!version) return null;
+  if (!version) return nothing(`The latest release is ${release.tag_name.slice(0, 40)}, which isn't newer than what you have.`);
   const assets = release.assets.filter((asset) => asset.name === ASSET);
   const asset = assets[0];
   if (assets.length !== 1 || !Number.isSafeInteger(asset.id) || asset.id <= 0 || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) {
     throw new Error(`The GitHub release needs one ${ASSET} asset with a SHA-256 digest.`);
   }
   const key = `${repo}@${version}:${asset.digest}`;
-  if (key === attempted) return null;
+  if (key === attempted) return nothing(`Version ${version} was tried already, so it isn't installed again by itself.`);
   const data = await bytes(await get(`${base}/assets/${asset.id}`, "application/octet-stream"), MAX_BYTES);
   if (`sha256:${createHash("sha256").update(data).digest("hex")}` !== asset.digest) {
     throw new Error("The GitHub release download did not match its SHA-256 digest.");
   }
-  return { version, key, files: JSON.parse(data.toString("utf8")) as unknown };
+  return { text: `Version ${version} was found and is being installed.`, update: { version, key, files: JSON.parse(data.toString("utf8")) as unknown } };
 }
 
 function invalidPath(parts: string[]): boolean {
@@ -109,17 +118,22 @@ export function releasePaths(tracked: readonly string[]): string[] {
   }).sort();
 }
 
+/**
+ * The files of a release, as Git sees them: those it tracks and new ones it doesn't ignore, because a new file often
+ * isn't added yet when its version is tested. Publishing compares them all with a commit (see release-publish.ts).
+ */
 export function trackedReleasePaths(root: string): string[] {
   if (!fs.existsSync(path.join(root, ".git"))) return [];
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
-  const files = execFileSync("git", ["ls-files", "--cached", "-z"], {
+  const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...ITEMS, ...ALSO], {
     cwd: root, env, encoding: "utf8", timeout: 5_000, maxBuffer: 1024 * 1024,
     windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
-  return releasePaths(files.split("\0"));
+  // Git still lists a file that was deleted without telling it.
+  return releasePaths(files.split("\0")).filter((name) => fs.existsSync(path.join(root, name)));
 }
 
-/** Builds a release from the tracked paths in the checkout. */
+/** Builds a release from the given paths in the checkout. */
 export function buildRelease(root: string, tracked: readonly string[]): Buffer {
   const names = releasePaths(tracked);
   if (names.length > MAX_FILES) throw new Error("The release contains too many files.");

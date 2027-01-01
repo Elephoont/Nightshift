@@ -1074,7 +1074,24 @@ function UpdateSettings({ version, handoff, routines }) {
     <${Check} checked=${u.fixes} set=${(on) => act("PUT", "/update/fixes", { on })} label="Start a routine when an update fails, to fix it" hint="The routine that sent the update, or one that may update Nightshift if you started it. It tries at most 3 times in a row, and uses tokens like any other run." />
     ${(handoff.unlimited || (from && to)) && html`<${Check} checked=${handoff.unlimited} set=${(on) => act("PUT", "/update/development-handoff", { on })} label="Remove the 24-hour start cap for the development handoff" hint=${`${from?.name ?? handoff.from} can start ${to?.name ?? handoff.to} beyond six starts in 24 hours. This still requires permission to start the routine.`} />`}
     <${Field} label="Source folder" hint="New versions come from here. Leave empty for the folder Nightshift was installed from."><input class="mono" value=${folder ?? u.source ?? ""} onInput=${(e) => setFolder(e.target.value)} /><//>
-    ${folder !== null && html`<div class="row"><button onClick=${save}>Save folder</button><button onClick=${() => setFolder(null)}>Cancel</button></div>`}`;
+    ${folder !== null && html`<div class="row"><button onClick=${save}>Save folder</button><button onClick=${() => setFolder(null)}>Cancel</button></div>`}
+    <${ReleaseSettings} releases=${u.releases} />`;
+}
+
+/** Updates from what someone published on GitHub, instead of from a folder on this PC. */
+function ReleaseSettings({ releases: r }) {
+  const [repo, setRepo] = useState(null);
+  const name = (repo ?? r.repo).trim();
+  const [, setTries] = useState(0);
+  const save = async (on) => {
+    if (await act("PUT", "/update/releases", { on, repo: name })) setRepo(null), toast(on ? "Saved. It looks for a release now." : "Saved.");
+    else setTries((n) => n + 1); // drawn again, so the box shows what's saved and not what was clicked
+  };
+  return html`<h3>From GitHub</h3>
+    <${Field} label="Repository" hint="Its releases are what you'd get, so only enter one whose owner you trust to run code on this PC. It has to be public."><input class="mono" autocomplete="off" value=${repo ?? r.repo} placeholder="owner/repository" onInput=${(e) => setRepo(e.target.value)} /><//>
+    ${repo !== null && repo.trim() !== r.repo && html`<div class="row"><button onClick=${() => save(r.on && !!name)}>Save repository</button><button onClick=${() => setRepo(null)}>Cancel</button></div>`}
+    <${Check} checked=${r.on} set=${save} label="Update from GitHub releases" hint="Looks for a new release every 6 hours, tests it and installs it once no routine is running. Your routines, settings and history stay. It replaces the version you have, including changes you've made to Nightshift yourself. Leave this off on a PC where you work on its source." />
+    ${r.on && html`<p class="small ${r.last && !r.last.ok ? "" : "soft"}" role="status">${r.last ? `${r.last.ok ? "" : "The last check didn't work. "}${r.last.text} Checked ${when(r.last.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.` : "It hasn't looked yet."}</p>`}`;
 }
 
 /** A token goes in, and never comes back out. */

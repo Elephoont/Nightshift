@@ -15,6 +15,8 @@ import { withoutSecrets } from "./agy.ts";
 import { killTree } from "./claude.ts";
 import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./config.ts";
 import { lineDiff } from "./diff.ts";
+import { parseGitHubRepo } from "./github-management.ts";
+import type { KeptRelease } from "./release-publish.ts";
 import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, readReleaseAsset, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
 import { updateFailureDetails } from "./prompt.ts";
 import type { Runner } from "./runner.ts";
@@ -28,6 +30,9 @@ export { ITEMS } from "./release-update.ts";
 const NAME = "nightshift-personal";
 const LONGEST = 20 * 60_000;
 const SMOKE_LIMIT = 15_000;
+/** Of how many versions the tested release file is kept, because publishing one is often only possible after the next is installed. */
+const KEPT = 5;
+const RELEASE_CHECK_EVERY = 6 * 60 * 60_000;
 type Smoke = "passed" | "failed" | "timed out";
 const FLAG = "--disable-warning=ExperimentalWarning";
 /** How often in a row a routine may try to fix an update, so that it can't go on using tokens for one that keeps failing. */
@@ -59,6 +64,22 @@ interface Job {
   /** Why that didn't pass. Only for the notice, so it isn't part of the evidence that's kept. */
   smokeReason?: string;
   tracked?: string[];
+}
+
+/** What's kept next to a release file. */
+interface Evidence {
+  folder: string;
+  version: string;
+  preinstall: string;
+  assetDigest: string;
+  stagedSmoke?: Smoke;
+}
+
+/** How the last look for a release went. */
+export interface ReleaseLook {
+  at: number;
+  ok: boolean;
+  text: string;
 }
 
 export interface UpdaterDeps {
@@ -163,7 +184,7 @@ export class Updater {
   #child: ChildProcess | null = null;
   #closed = false;
   #releaseTimer?: NodeJS.Timeout;
-  readonly #releaseStop = new AbortController();
+  #releaseStop = new AbortController();
 
   constructor(deps: UpdaterDeps) {
     this.#d = deps;
@@ -208,15 +229,42 @@ export class Updater {
     this.#d.db.setSetting("fixUpdates", on ? "yes" : "no");
   }
 
+  /** Whether it updates from the releases of a GitHub repository. Until you choose, an environment variable can say so. */
+  get releases(): { on: boolean; repo: string } {
+    const { db } = this.#d;
+    const given = process.env.NIGHTSHIFT_RELEASE_REPO ?? "";
+    const chosen = db.setting("releaseUpdates");
+    return { on: chosen ? chosen === "yes" : !!given, repo: db.setting("releaseRepo") || given };
+  }
+
+  setReleases(on: boolean, repo: string): void {
+    const name = repo ? parseGitHubRepo(repo) : "";
+    if (name === undefined) throw new ValidationError(["Enter the repository as owner/repository, like octocat/hello-world."]);
+    if (on && !name) throw new ValidationError(["Enter the repository first, as owner/repository."]);
+    const { db, runner } = this.#d;
+    db.transaction(() => {
+      db.setSetting("releaseUpdates", on ? "yes" : "no");
+      db.setSetting("releaseRepo", name);
+      db.setSetting("releaseCheck", "");
+    });
+    this.#watchReleases(1_000);
+    runner.emit("change");
+  }
+
+  get #installed(): boolean {
+    return this.#d.installed ?? INSTALLED;
+  }
+
   #check(): string {
-    if (!(this.#d.installed ?? INSTALLED)) throw new ValidationError(["This copy runs straight from its source, so there's nothing to install. Run install.cmd once, then it can update itself."]);
+    if (!this.#installed) throw new ValidationError(["This copy runs straight from its source, so there's nothing to install. Run install.cmd once, then it can update itself."]);
     if (!this.source) throw new ValidationError(["It isn't known where Nightshift's source is. Enter the folder under Settings."]);
     return this.source;
   }
 
   /** For the Settings page. */
-  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean } {
-    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes };
+  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; releases: { on: boolean; repo: string; last: ReleaseLook | null } } {
+    const last = JSON.parse(this.#d.db.setting("releaseCheck") || "null") as ReleaseLook | null;
+    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, releases: { ...this.releases, last } };
     try {
       const source = this.#check();
       return { ...base, version: versionOf(source), files: compare(this.#app, source).map((f) => f.path), problem: null };
@@ -411,6 +459,33 @@ export class Updater {
     }
   }
 
+  /** The release files that are kept, newest first. */
+  #keptReleases(): Evidence[] {
+    const names = fs.existsSync(this.#folder) ? fs.readdirSync(this.#folder).filter((name) => name.startsWith("release-")) : [];
+    return names.sort().reverse().flatMap((folder) => {
+      try {
+        return [{ ...(JSON.parse(readFile(path.join(this.#folder, folder, "evidence.json"))) as Evidence), folder }];
+      } catch {
+        return []; // without evidence it can't be published
+      }
+    });
+  }
+
+  /** The tested file of a version that was installed here, to publish it. Throws if it may not be. */
+  keptRelease(version: string): KeptRelease {
+    const kept = this.#keptReleases().filter((k) => k.version === version);
+    if (!kept.length) throw new ValidationError([`There's no tested file of Nightshift ${version} on this PC. Nightshift keeps those of the last ${KEPT} versions that it tested and installed from a Git checkout.`]);
+    const passed = kept.find((k) => k.preinstall === "passed" && k.stagedSmoke === "passed");
+    if (!passed) throw new ValidationError([`The release file of Nightshift ${version} didn't pass its own test (${kept[0].stagedSmoke ?? "no result"}), so it can't be published. The notice of its installation says why.`]);
+    let data: Buffer;
+    try {
+      data = readReleaseAsset(path.join(this.#folder, passed.folder, ASSET), passed.assetDigest);
+    } catch {
+      throw new ValidationError([`The kept file of Nightshift ${version} is gone or isn't the one that was tested any more, so it can't be published.`]);
+    }
+    return { version, digest: passed.assetDigest, data };
+  }
+
   #run(exe: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, limit = LONGEST): Promise<{ code: number | null; output: string; timedOut: boolean }> {
     return new Promise((resolve, reject) => {
       if (this.#closed) return reject(new Error("Nightshift was closed."));
@@ -588,30 +663,48 @@ export class Updater {
       }
       this.#d.runner.emit("change");
     }
-    const repo = process.env.NIGHTSHIFT_RELEASE_REPO;
-    if (repo && (this.#d.installed ?? INSTALLED)) {
-      const fixture = process.env.NIGHTSHIFT_TEST_KEY && process.env.NIGHTSHIFT_TEST_GITHUB;
-      const testBase = fixture && /^http:\/\/127\.0\.0\.1:\d+$/.test(fixture) ? fixture : undefined;
-      const poll = async () => {
-        try {
-          await this.#checkRelease(repo, testBase);
-        } catch (error) {
-          if (!this.#closed) console.error("Couldn't check Nightshift releases:", error);
-        } finally {
-          if (!this.#closed) this.#releaseTimer = setTimeout(poll, testBase ? 500 : 6 * 60 * 60_000).unref();
-        }
-      };
-      this.#releaseTimer = setTimeout(poll, testBase ? 500 : 60_000).unref();
-    }
+    this.#watchReleases(60_000);
     // The installer may still be busy with its last steps.
-    setTimeout(() => this.#tidy(), 60_000).unref();
+    setTimeout(() => this.tidy(), 60_000).unref();
   }
 
-  async #checkRelease(repo: string, testBase?: string): Promise<void> {
-    if (this.busy) return;
+  /** Looks for a release after a while and then every few hours, if that's on. Ends the looking that went on before. */
+  #watchReleases(wait: number): void {
+    clearTimeout(this.#releaseTimer);
+    this.#releaseStop.abort();
+    const { on, repo } = this.releases;
+    if (this.#closed || !this.#installed || !on || !repo) return;
+    const { signal } = (this.#releaseStop = new AbortController());
+    const fixture = process.env.NIGHTSHIFT_TEST_KEY && process.env.NIGHTSHIFT_TEST_GITHUB;
+    const testBase = fixture && /^http:\/\/127\.0\.0\.1:\d+$/.test(fixture) ? fixture : undefined;
+    const say = (ok: boolean, text: string) => {
+      this.#d.db.setSetting("releaseCheck", JSON.stringify({ at: Date.now(), ok, text: text.slice(0, 500) } satisfies ReleaseLook));
+      this.#d.runner.emit("change");
+    };
+    const poll = async () => {
+      try {
+        const found = await this.#checkRelease(repo, signal, testBase);
+        if (found && !signal.aborted) say(true, found);
+      } catch (error) {
+        if (!signal.aborted) {
+          console.error("Couldn't check Nightshift releases:", error);
+          const { message } = error as Error;
+          say(false, message === "fetch failed" ? "GitHub couldn't be reached." : message);
+        }
+      } finally {
+        if (!signal.aborted) this.#releaseTimer = setTimeout(poll, testBase ? 500 : RELEASE_CHECK_EVERY).unref();
+      }
+    };
+    this.#releaseTimer = setTimeout(poll, testBase ? 500 : wait).unref();
+  }
+
+  /** Returns what it found, or null if it didn't look. */
+  async #checkRelease(repo: string, signal: AbortSignal, testBase?: string): Promise<string | null> {
+    if (this.busy) return null;
     const { db } = this.#d;
-    const update = await releaseUpdate(repo, versionOf(this.#app), db.setting("releaseAttempt") || "", this.#releaseStop.signal, testBase);
-    if (!update || this.#closed || this.busy) return;
+    const { text, update } = await releaseUpdate(repo, versionOf(this.#app), db.setting("releaseAttempt") || "", signal, testBase);
+    if (signal.aborted || this.busy) return null;
+    if (!update) return text;
     const id = `${stamp()}-${randomBytes(4).toString("hex")}`;
     const folder = this.#at(id);
     try {
@@ -619,15 +712,20 @@ export class Updater {
       if (versionOf(folder) !== update.version) throw new Error("The source version does not match the GitHub release tag.");
       this.start(id, null, true);
       db.setSetting("releaseAttempt", update.key);
+      return text;
     } catch (error) {
       if (this.#job?.id !== id) this.discard(id);
       throw error;
     }
   }
 
-  #tidy(): void {
+  /** Deletes the copies and release files that nothing needs any more. */
+  tidy(): void {
     if (this.#closed || !fs.existsSync(this.#folder)) return;
-    const needed = new Set([this.#job?.id, this.#d.db.setting("latestReleaseEvidence"), ...this.#d.db.inbox(1_000).filter((i) => i.kind === "update" && i.answer === "pending").map((i) => i.about)]);
+    // One per version, and only those that may be published. What came of the latest is kept either way.
+    const publishable = new Map(this.#keptReleases().filter((k) => k.stagedSmoke === "passed").reverse().map((k) => [k.version, k.folder]));
+    const kept = [...publishable.values()].sort().slice(-KEPT);
+    const needed = new Set([this.#job?.id, this.#d.db.setting("latestReleaseEvidence"), ...kept, ...this.#d.db.inbox(1_000).filter((i) => i.kind === "update" && i.answer === "pending").map((i) => i.about)]);
     for (const entry of fs.readdirSync(this.#folder, { withFileTypes: true })) if (entry.isDirectory() && !needed.has(entry.name)) this.discard(entry.name);
   }
 

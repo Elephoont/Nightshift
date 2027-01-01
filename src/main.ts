@@ -61,7 +61,7 @@ const controls = (runner.controls = new Controls({
     antigravity: { installed: !antigravity.state.missing, version: antigravity.state.version, signedIn: antigravity.state.signedIn, problem: antigravity.state.problem, model: db.setting("antigravityModel") || null, models: antigravity.state.models, plan: currentPlan(db, Date.now(), "antigravity") }, notifications: notifyMe(db), brief: briefSettings(db),
     discord: { ...discordSettings(db), ...discord.state, user: discordUser(db), server: discordServer(db), chatChannel: chatChannel(db), board: boardOn(db) },
     developmentHandoff: developmentHandoff(db),
-    reachableFromTheNetwork: outside.enabled, updates: { source: updater.source, failedOnesStartAFix: updater.fixes, installing: updater.busy }, aboutTheUser: readFile(paths.aboutMe),
+    reachableFromTheNetwork: outside.enabled, updates: { source: updater.source, failedOnesStartAFix: updater.fixes, fromGitHubReleases: updater.releases, installing: updater.busy }, aboutTheUser: readFile(paths.aboutMe),
   }),
 }));
 const link = new Link({ paths, db, routines, runner, controls, uiToken, patience: Number(process.env.NIGHTSHIFT_TEST_PATIENCE) || undefined });
