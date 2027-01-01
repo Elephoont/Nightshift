@@ -6,7 +6,7 @@
 //   4. Has the normal installer switch over. That puts the old version back if the new one doesn't start.
 // The installer stops this app, so the version that starts afterwards says how it went (see started()).
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -44,6 +44,7 @@ interface Job {
   release?: boolean;
   testsPassed?: boolean;
   testEvidence?: string;
+  sourceDigest?: string;
 }
 
 export interface UpdaterDeps {
@@ -70,6 +71,22 @@ function filesIn(root: string, items: string[]): string[] {
   };
   for (const item of items) visit(item);
   return found.sort();
+}
+
+/** SHA-256 of the UTF-8 JSON array of [slash-separated path, file SHA-256] pairs. */
+export function sourceManifestDigest(root: string): string {
+  const paths = filesIn(root, [...ITEMS, ...ALSO]).map((file) => file.split(path.sep).join("/")).sort();
+  const manifest = paths.map((file) => [file, createHash("sha256").update(fs.readFileSync(path.join(root, file))).digest("hex")]);
+  return createHash("sha256").update(JSON.stringify(manifest)).digest("hex");
+}
+
+function snapshotDigest(folder: string): string | undefined {
+  try {
+    return sourceManifestDigest(folder);
+  } catch {
+    // Missing evidence must not change the local install gate.
+    return undefined;
+  }
 }
 
 function preinstallTests(folder: string): string[] {
@@ -232,9 +249,11 @@ export class Updater {
     for (const part of ["runtime", "node_modules"]) await fs.promises.cp(path.join(this.#app, part), path.join(folder, part), { recursive: true });
     // Preinstall tests start their own runner, including when the app was launched by an installer test.
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(NIGHTSHIFT_|NODE_TEST_CONTEXT$)/i.test(k)));
+    const beforeSetup = preinstallTests(folder).length ? snapshotDigest(folder) : undefined;
     const ready = await this.#run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(folder, "scripts", "setup.ps1")], folder, env);
     if (ready.code !== 0) throw new Error(`Its packages couldn't be installed, so nothing has changed.\n\n${ready.output}`);
     const files = preinstallTests(folder);
+    const beforeTests = beforeSetup && files.length ? snapshotDigest(folder) : undefined;
     if (files.length) {
       const evidence = path.join(folder, ".preinstall-evidence");
       const reporter = pathToFileURL(path.join(this.#app, "src", "preinstall-evidence.mjs")).href;
@@ -259,6 +278,10 @@ export class Updater {
     job.testsPassed = files.length > 0;
     this.#go("waiting");
     await this.#idle();
+    if (beforeTests && beforeTests === beforeSetup && /^Preinstall outcomes: [1-9]\d* passed, 0 failed, \d+ skipped, \d+ todo\.($|\r?\n)/.test(job.testEvidence ?? "") &&
+        beforeTests === snapshotDigest(folder)) {
+      job.sourceDigest = beforeTests;
+    }
     this.#go("installing");
     const code = await this.#install(folder);
     // If it had worked, this process would be gone by now.
@@ -357,6 +380,9 @@ export class Updater {
     const run = job.by && db.run(job.by.runId);
     const title = worked ? `Nightshift ${job.version} is installed` : `Nightshift ${job.version} wasn't installed`;
     if (job.testEvidence) text = `${text}\n\nUpdate attempt ${job.id}\n${job.testEvidence}`;
+    if (worked && job.testsPassed && job.sourceDigest) {
+      text += `\nSource provenance: attempt ${job.id}, version ${job.version}, preinstall passed, manifest SHA-256 ${job.sourceDigest}.`;
+    }
     const notice = `(From Nightshift itself) ${title}. ${text}`;
     const fix = broken && !job.release ? this.#fix(job, notice) : null;
     const noted = job.by?.routineId ?? fix?.routineId;

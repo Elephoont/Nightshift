@@ -12,6 +12,7 @@ import { markBlocked } from "../src/settings.ts";
 import { MAX_STARTS } from "../src/start.ts";
 import { buildRelease } from "../src/release-update.ts";
 import { Db } from "../src/store/db.ts";
+import { sourceManifestDigest } from "../src/updates.ts";
 import { claude, skip } from "./app.ts";
 import { permissions, tempDir, until } from "./helpers.ts";
 import { startMockApi } from "./mock-api.ts";
@@ -87,6 +88,22 @@ async function setUp(extraEnv: Record<string, string> = {}) {
 
 const ROUTINE = { name: "Kept", instructions: "x", folder: "sandbox" };
 
+test("source manifest digests order paths and identify file bytes", () => {
+  const roots = [tempDir(), tempDir()];
+  for (const [index, root] of roots.entries()) {
+    fs.mkdirSync(path.join(root, "src"));
+    const files = index === 0 ? ["a.ts", "b.ts"] : ["b.ts", "a.ts"];
+    for (const file of files) fs.writeFileSync(path.join(root, "src", file), file);
+    fs.writeFileSync(path.join(root, ".preinstall-evidence"), String(index));
+  }
+  const [first, second] = roots;
+  const digest = sourceManifestDigest(first);
+  assert.match(digest, /^[a-f0-9]{64}$/);
+  assert.equal(digest, sourceManifestDigest(second));
+  fs.appendFileSync(path.join(second, "src", "a.ts"), "\n");
+  assert.notEqual(digest, sourceManifestDigest(second));
+});
+
 describe("installing", { skip: process.platform !== "win32", concurrency: true, timeout: 400_000 }, () => {
   test("a fresh install, an update, and taking it off again", async () => {
     const t = await setUp();
@@ -132,6 +149,7 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     assert.deepEqual(await t.api("/update", "POST"), { ok: true });
     const installed = await outcome(/^Nightshift 9\.9\.8 is installed$/);
     assert.match(installed.body, /No preinstall tests ran/);
+    assert.doesNotMatch(installed.body, /Source provenance:/);
     assert.doesNotMatch(installed.body, /tested|tests passed/i);
     const state = await t.api("/state");
     assert.deepEqual([state.version, state.routines.map((r: any) => r.name)], ["9.9.8", ["Kept"]]);
@@ -149,6 +167,7 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     await t.api("/update", "POST");
     const rejected = await outcome(/^Nightshift 9\.9\.7 wasn't installed$/);
     assert.match(rejected.body, /Its tests failed/);
+    assert.doesNotMatch(rejected.body, /Source provenance:/);
     assert.match(rejected.body, /Update attempt [\w-]+\nPreinstall outcomes: 0 passed, 1 failed, 0 skipped, 0 todo\./);
     assert.match(rejected.body, /fail a single-file page recovers an exact long filename and its patch/);
     assert.equal((await t.api("/state")).version, "9.9.8");
@@ -159,6 +178,7 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     await t.api("/update", "POST");
     const failed = await outcome(/^Nightshift 9\.9\.9 wasn't installed$/);
     assert.match(failed.body, /broken on purpose/);
+    assert.doesNotMatch(failed.body, /Source provenance:/);
     const back = await t.api("/state");
     assert.deepEqual([back.version, back.routines.length], ["9.9.8", 1]);
   });
@@ -267,6 +287,7 @@ if (-not [IO.File]::Exists($proceed)) { throw 'Release check fixture timed out' 
     await t.restart();
     const interrupted = await outcome("Nightshift 9.9.8 wasn't installed");
     assert.match(interrupted.body, /closed before/);
+    assert.doesNotMatch(interrupted.body, /Source provenance:/);
     assert.equal((await t.api("/state")).version, before.version);
     fs.writeFileSync(proceed, "");
 
@@ -275,6 +296,12 @@ if (-not [IO.File]::Exists($proceed)) { throw 'Release check fixture timed out' 
     assert.equal(downloads, beforeRestart + 1);
     const notice = await outcome("Nightshift 9.9.8 is installed");
     assert.match(notice.body, /preinstall tests passed/);
+    const attempt = /Update attempt ([\w-]+)/.exec(notice.body)?.[1];
+    assert.ok(attempt);
+    const manifest = Object.entries(packaged as Record<string, string>).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([name, content]) => [name, sha256(Buffer.from(content, "base64"))]);
+    const expectedDigest = sha256(Buffer.from(JSON.stringify(manifest)));
+    assert.ok(notice.body.includes(`Source provenance: attempt ${attempt}, version 9.9.8, preinstall passed, manifest SHA-256 ${expectedDigest}.`));
     assert.match(notice.body, /Update attempt [\w-]+\nPreinstall outcomes: \d+ passed, 0 failed, 1 skipped, 0 todo\./);
     assert.match(notice.body, /pass a single-file page recovers an exact long filename and its patch/);
     assert.match(notice.body, /skip development handoffs survive an idle self-update/);

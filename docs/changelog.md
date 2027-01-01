@@ -2,6 +2,10 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.32
+
+- After a successful update, the updater can include the attempt ID, version, passing preinstall outcome and SHA-256 of the tested source manifest in the installation notice. The record requires passing test evidence and matching source snapshots before setup, before tests and just before installation. The first live record requires a subsequent update run by the new updater. Release asset checks are still pending. See [`src/updates.ts`](../src/updates.ts), [the installer tests](../test/install.test.ts) and [the draft update-validation spec](../openspec/changes/record-release-provenance/specs/update-validation/spec.md).
+
 ## 1.18.31
 
 - Queued turns on **Chat** follow the same provider rules as **Runs**. They show the current provider choice, including **Automatic**, and fall back to the recorded provider if the current choice is unavailable. Turns continuing with a bound provider, running and finished turns, and inbox items attached to a run still show the recorded provider. See [`ui/providers.js`](../ui/providers.js), [the Chat label tests](../test/provider-labels.test.ts), and [the draft spec](../openspec/changes/web-provider-labels/specs/provider-display/spec.md).
