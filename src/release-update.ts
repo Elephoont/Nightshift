@@ -8,8 +8,25 @@ export const ASSET = "nightshift-source.json";
 export const ITEMS = ["package.json", "package-lock.json", "nightshift.cmd", "README.md", "PLAN.md", "src", "ui", "templates", "scripts", "server-watch", "test"];
 export const ALSO = ["install.cmd", "tsconfig.json"];
 export const MAX_FILES = 2_000;
-const SMOKE = "test/release-smoke.test.ts";
+export const SMOKE = "test/release-smoke.test.ts";
 const MAX_BYTES = 16 * 1024 * 1024;
+
+export function readReleaseAsset(file: string, digest: string): Buffer {
+  const fd = fs.openSync(file, "r");
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_BYTES) throw new Error("Invalid release asset size.");
+    const data = Buffer.alloc(stat.size + 1);
+    const size = fs.readSync(fd, data);
+    const asset = data.subarray(0, size);
+    if (size !== stat.size || createHash("sha256").update(asset).digest("hex") !== digest) {
+      throw new Error("The staged release asset did not match its SHA-256 digest.");
+    }
+    return asset;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 const VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 
 interface Release {

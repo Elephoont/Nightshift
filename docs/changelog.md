@@ -2,6 +2,11 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.36
+
+- When the updater builds a release asset, it now checks the saved file against its SHA-256, unpacks it into a new folder and runs the release smoke test there, for 15 seconds at most. The installation notice says whether that smoke test passed, failed or timed out. Before, it always said pending. A failed or timed-out smoke test doesn't stop the local install. If the saved file changes afterwards or the new version doesn't start, the notice gives no asset digest or smoke result. The first live result comes with a later update that 1.18.36 carries out. See [Updating from inside Nightshift](../README.md#updating-from-inside-nightshift), [the updater](../src/updates.ts), [the smoke test](../test/release-smoke.test.ts) and [the draft update-validation spec](../openspec/changes/record-release-provenance/specs/update-validation/spec.md).
+- If Nightshift stops while it's saving the release asset after an update, the next start picks up from there and gives the notice once. Before, the asset could be lost. See [the installer tests](../test/install.test.ts).
+
 ## 1.18.35
 
 - **Automatic** passes over Antigravity if its CLI isn't on the PC, if that copy got around the rules in an earlier run, or if it failed Nightshift's safety check since Nightshift last started. The run then uses the Gemini API if you've allowed that, or keeps waiting for a usage limit to reset. An updated copy gets its own check. Routines set to **Antigravity** still fail with the reason, and the safety check itself is unchanged. See [the README](../README.md#antigravity-on-your-google-plan) and [`src/runner.ts`](../src/runner.ts).

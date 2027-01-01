@@ -14,3 +14,9 @@ Nightshift SHALL associate release evidence with an update attempt ID, version, 
 - **WHEN** a manifest differs, packaging is unavailable, smoke fails, or the candidate fails to restart
 - **THEN** no publication-ready record is issued
 - **AND** the existing local update gate and idle installation rules continue to apply
+
+#### Scenario: The updater is interrupted while retaining evidence
+
+- **WHEN** the app stops after moving the verified asset into retention and before recording the retained path and success notice
+- **THEN** the next successful startup resumes from the retained asset and checks its digest
+- **AND** the retained path, notice and completed attempt are committed together

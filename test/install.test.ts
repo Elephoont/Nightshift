@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import fs from "node:fs";
 import net, { type AddressInfo } from "node:net";
@@ -12,7 +13,7 @@ import { markBlocked } from "../src/settings.ts";
 import { MAX_STARTS } from "../src/start.ts";
 import { ASSET, buildRelease, trackedReleasePaths } from "../src/release-update.ts";
 import { Db } from "../src/store/db.ts";
-import { sourceManifestDigest, testedReleaseAsset } from "../src/updates.ts";
+import { sourceManifestDigest, testedReleaseAsset, Updater } from "../src/updates.ts";
 import { claude, skip } from "./app.ts";
 import { permissions, tempDir, until } from "./helpers.ts";
 import { startMockApi } from "./mock-api.ts";
@@ -128,6 +129,56 @@ test("release packaging is reproducible and requires unchanged tracked inputs", 
   assert.equal(testedReleaseAsset(root, inputs, sourceManifestDigest(root)), undefined);
 });
 
+test("retention resumes after the rename and commits the notice once", () => {
+  const paths = makePaths(tempDir());
+  const app = path.join(paths.data, "fresh");
+  fs.mkdirSync(app, { recursive: true });
+  fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({ name: "nightshift-personal", version: "9.9.8" }));
+  const db = new Db(paths.db);
+  try {
+    const job = {
+      id: "fixture", stage: "installing", app: "old", by: null, version: "9.9.8",
+      testsPassed: true, sourceDigest: "fixture-source", tracked: [], stagedSmoke: "passed",
+      assetDigest: createHash("sha256").update("fixture bytes").digest("hex"),
+    };
+    const pending = path.join(paths.data, "updates", job.id, ".release-evidence");
+    fs.mkdirSync(pending, { recursive: true });
+    fs.writeFileSync(path.join(pending, ASSET), "fixture bytes");
+    db.setSetting("updating", JSON.stringify(job));
+    const deps = {
+      paths, app, db, runner: new EventEmitter() as ConstructorParameters<typeof Updater>[0]["runner"],
+      routines: {} as ConstructorParameters<typeof Updater>[0]["routines"], installed: false,
+    };
+    const start = () => {
+      const updater = new Updater(deps);
+      try {
+        updater.started();
+      } finally {
+        updater.close();
+      }
+    };
+    const set = db.setSetting.bind(db);
+    db.setSetting = (key, value) => {
+      if (key === "updating") throw new Error("interrupted before committing the notice");
+      set(key, value);
+    };
+    assert.throws(start, /interrupted/);
+    assert.ok(fs.existsSync(path.join(paths.data, "updates", "release-fixture", ASSET)));
+    assert.equal(db.setting("latestReleaseEvidence"), null);
+    assert.equal(db.inbox().length, 0);
+
+    db.setSetting = set;
+    start();
+    start();
+    assert.equal(db.setting("latestReleaseEvidence"), "release-fixture");
+    assert.equal(db.setting("updating"), "");
+    assert.equal(db.inbox().length, 1);
+    assert.ok(db.inbox()[0].body.includes(`${job.assetDigest}. Staged smoke passed.`));
+  } finally {
+    db.close();
+  }
+});
+
 describe("installing", { skip: process.platform !== "win32", concurrency: true, timeout: 400_000 }, () => {
   test("a fresh install, an update, and taking it off again", async () => {
     const t = await setUp();
@@ -158,36 +209,65 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     assert.ok(fs.existsSync(path.join(t.data, "routines", "kept", "routine.yaml")), "your data stays");
   });
 
-  test("a local update retains its tested release asset after restart", async (context) => {
-    if (spawnSync("git", ["--version"], { stdio: "ignore" }).error) return context.skip("Git is unavailable");
-    const t = await setUp();
-    const installed = await t.install();
-    assert.equal(installed.code, 0, installed.output);
-    t.version("9.9.8");
-    const smoke = "test/release-smoke.test.ts";
-    fs.mkdirSync(path.join(t.source, "test"));
-    fs.writeFileSync(path.join(t.source, smoke), 'import { test } from "node:test"; test("fixture preinstall", () => {});');
-    const git = (...args: string[]) => execFileSync("git", args, { cwd: t.source, stdio: "pipe" });
-    git("init", "--quiet");
-    git("add", "--", ...FILES, smoke);
-    fs.writeFileSync(path.join(t.source, "src", "untracked.txt"), "local fixture");
-    const tracked = trackedReleasePaths(t.source);
-    const asset = buildRelease(t.source, tracked);
-    const assetDigest = createHash("sha256").update(asset).digest("hex");
-    const sourceDigest = sourceManifestDigest(t.source);
-    assert.deepEqual(await t.api("/update", "POST"), { ok: true });
-    const notice = await until("the candidate to restart with release evidence", async () =>
-      (await t.api("/state").catch(() => null))?.inbox?.find((item: any) => item.title === "Nightshift 9.9.8 is installed"));
-    const attempt = /Update attempt ([\w-]+)/.exec(notice.body)?.[1];
-    assert.ok(attempt);
-    assert.ok(notice.body.includes(`Release asset SHA-256 ${assetDigest}. Staged smoke pending.`));
-    const retained = path.join(t.data, "updates", `release-${attempt}`);
-    assert.deepEqual(fs.readFileSync(path.join(retained, ASSET)), asset);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(retained, "evidence.json"), "utf8")), {
-      attempt, version: "9.9.8", preinstall: "passed", sourceDigest, assetDigest, tracked,
+  for (const outcome of ["passed", "failed", "timed out", "changed", "rollback"] as const) {
+    test(`a local install handles staged release smoke evidence (${outcome})`, async (context) => {
+      if (spawnSync("git", ["--version"], { stdio: "ignore" }).error) return context.skip("Git is unavailable");
+      const t = await setUp();
+      const installed = await t.install();
+      assert.equal(installed.code, 0, installed.output);
+      t.version("9.9.8");
+      const smoke = "test/release-smoke.test.ts";
+      fs.mkdirSync(path.join(t.source, "test"));
+      const stagedAction = {
+        passed: "",
+        failed: 'throw new Error("staged smoke failed on purpose");',
+        "timed out": 'await new Promise(resolve => setTimeout(resolve, 60_000));',
+        changed: 'appendFileSync("../.release-evidence/nightshift-source.json", "changed");',
+        rollback: "",
+      }[outcome];
+      fs.writeFileSync(path.join(t.source, smoke), `
+        import { test } from "node:test";
+        import { appendFileSync, existsSync } from "node:fs";
+        import assert from "node:assert/strict";
+        test("fixture staged smoke", async () => {
+          if (!process.cwd().includes(".release-smoke-")) return;
+          assert.equal(existsSync("src/untracked.txt"), false);
+          ${stagedAction}
+        });
+      `);
+      if (outcome === "rollback") fs.writeFileSync(path.join(t.source, "src", "main.ts"), 'throw new Error("rollback fixture");');
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: t.source, stdio: "pipe" });
+      git("init", "--quiet");
+      git("add", "--", ...FILES, smoke);
+      fs.writeFileSync(path.join(t.source, "src", "untracked.txt"), "local fixture");
+      const tracked = trackedReleasePaths(t.source);
+      const asset = buildRelease(t.source, tracked);
+      const assetDigest = createHash("sha256").update(asset).digest("hex");
+      const sourceDigest = sourceManifestDigest(t.source);
+      assert.deepEqual(await t.api("/update", "POST"), { ok: true });
+      const title = outcome === "rollback" ? "Nightshift 9.9.8 wasn't installed" : "Nightshift 9.9.8 is installed";
+      const notice = await until("the candidate's install outcome", async () =>
+        (await t.api("/state").catch(() => null))?.inbox?.find((item: any) => item.title === title));
+      const attempt = /Update attempt ([\w-]+)/.exec(notice.body)?.[1];
+      assert.ok(attempt);
+      const updates = path.join(t.data, "updates");
+      const snapshot = path.join(updates, attempt);
+      const retained = path.join(updates, `release-${attempt}`);
+      if (fs.existsSync(snapshot)) assert.equal(fs.readdirSync(snapshot).some((name) => name.startsWith(".release-smoke-")), false);
+      if (outcome === "changed" || outcome === "rollback") {
+        assert.doesNotMatch(notice.body, /Staged smoke passed/);
+        assert.equal(fs.existsSync(retained), false);
+        assert.equal(fs.existsSync(path.join(snapshot, ".release-evidence", "evidence.json")), false);
+        return;
+      }
+      assert.ok(notice.body.includes(`Release asset SHA-256 ${assetDigest}. Staged smoke ${outcome}.`), notice.body);
+      assert.deepEqual(fs.readFileSync(path.join(retained, ASSET)), asset);
+      assert.deepEqual(JSON.parse(fs.readFileSync(path.join(retained, "evidence.json"), "utf8")), {
+        attempt, version: "9.9.8", preinstall: "passed", sourceDigest, assetDigest, tracked, stagedSmoke: outcome,
+      });
+      await until("the installer to finish", () => t.registry("DisplayVersion") === "9.9.8");
     });
-    await until("the installer to finish", () => t.registry("DisplayVersion") === "9.9.8");
-  });
+  }
 
   // A helper in the candidate's test folder must not count as a preinstall test.
   test("it updates itself, and undoes an update that doesn't start", async () => {

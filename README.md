@@ -374,6 +374,8 @@ An agent that needs a decision only you can make asks in your inbox, with answer
 3. It waits until no routine is running, and holds back new ones.
 4. It runs the normal installer, and the inbox says how it went. If the new version doesn't start, the old one comes back.
 
+If the source folder is a Git checkout, Nightshift can also build a release file from the tested copy, unpack it separately and run a short smoke test on it, for 15 seconds at most. After a successful update, the inbox message gives the file's SHA-256 and says whether that test passed, failed or timed out. This is only a record for publishing a release, so a failed smoke test doesn't stop the update on your PC. Nightshift keeps the file in `updates` in the data folder and doesn't publish it.
+
 If an update fails, Nightshift starts a routine to find the cause, fix it and send it again: the one that sent the update, or if you pressed Install, one that may update Nightshift. It tries at most 3 times in a row. You can turn this off under **Settings**.
 
 Under **Can it update Nightshift itself?** you choose whether a routine may do this too: no, only once you've looked at the changes and approved them, or without asking you. It also needs a rule that lets it change the source folder. To let it find problems by itself, turn on **Nightshift's own run history** and **Nightshift's complete logs**.

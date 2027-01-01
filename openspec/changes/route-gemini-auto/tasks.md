@@ -7,4 +7,4 @@
 - [x] Verify 1.18.34 preinstall (318 passed, one skipped) and installed restart.
 - [x] Use Antigravity availability and safety-check results in Auto selection and quota reconsideration.
 - [x] Run the Antigravity regression suite (19 passed, zero skipped).
-- [ ] Verify the 1.18.35 full preinstall and restart before archiving.
+- [x] Verify the 1.18.35 full preinstall (318 passed, one skipped) and restart.

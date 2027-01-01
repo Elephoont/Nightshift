@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 import { killTree } from "./claude.ts";
 import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./config.ts";
 import { lineDiff } from "./diff.ts";
-import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, releaseUpdate, stageRelease, trackedReleasePaths } from "./release-update.ts";
+import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, readReleaseAsset, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
 import { updateFailureDetails } from "./prompt.ts";
 import type { Runner } from "./runner.ts";
 import type { Db } from "./store/db.ts";
@@ -25,6 +25,8 @@ export { ITEMS } from "./release-update.ts";
 
 const NAME = "nightshift-personal";
 const LONGEST = 20 * 60_000;
+const SMOKE_LIMIT = 15_000;
+type Smoke = "passed" | "failed" | "timed out";
 const FLAG = "--disable-warning=ExperimentalWarning";
 /** How often in a row a routine may try to fix an update, so that it can't go on using tokens for one that keeps failing. */
 const FIXES = 3;
@@ -46,6 +48,8 @@ interface Job {
   testEvidence?: string;
   sourceDigest?: string;
   assetDigest?: string;
+  stagedSmoke?: Smoke;
+  tracked?: string[];
 }
 
 export interface UpdaterDeps {
@@ -252,6 +256,7 @@ export class Updater {
       this.#d.db.setSetting("updating", "");
       this.discard(id);
       this.#tell(job, false, e.message, true);
+      this.#d.runner.emit("change");
       this.#d.runner.release();
     });
   }
@@ -298,12 +303,17 @@ export class Updater {
     }
     if (this.#closed) return;
     job.testsPassed = files.length > 0;
-    this.#go("waiting");
-    await this.#idle();
     if (beforeTests && beforeTests === beforeSetup && /^Preinstall outcomes: [1-9]\d* passed, 0 failed, \d+ skipped, \d+ todo\.($|\r?\n)/.test(job.testEvidence ?? "") &&
         beforeTests === snapshotDigest(folder)) {
       job.sourceDigest = beforeTests;
-      if (tracked.length) this.#package(job, folder, tracked, beforeTests);
+      if (tracked.length) await this.#package(job, folder, tracked, beforeTests, env);
+    }
+    if (this.#closed) return;
+    this.#go("waiting");
+    await this.#idle();
+    if (job.sourceDigest && snapshotDigest(folder) !== job.sourceDigest) {
+      delete job.sourceDigest;
+      delete job.assetDigest;
     }
     this.#go("installing");
     const code = await this.#install(folder);
@@ -311,47 +321,88 @@ export class Updater {
     throw new Error(`The installer stopped (code ${code}), and the version you had is still running.\n\n${this.#said()}`);
   }
 
-  #package(job: Job, folder: string, tracked: string[], sourceDigest: string): void {
+  async #package(job: Job, folder: string, tracked: string[], sourceDigest: string, env: NodeJS.ProcessEnv): Promise<void> {
     const asset = testedReleaseAsset(folder, tracked, sourceDigest);
     if (!asset) return;
     try {
       const assetDigest = createHash("sha256").update(asset).digest("hex");
       const evidence = path.join(folder, ".release-evidence");
       fs.mkdirSync(evidence);
-      fs.writeFileSync(path.join(evidence, ASSET), asset, { flag: "wx" });
-      fs.writeFileSync(path.join(evidence, "evidence.json"), JSON.stringify({
-        attempt: job.id, version: job.version, preinstall: "passed", sourceDigest, assetDigest, tracked,
-      }, null, 2) + "\n", { flag: "wx" });
+      const file = path.join(evidence, ASSET);
+      fs.writeFileSync(file, asset, { flag: "wx" });
+      job.stagedSmoke = await this.#smoke(folder, file, assetDigest, env);
       job.assetDigest = assetDigest;
-    } catch {} // An incomplete record is never retained after restart.
+      job.tracked = tracked;
+    } catch {} // Evidence cannot block a local install.
   }
 
-  #keepRelease(job: Job): boolean {
-    if (!job.assetDigest || !job.sourceDigest || !job.testsPassed) return false;
+  async #smoke(folder: string, file: string, digest: string, env: NodeJS.ProcessEnv): Promise<Smoke> {
+    let staged: string | undefined;
     try {
-      if (versionOf(this.#app) !== job.version) return false;
-      const name = `release-${job.id}`;
-      fs.renameSync(path.join(this.#at(job.id), ".release-evidence"), this.#at(name));
-      this.#d.db.setSetting("latestReleaseEvidence", name);
-      return true;
+      const bytes = readReleaseAsset(file, digest);
+      // Keep the fresh source tree separate. Node resolves its dependencies from the
+      // already set up snapshot's node_modules, one directory above the staged tree.
+      staged = fs.mkdtempSync(path.join(folder, ".release-smoke-"));
+      stageRelease(staged, JSON.parse(bytes.toString("utf8")), [...ITEMS, ...ALSO], MAX_FILES);
+      const node = path.join(folder, "runtime", "node", "node.exe");
+      const run = await this.#run(node, [FLAG, "--test", "--test-isolation=none", SMOKE], staged, env, SMOKE_LIMIT);
+      if (run.timedOut) return "timed out";
+      return run.code === 0 && !this.#closed ? "passed" : "failed";
     } catch {
-      return false;
+      return "failed";
+    } finally {
+      if (staged) await fs.promises.rm(staged, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     }
   }
 
-  #run(exe: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ code: number | null; output: string }> {
+  #keepRelease(job: Job): string | undefined {
+    if (!job.assetDigest || !job.sourceDigest || !job.testsPassed) return;
+    try {
+      if (versionOf(this.#app) !== job.version) return;
+      const name = `release-${job.id}`;
+      const retained = this.#at(name);
+      const pending = path.join(this.#at(job.id), ".release-evidence");
+      const alreadyMoved = fs.existsSync(retained);
+      const evidence = alreadyMoved ? retained : pending;
+      readReleaseAsset(path.join(evidence, ASSET), job.assetDigest);
+      if (!alreadyMoved) {
+        if (job.tracked) {
+          fs.writeFileSync(path.join(pending, "evidence.json"), JSON.stringify({
+            attempt: job.id, version: job.version, preinstall: "passed", sourceDigest: job.sourceDigest,
+            assetDigest: job.assetDigest, tracked: job.tracked, stagedSmoke: job.stagedSmoke,
+          }, null, 2) + "\n");
+        }
+        fs.renameSync(pending, retained);
+      }
+      return name;
+    } catch {
+      // Missing or changed bytes cannot produce a passing notice.
+      return undefined;
+    }
+  }
+
+  #run(exe: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, limit = LONGEST): Promise<{ code: number | null; output: string; timedOut: boolean }> {
     return new Promise((resolve, reject) => {
       if (this.#closed) return reject(new Error("Nightshift was closed."));
       const child = spawn(exe, args, { cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
       this.#child = child;
       let output = "";
       for (const stream of [child.stdout, child.stderr]) stream.on("data", (d) => (output = (output + d).slice(-4_000)));
-      const timer = setTimeout(() => ((output += "\n\nIt took too long and was stopped."), killTree(child)), LONGEST);
-      child.once("error", (e) => (clearTimeout(timer), reject(e)));
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        output += "\n\nIt took too long and was stopped.";
+        killTree(child);
+      }, limit);
+      child.once("error", (e) => {
+        clearTimeout(timer);
+        this.#child = null;
+        reject(e);
+      });
       child.once("exit", (code) => {
         clearTimeout(timer);
         this.#child = null;
-        setTimeout(() => resolve({ code, output: output.trim() }), 200); // for the last of its output
+        setTimeout(() => resolve({ code, output: output.trim(), timedOut }), 200); // for the last of its output
       });
     });
   }
@@ -427,13 +478,16 @@ export class Updater {
   }
 
   #tell(job: Job, worked: boolean, text: string, broken = false): void {
-    const { db, runner } = this.#d;
+    const { db } = this.#d;
     const run = job.by && db.run(job.by.runId);
     const title = worked ? `Nightshift ${job.version} is installed` : `Nightshift ${job.version} wasn't installed`;
     if (job.testEvidence) text = `${text}\n\nUpdate attempt ${job.id}\n${job.testEvidence}`;
     if (worked && job.testsPassed && job.sourceDigest) {
       text += `\nSource provenance: attempt ${job.id}, version ${job.version}, preinstall passed, manifest SHA-256 ${job.sourceDigest}.`;
-      if (job.assetDigest) text += `\nRelease asset SHA-256 ${job.assetDigest}. Staged smoke pending.`;
+      if (job.assetDigest) {
+        const smoke = job.stagedSmoke ?? "pending";
+        text += `\nRelease asset SHA-256 ${job.assetDigest}. Staged smoke ${smoke}.`;
+      }
     }
     const notice = `(From Nightshift itself) ${title}. ${text}`;
     const fix = broken && !job.release ? this.#fix(job, notice) : null;
@@ -442,7 +496,6 @@ export class Updater {
     const body = [first, fix?.words, output.length && `\`\`\`\n${output.join("\n\n").replaceAll("```", "'''")}\n\`\`\``].filter(Boolean).join("\n\n");
     db.addInbox(run || null, worked ? "update" : "problem", title, body);
     if (noted) db.addReply(noted, job.by ? "the update of Nightshift you asked for" : "an update of Nightshift that the user started", notice);
-    runner.emit("change");
   }
 
   /** Called when the app has started: says how an update went, and clears up after it. */
@@ -453,15 +506,22 @@ export class Updater {
       // A restart during checks or the idle wait should let GitHub offer the same asset again.
       // Keep the attempt after installation starts so a release that rolls back can't loop.
       if (job.release && job.stage !== "installing") db.setSetting("releaseAttempt", "");
-      db.setSetting("updating", "");
-      if (job.stage !== "installing") this.#tell(job, false, "Nightshift was closed before it got to that. Nothing has changed.");
-      else if (path.basename(this.#app) !== job.app) {
-        if (!this.#keepRelease(job)) delete job.assetDigest;
+      if (job.stage === "installing" && path.basename(this.#app) !== job.app) {
+        const retained = this.#keepRelease(job);
+        if (!retained) delete job.assetDigest;
         const tested = job.testsPassed === true ? "Its preinstall tests passed. " : "";
         const noTests = job.testsPassed === false ? "No preinstall tests ran. " : "";
-        this.#tell(job, true, `${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`);
+        db.transaction(() => {
+          if (retained) db.setSetting("latestReleaseEvidence", retained);
+          this.#tell(job, true, `${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`);
+          db.setSetting("updating", "");
+        });
+      } else {
+        db.setSetting("updating", "");
+        if (job.stage !== "installing") this.#tell(job, false, "Nightshift was closed before it got to that. Nothing has changed.");
+        else this.#tell(job, false, `The version you had is running again.\n\n${this.#said()}`, true);
       }
-      else this.#tell(job, false, `The version you had is running again.\n\n${this.#said()}`, true);
+      this.#d.runner.emit("change");
     }
     const repo = process.env.NIGHTSHIFT_RELEASE_REPO;
     if (repo && (this.#d.installed ?? INSTALLED)) {

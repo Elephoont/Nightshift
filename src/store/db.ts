@@ -449,6 +449,17 @@ export class Db {
     return this.#get<InboxItem>("SELECT * FROM inbox WHERE kind = 'idea' AND answer = 'pending' AND about = ?", String(id)) ?? null;
   }
 
+  transaction(write: () => void): void {
+    this.#run("BEGIN IMMEDIATE");
+    try {
+      write();
+      this.#run("COMMIT");
+    } catch (error) {
+      this.#run("ROLLBACK");
+      throw error;
+    }
+  }
+
   // Settings
 
   setting(key: string): string | null {
