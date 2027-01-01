@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 import { killTree } from "./claude.ts";
 import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./config.ts";
 import { lineDiff } from "./diff.ts";
-import { ALSO, ITEMS, MAX_FILES, releaseUpdate, stageRelease } from "./release-update.ts";
+import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, releaseUpdate, stageRelease, trackedReleasePaths } from "./release-update.ts";
 import { updateFailureDetails } from "./prompt.ts";
 import type { Runner } from "./runner.ts";
 import type { Db } from "./store/db.ts";
@@ -45,6 +45,7 @@ interface Job {
   testsPassed?: boolean;
   testEvidence?: string;
   sourceDigest?: string;
+  assetDigest?: string;
 }
 
 export interface UpdaterDeps {
@@ -87,6 +88,15 @@ function snapshotDigest(folder: string): string | undefined {
     // Missing evidence must not change the local install gate.
     return undefined;
   }
+}
+
+/** Packages only the recorded paths, and only while the tested snapshot still matches. */
+export function testedReleaseAsset(folder: string, tracked: readonly string[], sourceDigest: string): Buffer | undefined {
+  try {
+    if (sourceManifestDigest(folder) !== sourceDigest) return undefined;
+    const asset = buildRelease(folder, tracked);
+    if (sourceManifestDigest(folder) === sourceDigest) return asset;
+  } catch {} // Packaging is evidence only and cannot block a local install.
 }
 
 function preinstallTests(folder: string): string[] {
@@ -195,10 +205,17 @@ export class Updater {
     const id = `${stamp()}-${randomBytes(4).toString("hex")}`;
     const to = this.#at(id);
     try {
+      let tracked: string[] = [];
+      try {
+        tracked = trackedReleasePaths(source);
+      } catch {} // A local install can proceed without Git evidence.
       for (const file of filesIn(source, [...ITEMS, ...ALSO])) {
         fs.mkdirSync(path.dirname(path.join(to, file)), { recursive: true });
         fs.copyFileSync(path.join(source, file), path.join(to, file));
       }
+      try {
+        if (tracked.length) fs.writeFileSync(path.join(to, ".release-inputs.json"), JSON.stringify(tracked), { flag: "wx" });
+      } catch {} // A local install can proceed without a recorded path list.
       const files = compare(this.#app, to);
       if (!files.length) throw new ValidationError(["The source is the same as the version that's running, so there's nothing to install."]);
       return { id, from: versionOf(this.#app), version, files, tests: preinstallTests(to).length > 0 };
@@ -246,6 +263,11 @@ export class Updater {
   }
 
   async #work(job: Job, folder: string): Promise<void> {
+    let tracked: string[] = [];
+    try {
+      const saved: unknown = JSON.parse(readFile(path.join(folder, ".release-inputs.json")) || "[]");
+      if (Array.isArray(saved) && saved.length <= MAX_FILES && saved.every((name) => typeof name === "string")) tracked = saved;
+    } catch {} // A local install can proceed without a recorded path list.
     for (const part of ["runtime", "node_modules"]) await fs.promises.cp(path.join(this.#app, part), path.join(folder, part), { recursive: true });
     // Preinstall tests start their own runner, including when the app was launched by an installer test.
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(NIGHTSHIFT_|NODE_TEST_CONTEXT$)/i.test(k)));
@@ -281,11 +303,40 @@ export class Updater {
     if (beforeTests && beforeTests === beforeSetup && /^Preinstall outcomes: [1-9]\d* passed, 0 failed, \d+ skipped, \d+ todo\.($|\r?\n)/.test(job.testEvidence ?? "") &&
         beforeTests === snapshotDigest(folder)) {
       job.sourceDigest = beforeTests;
+      if (tracked.length) this.#package(job, folder, tracked, beforeTests);
     }
     this.#go("installing");
     const code = await this.#install(folder);
     // If it had worked, this process would be gone by now.
     throw new Error(`The installer stopped (code ${code}), and the version you had is still running.\n\n${this.#said()}`);
+  }
+
+  #package(job: Job, folder: string, tracked: string[], sourceDigest: string): void {
+    const asset = testedReleaseAsset(folder, tracked, sourceDigest);
+    if (!asset) return;
+    try {
+      const assetDigest = createHash("sha256").update(asset).digest("hex");
+      const evidence = path.join(folder, ".release-evidence");
+      fs.mkdirSync(evidence);
+      fs.writeFileSync(path.join(evidence, ASSET), asset, { flag: "wx" });
+      fs.writeFileSync(path.join(evidence, "evidence.json"), JSON.stringify({
+        attempt: job.id, version: job.version, preinstall: "passed", sourceDigest, assetDigest, tracked,
+      }, null, 2) + "\n", { flag: "wx" });
+      job.assetDigest = assetDigest;
+    } catch {} // An incomplete record is never retained after restart.
+  }
+
+  #keepRelease(job: Job): boolean {
+    if (!job.assetDigest || !job.sourceDigest || !job.testsPassed) return false;
+    try {
+      if (versionOf(this.#app) !== job.version) return false;
+      const name = `release-${job.id}`;
+      fs.renameSync(path.join(this.#at(job.id), ".release-evidence"), this.#at(name));
+      this.#d.db.setSetting("latestReleaseEvidence", name);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   #run(exe: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ code: number | null; output: string }> {
@@ -382,6 +433,7 @@ export class Updater {
     if (job.testEvidence) text = `${text}\n\nUpdate attempt ${job.id}\n${job.testEvidence}`;
     if (worked && job.testsPassed && job.sourceDigest) {
       text += `\nSource provenance: attempt ${job.id}, version ${job.version}, preinstall passed, manifest SHA-256 ${job.sourceDigest}.`;
+      if (job.assetDigest) text += `\nRelease asset SHA-256 ${job.assetDigest}. Staged smoke pending.`;
     }
     const notice = `(From Nightshift itself) ${title}. ${text}`;
     const fix = broken && !job.release ? this.#fix(job, notice) : null;
@@ -404,6 +456,7 @@ export class Updater {
       db.setSetting("updating", "");
       if (job.stage !== "installing") this.#tell(job, false, "Nightshift was closed before it got to that. Nothing has changed.");
       else if (path.basename(this.#app) !== job.app) {
+        if (!this.#keepRelease(job)) delete job.assetDigest;
         const tested = job.testsPassed === true ? "Its preinstall tests passed. " : "";
         const noTests = job.testsPassed === false ? "No preinstall tests ran. " : "";
         this.#tell(job, true, `${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`);
@@ -449,7 +502,7 @@ export class Updater {
 
   #tidy(): void {
     if (this.#closed || !fs.existsSync(this.#folder)) return;
-    const needed = new Set([this.#job?.id, ...this.#d.db.inbox(1_000).filter((i) => i.kind === "update" && i.answer === "pending").map((i) => i.about)]);
+    const needed = new Set([this.#job?.id, this.#d.db.setting("latestReleaseEvidence"), ...this.#d.db.inbox(1_000).filter((i) => i.kind === "update" && i.answer === "pending").map((i) => i.about)]);
     for (const entry of fs.readdirSync(this.#folder, { withFileTypes: true })) if (entry.isDirectory() && !needed.has(entry.name)) this.discard(entry.name);
   }
 

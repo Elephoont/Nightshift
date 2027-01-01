@@ -2,9 +2,13 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.33
+
+- For a local update with a recorded Git path list and a matching tested source manifest, the updater can build a reproducible release asset from the tested snapshot. After the candidate restarts successfully, the updater retains the asset with its SHA-256, the attempted version, the attempt ID and the tested source manifest digest. The installation notice includes the asset digest and marks staged smoke testing as pending. The first live asset record requires a subsequent update run by this updater. See [the updater](../src/updates.ts), [the release packager](../src/release-update.ts), [the installer tests](../test/install.test.ts) and [the draft update-validation spec](../openspec/changes/record-release-provenance/specs/update-validation/spec.md).
+
 ## 1.18.32
 
-- After a successful update, the updater can include the attempt ID, version, passing preinstall outcome and SHA-256 of the tested source manifest in the installation notice. The record requires passing test evidence and matching source snapshots before setup, before tests and just before installation. The first live record requires a subsequent update run by the new updater. Release asset checks are still pending. See [`src/updates.ts`](../src/updates.ts), [the installer tests](../test/install.test.ts) and [the draft update-validation spec](../openspec/changes/record-release-provenance/specs/update-validation/spec.md).
+- After a successful update, the updater can include the attempt ID, version, passing preinstall outcome and SHA-256 of the tested source manifest in the installation notice. The record requires passing test evidence and matching source snapshots before setup, before tests and just before installation. The first live record requires a subsequent update run by the new updater. See [`src/updates.ts`](../src/updates.ts), [the installer tests](../test/install.test.ts) and [the draft update-validation spec](../openspec/changes/record-release-provenance/specs/update-validation/spec.md).
 
 ## 1.18.31
 

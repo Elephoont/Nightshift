@@ -1,6 +1,6 @@
 // The real installer, in throwaway folders and with its own registry key. It copies Node and the packages from here.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import fs from "node:fs";
@@ -10,9 +10,9 @@ import { after, describe, test } from "node:test";
 import { APP_ROOT, makePaths } from "../src/config.ts";
 import { markBlocked } from "../src/settings.ts";
 import { MAX_STARTS } from "../src/start.ts";
-import { buildRelease } from "../src/release-update.ts";
+import { ASSET, buildRelease, trackedReleasePaths } from "../src/release-update.ts";
 import { Db } from "../src/store/db.ts";
-import { sourceManifestDigest } from "../src/updates.ts";
+import { sourceManifestDigest, testedReleaseAsset } from "../src/updates.ts";
 import { claude, skip } from "./app.ts";
 import { permissions, tempDir, until } from "./helpers.ts";
 import { startMockApi } from "./mock-api.ts";
@@ -104,6 +104,30 @@ test("source manifest digests order paths and identify file bytes", () => {
   assert.notEqual(digest, sourceManifestDigest(second));
 });
 
+test("release packaging is reproducible and requires unchanged tracked inputs", () => {
+  const root = tempDir();
+  const inputs = [...FILES.map((item) => item.includes(".") ? item : `${item}/fixture`), "test/release-smoke.test.ts"];
+  for (const input of inputs) {
+    const file = path.join(root, input);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, input);
+  }
+  const digest = sourceManifestDigest(root);
+  const asset = testedReleaseAsset(root, inputs, digest);
+  assert.ok(asset);
+  const repeat = testedReleaseAsset(root, [...inputs].reverse(), digest);
+  assert.ok(repeat);
+  assert.deepEqual(repeat, asset);
+  assert.equal(createHash("sha256").update(repeat).digest("hex"), createHash("sha256").update(asset).digest("hex"));
+
+  const input = path.join(root, "src", "fixture");
+  fs.appendFileSync(input, "changed");
+  assert.equal(testedReleaseAsset(root, inputs, digest), undefined);
+  fs.unlinkSync(input);
+  assert.equal(testedReleaseAsset(root, inputs, digest), undefined);
+  assert.equal(testedReleaseAsset(root, inputs, sourceManifestDigest(root)), undefined);
+});
+
 describe("installing", { skip: process.platform !== "win32", concurrency: true, timeout: 400_000 }, () => {
   test("a fresh install, an update, and taking it off again", async () => {
     const t = await setUp();
@@ -132,6 +156,37 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     assert.equal(gone.code, 0, gone.output);
     assert.deepEqual([await t.up(), fs.existsSync(t.root), t.registry("DisplayName"), fs.existsSync(path.join(t.menu, "Nightshift.lnk"))], [false, false, null, false]);
     assert.ok(fs.existsSync(path.join(t.data, "routines", "kept", "routine.yaml")), "your data stays");
+  });
+
+  test("a local update retains its tested release asset after restart", async (context) => {
+    if (spawnSync("git", ["--version"], { stdio: "ignore" }).error) return context.skip("Git is unavailable");
+    const t = await setUp();
+    const installed = await t.install();
+    assert.equal(installed.code, 0, installed.output);
+    t.version("9.9.8");
+    const smoke = "test/release-smoke.test.ts";
+    fs.mkdirSync(path.join(t.source, "test"));
+    fs.writeFileSync(path.join(t.source, smoke), 'import { test } from "node:test"; test("fixture preinstall", () => {});');
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: t.source, stdio: "pipe" });
+    git("init", "--quiet");
+    git("add", "--", ...FILES, smoke);
+    fs.writeFileSync(path.join(t.source, "src", "untracked.txt"), "local fixture");
+    const tracked = trackedReleasePaths(t.source);
+    const asset = buildRelease(t.source, tracked);
+    const assetDigest = createHash("sha256").update(asset).digest("hex");
+    const sourceDigest = sourceManifestDigest(t.source);
+    assert.deepEqual(await t.api("/update", "POST"), { ok: true });
+    const notice = await until("the candidate to restart with release evidence", async () =>
+      (await t.api("/state").catch(() => null))?.inbox?.find((item: any) => item.title === "Nightshift 9.9.8 is installed"));
+    const attempt = /Update attempt ([\w-]+)/.exec(notice.body)?.[1];
+    assert.ok(attempt);
+    assert.ok(notice.body.includes(`Release asset SHA-256 ${assetDigest}. Staged smoke pending.`));
+    const retained = path.join(t.data, "updates", `release-${attempt}`);
+    assert.deepEqual(fs.readFileSync(path.join(retained, ASSET)), asset);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(retained, "evidence.json"), "utf8")), {
+      attempt, version: "9.9.8", preinstall: "passed", sourceDigest, assetDigest, tracked,
+    });
+    await until("the installer to finish", () => t.registry("DisplayVersion") === "9.9.8");
   });
 
   // A helper in the candidate's test folder must not count as a preinstall test.
@@ -167,7 +222,7 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     await t.api("/update", "POST");
     const rejected = await outcome(/^Nightshift 9\.9\.7 wasn't installed$/);
     assert.match(rejected.body, /Its tests failed/);
-    assert.doesNotMatch(rejected.body, /Source provenance:/);
+    assert.doesNotMatch(rejected.body, /Source provenance:|Release asset SHA-256/);
     assert.match(rejected.body, /Update attempt [\w-]+\nPreinstall outcomes: 0 passed, 1 failed, 0 skipped, 0 todo\./);
     assert.match(rejected.body, /fail a single-file page recovers an exact long filename and its patch/);
     assert.equal((await t.api("/state")).version, "9.9.8");
@@ -287,7 +342,7 @@ if (-not [IO.File]::Exists($proceed)) { throw 'Release check fixture timed out' 
     await t.restart();
     const interrupted = await outcome("Nightshift 9.9.8 wasn't installed");
     assert.match(interrupted.body, /closed before/);
-    assert.doesNotMatch(interrupted.body, /Source provenance:/);
+    assert.doesNotMatch(interrupted.body, /Source provenance:|Release asset SHA-256/);
     assert.equal((await t.api("/state")).version, before.version);
     fs.writeFileSync(proceed, "");
 

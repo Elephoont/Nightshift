@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -83,13 +84,27 @@ function invalidPath(parts: string[]): boolean {
   return parts.some((part) => !/^[\w.-]+$/.test(part) || part.endsWith(".") || /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(part));
 }
 
-/** Builds a release from the tracked paths in the checkout. */
-export function buildRelease(root: string, tracked: readonly string[]): Buffer {
+export function releasePaths(tracked: readonly string[]): string[] {
   const allowed = new Set([...ITEMS, ...ALSO]);
-  const names = [...new Set(tracked)].filter((name) => {
+  return [...new Set(tracked)].filter((name) => {
     const item = name.split("/")[0];
     return allowed.has(item) && (item !== "test" || name === SMOKE);
   }).sort();
+}
+
+export function trackedReleasePaths(root: string): string[] {
+  if (!fs.existsSync(path.join(root, ".git"))) return [];
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  const files = execFileSync("git", ["ls-files", "--cached", "-z"], {
+    cwd: root, env, encoding: "utf8", timeout: 5_000, maxBuffer: 1024 * 1024,
+    windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+  });
+  return releasePaths(files.split("\0"));
+}
+
+/** Builds a release from the tracked paths in the checkout. */
+export function buildRelease(root: string, tracked: readonly string[]): Buffer {
+  const names = releasePaths(tracked);
   if (names.length > MAX_FILES) throw new Error("The release contains too many files.");
   const roots = new Set(names.map((name) => name.split("/")[0]));
   const missing = ITEMS.filter((item) => item !== "test" && !roots.has(item));
