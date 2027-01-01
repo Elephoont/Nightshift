@@ -1,0 +1,241 @@
+// Updating from inside the app, up to where the real installer takes over (see install.test.ts), and questions.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { childOf } from "../src/create.ts";
+import { APP_ROOT } from "../src/config.ts";
+import { appLog, fullRunLog } from "../src/history.ts";
+import { answerText, parseQuestions } from "../src/questions.ts";
+import { Runner } from "../src/runner.ts";
+import { Db } from "../src/store/db.ts";
+import { parseRoutine, Routines } from "../src/store/routines.ts";
+import { ITEMS, Updater } from "../src/updates.ts";
+import { skip, startApp } from "./app.ts";
+import { permissions, tempDir, tempPaths, until } from "./helpers.ts";
+import { startMockApi } from "./mock-api.ts";
+
+function setUp() {
+  const base = tempDir();
+  const [app, source] = ["app-1", "source"].map((n) => path.join(base, n));
+  for (const folder of [app, source]) {
+    fs.mkdirSync(path.join(folder, "src"), { recursive: true });
+    fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: "nightshift-personal", version: "1.0.0" }));
+    fs.writeFileSync(path.join(folder, "src", "a.ts"), "one\ntwo\n");
+  }
+  const paths = tempPaths();
+  const db = new Db(paths.db);
+  const routines = new Routines(paths);
+  const runner = new Runner({ paths, db, routines } as any);
+  const updater = new Updater({ paths, db, runner, routines, app, source, installed: true });
+  return { app, source, paths, db, routines, runner, updater };
+}
+
+test("a failed update starts a routine to fix it, but not forever", async () => {
+  const { source, db, routines, runner, updater } = setUp();
+  db.setSetting("paused", "yes"); // runs stay queued, so nothing really starts
+  fs.writeFileSync(path.join(source, "src", "a.ts"), "new");
+  routines.create({ name: "Plain" }, "x");
+  const { id } = routines.create({ name: "Keeper", updates: "allow" }, "x");
+  const settle = () => new Promise((r) => setTimeout(r, 50));
+  const runs = () => db.runsOf(id, 50);
+  const end = (runId: string) => db.updateRun(runId, { status: "succeeded", endedAt: Date.now() });
+  /** This app has no Node of its own to copy, so every update fails. */
+  const fail = async (runId: string | null) => {
+    updater.start(updater.prepare().id, runId ? { runId, routineId: id } : null);
+    await until("it to give up", () => !updater.busy);
+    await settle();
+    return runs()[0];
+  };
+
+  let last = await fail(null);
+  assert.deepEqual([runs().length, last.trigger, last.status], [1, "update", "queued"]);
+  assert.match(last.cause!, /only for fixing that[\s\S]*try 1 of 3/);
+  assert.match(db.inbox()[0].body, /Keeper is started to fix it, try 1 of 3/);
+  assert.match(db.unusedReplies(id)[0].text, /wasn't installed/, "it's told what went wrong");
+  for (const n of [2, 3]) {
+    end(last.id);
+    last = await fail(last.id);
+    assert.deepEqual([runs().length, last.cause!.includes(`try ${n} of 3`)], [n, true]);
+  }
+  end(last.id);
+  await fail(last.id);
+  assert.equal(runs().length, 3, "enough is enough");
+  assert.match(db.inbox()[0].body, /tried to fix it 3 times in a row/);
+
+  // Another run's update starts counting again. While the routine is busy, the fix waits.
+  const own = db.addRun({ routineId: id, routineName: "Keeper", trigger: "manual", model: "m" });
+  await fail(own.id);
+  assert.equal(runs().length, 4);
+  end(own.id);
+  runner.emit("change");
+  assert.deepEqual([runs().length, runs()[0].trigger, runs()[0].cause!.includes("try 1 of 3")], [5, "update", true]);
+  runner.emit("change");
+  end(runs()[0].id);
+  runner.emit("change");
+  assert.equal(runs().length, 5, "only once");
+
+  updater.fixes = false;
+  await fail(null);
+  assert.equal(runs().length, 5);
+  updater.fixes = true;
+  routines.change(id, { enabled: false });
+  await fail(null);
+  assert.equal(runs().length, 5, "one you've turned off stays off");
+  assert.match(db.inbox()[0].body, /none was started/);
+  updater.close();
+  db.close();
+});
+
+test("a run that another routine started waits for an update, or for its time", () => {
+  const { db, routines, runner } = setUp();
+  const { id } = routines.create({ name: "Main" }, "x");
+  runner.updater = { busy: true } as any;
+  const held = runner.queue(id, "agent", { cause: "run\nnote" })!;
+  assert.deepEqual([held.status, held.notBefore, runner.working], ["queued", null, false]);
+  db.updateRun(held.id, { status: "stopped", endedAt: Date.now() });
+  runner.updater = null;
+  const at = Date.now() + 3_600_000;
+  const later = runner.queue(id, "agent", { cause: "run\nnote", notBefore: at })!;
+  assert.deepEqual([later.status, later.notBefore, runner.working], ["queued", at, false]);
+  db.close();
+});
+
+test("a created routine can come after its creator, but never gets to start any", () => {
+  const creator = parseRoutine("maker", { name: "Maker", createRoutines: "allow", starts: ["other"] }, "x", tempPaths().data);
+  const wanted = { name: "Review", instructions: "x", why: "y", schedule: null, readOnly: true, model: null };
+  const child = childOf(creator, { ...wanted, afterMe: true });
+  assert.deepEqual([child.after, child.starts, childOf(creator, wanted).after], ["maker", [], null]);
+});
+
+test("an update is a private copy, and shows exactly what changes", () => {
+  const { source, paths, db, updater } = setUp();
+  assert.throws(() => updater.prepare(), /nothing to install/);
+  assert.deepEqual(updater.look().files, []);
+  fs.writeFileSync(path.join(source, "src", "a.ts"), "one\n2\n");
+  fs.writeFileSync(path.join(source, "src", "b.ts"), "new\n");
+  fs.writeFileSync(path.join(source, "notes.txt"), "not part of it");
+  const { id, files, tests } = updater.prepare();
+  assert.deepEqual([files.map((f) => [f.path, f.kind]), tests], [[[path.join("src", "a.ts"), "changed"], [path.join("src", "b.ts"), "added"]], false]);
+  assert.match(files[0].diff!, /-two\n\+2/);
+  // What's written after you've seen it doesn't get in.
+  fs.writeFileSync(path.join(source, "src", "a.ts"), "something else");
+  assert.match(updater.changes(id)[0].diff!, /\+2/);
+  assert.ok(!fs.existsSync(path.join(paths.data, "updates", id, "notes.txt")));
+  updater.discard(id);
+  assert.throws(() => updater.changes(id), /isn't there any more/);
+  assert.throws(() => updater.changes("..\\routines"), /isn't an update/);
+
+  fs.symlinkSync(tempDir(), path.join(source, "src", "link"), "junction");
+  assert.throws(() => updater.prepare(), /is a link/);
+  assert.deepEqual(fs.readdirSync(path.join(paths.data, "updates")), [], "nothing is left behind");
+  assert.throws(() => updater.setSource(tempDir()), /no Nightshift source/);
+  db.close();
+});
+
+test("an update that can't be made ready changes nothing, and says so", async () => {
+  const { source, db, updater } = setUp();
+  fs.writeFileSync(path.join(source, "src", "a.ts"), "new");
+  const run = db.addRun({ routineId: "r", routineName: "R", trigger: "manual", model: "m" });
+  db.updateRun(run.id, { status: "succeeded", endedAt: Date.now() });
+  updater.start(updater.prepare().id, { runId: run.id, routineId: "r" });
+  assert.throws(() => updater.start("x", null), /being installed already/);
+  await until("it to give up", () => !updater.busy); // this app has no Node of its own to copy
+  assert.deepEqual([db.inbox()[0].kind, db.inbox()[0].title], ["problem", "Nightshift 1.0.0 wasn't installed"]);
+  assert.match(db.unusedReplies("r")[0].text, /wasn't installed/);
+  updater.close();
+  db.close();
+});
+
+test("the version that starts next says how it went", () => {
+  const { db, updater } = setUp();
+  const after = (stage: string, app: string) => {
+    db.setSetting("updating", JSON.stringify({ id: "x", version: "2.0.0", stage, by: null, app }));
+    updater.started();
+    return `${db.inbox()[0].kind}: ${db.inbox()[0].title}`;
+  };
+  assert.equal(after("installing", "app-0"), "update: Nightshift 2.0.0 is installed");
+  assert.equal(after("installing", "app-1"), "problem: Nightshift 2.0.0 wasn't installed");
+  assert.equal(after("checking", "app-1"), "problem: Nightshift 2.0.0 wasn't installed");
+  updater.started();
+  assert.equal(db.inbox().length, 3, "each only once");
+  db.close();
+});
+
+test("it compares the files that the installer copies", () => {
+  const script = fs.readFileSync(path.join(APP_ROOT, "scripts", "install.ps1"), "utf8");
+  const listed = [.../foreach \(\$item in ([^)]+)\)/.exec(script)![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual([...listed, "test"].sort(), [...ITEMS].sort());
+});
+
+test("removing Nightshift with its data knows everything it keeps there", () => {
+  const script = fs.readFileSync(path.join(APP_ROOT, "scripts", "uninstall.ps1"), "utf8");
+  const listed = [.../foreach \(\$name in ([^)]+)\)/.exec(script)![1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const { data, ...rest } = tempPaths();
+  const kept = [...Object.values(rest).map((p) => path.relative(data, p)), "updates", "secrets", "backups", "claude"];
+  assert.deepEqual(kept.filter((name) => !listed.includes(name)), []);
+});
+
+test("updating is off unless you turn it on, and isn't passed on", () => {
+  const paths = tempPaths();
+  assert.equal(parseRoutine("r", { name: "R" }, "x", paths.data).updates, "refuse");
+  const creator = parseRoutine("r", { name: "R", updates: "allow" }, "x", paths.data);
+  assert.equal(creator.updates, "allow");
+  assert.equal(childOf(creator, { name: "C", instructions: "x", why: "y", schedule: null, readOnly: false, model: null }).updates, "refuse");
+});
+
+test("questions and answers are checked", () => {
+  const options = [{ label: "Red" }, { label: "Blue", description: "Like the sea" }];
+  const [one, many] = parseQuestions([{ question: "Which?", options }, { question: "Which ones?", options, multiple: true }]);
+  assert.deepEqual([one.multiple, one.options[1].description, many.multiple], [false, "Like the sea", true]);
+  for (const bad of [null, [], [{ question: "x", options: [{ label: "a" }] }], [{ question: " ", options }], [{ question: "x", options: [{ label: "a" }, { label: "a" }] }], [null]]) assert.throws(() => parseQuestions(bad), /Question|"questions"/, JSON.stringify(bad));
+  assert.equal(answerText([one, many], [{ chosen: ["Red"], other: "" }, { chosen: ["Red", "Blue"], other: "and green" }]), "Which?\nAnswer: Red\n\nWhich ones?\nAnswer: Red, Blue, (in their own words) and green");
+  for (const bad of [[], [{ chosen: ["Green"] }], [{ chosen: [], other: " " }], [{ chosen: ["Red", "Blue"] }]]) assert.throws(() => answerText([one], bad), /answer/i, JSON.stringify(bad));
+});
+
+test("complete logs have everything, in pages", () => {
+  const paths = tempPaths();
+  const db = new Db(paths.db);
+  const run = db.addRun({ routineId: "a", routineName: "Alpha", trigger: "manual", model: "m" });
+  db.addEvent(run.id, "tool", "PowerShell", "the command");
+  db.addEvent(run.id, "text", "x".repeat(40_000));
+  assert.match(fullRunLog(db, run.id, 1), /Page 1 of 2[\s\S]*the command/);
+  assert.throws(() => fullRunLog(db, run.id, 3), /only has 2 pages/);
+  assert.match(appLog(paths.log, 5), /empty/);
+  fs.writeFileSync(paths.log, "one\ntwo\nthree\n");
+  assert.equal(appLog(paths.log, 2), "two\nthree");
+  db.close();
+});
+
+test("a run waits for your answer, and goes on if you skip it",{ skip, timeout: 300_000 }, async () => {
+  const api = await startMockApi();
+  const app = await startApp(path.join(tempDir(), "data"), api.url);
+  try {
+    const ask = `[[tool:mcp__nightshift__ask_user ${JSON.stringify({ questions: [{ question: "Which color?", options: [{ label: "Red" }, { label: "Blue" }] }] })}]] [[say:done]]`;
+    const make = async (name: string) => (await app.api("POST", "/routines", { name, instructions: ask, permissions: permissions(), notify: "never" })).id;
+    const question = (runId: string) => until("the question", async () => (await app.api("GET", "/state")).inbox.find((i: any) => i.runId === runId && i.kind === "question"));
+
+    const { id: first } = await app.api("POST", `/routines/${await make("Asker")}/run`);
+    const item = await question(first);
+    assert.equal(item.title, "Asker asks: Which color?");
+    assert.equal((await app.api("GET", `/runs/${first}`)).status, "waiting");
+    await assert.rejects(app.api("POST", `/inbox/${item.id}/respond`, { answers: [{ chosen: ["Green"], other: "" }] }), /isn't one of the answers/);
+    assert.equal((await app.api("POST", `/inbox/${item.id}/respond`, { answers: [{ chosen: ["Blue"], other: "" }] })).went, "now");
+    assert.equal((await app.ended(first)).status, "succeeded");
+    assert.ok(api.requests.some((r) => r.lastText.includes("Answer: Blue")), "the agent got the answer");
+    await assert.rejects(app.api("POST", `/inbox/${item.id}/respond`, { answers: [{ chosen: ["Red"], other: "" }] }), /already been answered/);
+
+    const { id: second } = await app.api("POST", `/routines/${await make("Skipped")}/run`);
+    await app.api("POST", `/inbox/${(await question(second)).id}/answer`, { allow: false });
+    assert.equal((await app.ended(second)).status, "succeeded");
+
+    const { id: third } = await app.api("POST", `/routines/${await make("Stopped")}/run`);
+    const open = await question(third);
+    await app.api("POST", `/runs/${third}/stop`);
+    await app.ended(third);
+    assert.equal((await app.api("GET", "/state")).inbox.find((i: any) => i.id === open.id).answer, "expired");
+  } finally {
+    app.child.kill();
+    await api.close();
+  }
+});

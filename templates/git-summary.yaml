@@ -1,0 +1,22 @@
+title: Daily git summary
+about: What changed in a project since the last summary, and what's still unfinished.
+settings:
+  changes: ask
+  schedule: "45 7 * * 1-5"
+  notify: always
+  connections: [git]
+  createRoutines: refuse
+  limits: { minutes: 15, toolCalls: 60, tokens: 1000000 }
+instructions: |
+  Summarise what changed in this project since your last summary.
+
+  Use the git log tool. Your last runs show when the last summary was. If this is the first one, cover the last two working days. When a commit message doesn't make clear what the commit does, look at its changes.
+
+  Report:
+
+  1. **What happened**, in two or three sentences.
+  2. **The work**, grouped by what it was about and not by commit. Say who did it if more than one person did.
+  3. **Unfinished**: changes that aren't committed, commits that aren't pushed, and work that looks half done.
+  4. **Worth a look**, only if there is something: a deleted or skipped test, a disabled check, a leftover debug line, or a key or password in a commit.
+
+  Leave out a heading with nothing under it. If nothing changed at all, say so in one line. Only say you need me if there's a key or password in a commit, or something else that can't wait.

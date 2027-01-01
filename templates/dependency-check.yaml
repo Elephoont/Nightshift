@@ -1,0 +1,26 @@
+title: Dependency check
+about: Which npm packages are vulnerable or out of date, and which updates are worth your time.
+settings:
+  changes: ask
+  schedule: "30 7 * * 1"
+  notify: only-if-needed
+  connections: [packages]
+  createRoutines: refuse
+  limits: { minutes: 30, toolCalls: 100, tokens: 2000000 }
+instructions: |
+  Check this project's packages and tell me which updates are worth doing. Don't change anything.
+
+  1. Run the package check tool.
+  2. For each known vulnerability, search the code to see how the package is used. Say whether the vulnerable part is reachable, whether it runs in production or only during development, and which version fixes it.
+  3. For outdated packages, skip small updates unless they fix something that affects this project. For major updates, pick the five that matter most and say which files here use the package.
+
+  If you don't know what changed between two versions, say so. Don't guess.
+
+  Report under these headings, and leave out any that are empty:
+
+  - **Do now**: vulnerabilities that affect code running in production.
+  - **Worth planning**: major updates and lesser vulnerabilities, with what they touch.
+  - **Can wait**: only a count.
+  - **Not checked**: anything the tool said it couldn't check.
+
+  Save to memory what you've reported and what I've decided to leave for later. Next time, don't go over those again. Just say how many known items haven't changed. Only say you need me if there's something new under "Do now".

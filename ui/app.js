@@ -1,0 +1,1374 @@
+import { html, render, useEffect, useRef, useState } from "/preact.js";
+import { Markdown } from "/markdown.js";
+import { DaysChart } from "/chart.js";
+import { DAYS, describeStart, parseSchedule, toCron } from "/schedule.js";
+
+// Talking to the app
+
+async function api(method, path, body) {
+  let response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw { problems: ["Nightshift isn't running. Start it from the Start menu or with nightshift.cmd, then try again."] };
+  }
+  const json = await response.json().catch(() => ({ problems: ["This page is signed out. Open Nightshift from its icon next to the clock."] }));
+  if (!response.ok) throw json;
+  return json;
+}
+
+let toast = () => {};
+const failed = (e) => toast((e.problems ?? [e.message ?? String(e)]).join(" "));
+const act = (method, path, body) => api(method, path, body).then((r) => r, (e) => (failed(e), null));
+const go = (path) => (location.hash = path);
+
+window.addEventListener("nightshift-open", async ({ detail: path }) => {
+  const done = await act("POST", "/open", { path });
+  if (done) toast(done.opened ? "Opened. It may be behind this window." : "Shown in its folder. The folder may be behind this window.");
+});
+
+/** Loads data, and reloads it whenever the app says something changed. */
+function useData(path) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let live = true;
+    const load = () => api("GET", path).then((d) => live && (setData(d), setError(null)), (e) => live && setError(e));
+    setData(null);
+    load();
+    window.addEventListener("nightshift-change", load);
+    return () => ((live = false), window.removeEventListener("nightshift-change", load));
+  }, [path]);
+  return [data, error];
+}
+
+// Words
+
+const STATUS = {
+  queued: "Waiting to start", running: "Running", waiting: "Needs your answer", succeeded: "Finished",
+  failed: "Failed", stopped: "Stopped", limit: "Hit a limit", interrupted: "Cut off",
+};
+const TRIGGER = { schedule: "On schedule", missed: "Late, the PC was off", manual: "Started by you", reply: "Your reply", after: "After another routine", files: "Files changed", spare: "Plan left over", pc: "Something on this PC", github: "News on GitHub", web: "Another program", discord: "You, from Discord", chat: "You, in a chat", update: "To fix an update", agent: "Started by another routine" };
+const active = (run) => ["queued", "running", "waiting"].includes(run.status);
+
+function when(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86_400_000);
+  if (days === 0) return `Today ${time}`;
+  if (days === -1) return `Yesterday ${time}`;
+  if (days === 1) return `Tomorrow ${time}`;
+  return `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", ...(Math.abs(days) > 300 ? { year: "numeric" } : {}) })} ${time}`;
+}
+function took(run) {
+  if (!run.startedAt) return "";
+  const s = Math.round(((run.endedAt ?? Date.now()) - run.startedAt) / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+const count = (n) => (n >= 999_500 ? `${Number((n / 1_000_000).toFixed(n < 99_950_000 ? 1 : 0)).toLocaleString()}M` : n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString());
+const spent = (x) => count(x.used ?? x.tokensIn + x.tokensOut);
+
+/** Claude couldn't be reached or your plan is used up, so it's waiting. */
+const retrying = (run) => run.status === "queued" && !!run.notBefore;
+const Status = ({ run }) => html`<span class="status ${retrying(run) ? "waiting" : run.status}">${retrying(run) ? `Goes on ${when(run.notBefore).replace(/^Today /, "at ")}` : STATUS[run.status]}</span>`;
+const Problems = ({ list }) => list?.length ? html`<div class="note bad" role="alert">${list.length === 1 ? list[0] : html`<ul>${list.map((p) => html`<li>${p}</li>`)}</ul>`}</div>` : null;
+const Missing = ({ error }) => (error ? html`<${Problems} list=${error.problems} />` : html`<p class="soft">Loading...</p>`);
+
+async function startRun(id) {
+  const run = await act("POST", `/routines/${id}/run`);
+  if (run) go(`/runs/${run.id}`);
+}
+
+/** With a runId, replying carries on that run. Without one, it's a note for a fresh run. */
+function ReplyBox({ routineId, about, runId }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async (now) => {
+    setBusy(true);
+    const sent = now && runId ? await act("POST", `/runs/${runId}/reply`, { text }) : await act("POST", `/routines/${routineId}/reply`, { text, about, run: now });
+    setBusy(false);
+    if (!sent) return;
+    setText("");
+    if (now && runId) go(`/runs/${sent.id}`);
+    else toast(now ? "Sent. It's running again now." : "Saved. It'll read this at the start of its next run.");
+  };
+  return html`<div class="reply">
+    <textarea aria-label="Reply" rows="2" placeholder="Tell it what to do differently, or answer its question" value=${text} onInput=${(e) => setText(e.target.value)}></textarea>
+    <div class="row">
+      <button disabled=${busy || !text.trim()} onClick=${() => send(true)}>${runId ? "Reply" : "Send and run now"}</button>
+      <button disabled=${busy || !text.trim()} onClick=${() => send(false)}>Save for next run</button>
+    </div>
+  </div>`;
+}
+
+// Inbox
+
+/** What an agent wants to create, in full, because approving it lets it run by itself. */
+function Proposal({ item }) {
+  const [r] = useData(`/routines/${item.about}`);
+  if (!r) return html`<p>${item.body}</p>`;
+  return html`<p>${item.body}</p>
+    <p class="small">${describeStart(r)}. Works in <code>${r.folderPath}</code>${r.model ? ` with ${r.model}` : ""}.</p>
+    <h4>Instructions</h4><pre>${r.instructions}</pre>
+    <h4>What it may do</h4><${RulesSummary} r=${r} />`;
+}
+
+const MADE = { added: "New", changed: "Changed", deleted: "Deleted" };
+const DECIDED = { applied: "You have these changes in your folder.", discarded: "These changes were thrown away.", replaced: "A reply went on with these changes, so they're part of that run now." };
+
+function Diff({ file }) {
+  if (file.diff === null) return html`<p class="small soft">It isn't text or it's too long to show.</p>`;
+  if (!file.diff) return html`<p class="small soft">${file.kind === "changed" ? "Only the line break at the end is different." : "An empty file."}</p>`;
+  return html`<pre class="diff">${file.diff.split("\n").map((l) => html`<span class=${{ "+": "plus", "-": "minus", "@": "soft" }[l[0]] ?? ""}>${l}\n</span>`)}</pre>`;
+}
+
+/** What a run changed in its copy, with the buttons to apply or drop it. */
+function Changes({ runId, open }) {
+  const [c, error] = useData(`/runs/${runId}/changes`);
+  const [busy, setBusy] = useState(false);
+  if (!c) return html`<${Missing} error=${error} />`;
+  if (!c.state) return null;
+  const clash = c.files.filter((f) => f.conflict).length;
+  const decide = async (apply) => {
+    if (!apply && !confirm(`Throw away the changes to ${c.files.length === 1 ? "this file" : `these ${c.files.length} files`}? You can't get them back.`)) return;
+    if (apply && clash && !confirm(`Replace ${clash === 1 ? "the file" : `the ${clash} files`} you've changed yourself? Your versions are kept in Nightshift's trash folder.`)) return;
+    setBusy(true);
+    if (await act("POST", `/runs/${runId}/changes`, { apply, overwrite: clash > 0 })) toast(apply ? "Applied to your folder." : "Thrown away.");
+    setBusy(false);
+  };
+  return html`<p>${c.state === "pending" ? html`Changes to ${c.files.length} file${c.files.length === 1 ? "" : "s"}, not in <code>${c.project}</code> yet.` : DECIDED[c.state]}</p>
+    ${clash > 0 && html`<div class="note">You've changed ${clash === 1 ? "one of these files" : `${clash} of these files`} yourself since this run started. Applying would replace your version. To keep both, press Discard, then reply and ask it to make the change again in your current files.</div>`}
+    ${c.files.map((f) => html`<details class="file" key=${f.path} open=${open && c.files.length <= 3}><summary><code>${f.path}</code> <span class="small soft">${MADE[f.kind]}</span>${f.conflict && html` <span class="status waiting">Changed by you too</span>`}${f.flag && html` <span class="status failed">Look closely</span>`}</summary>${f.flag && html`<p class="small">${f.flag}</p>`}<${Diff} file=${f} /></details>`)}
+    ${c.state === "pending" && html`<div class="row" style=${{ marginTop: "12px" }}><button class="main" disabled=${busy} onClick=${() => decide(true)}>${clash ? "Apply anyway" : "Apply"}</button><button disabled=${busy} onClick=${() => decide(false)}>Discard</button></div>`}`;
+}
+
+const EDITED = { changed: ["Changed since", "waiting"], lost: ["Can't be undone", ""], undone: ["Undone", ""] };
+
+/** What a run changed directly in your folders, with buttons to put it back. */
+function Edits({ runId }) {
+  const [e] = useData(`/runs/${runId}/edits`);
+  const [busy, setBusy] = useState(false);
+  if (!e?.files.length) return null;
+  const left = e.files.filter((f) => f.state === "ready" || f.state === "changed");
+  const undo = async (files, file) => {
+    const clash = files.filter((f) => f.state === "changed").length;
+    if (!confirm(`Put back ${files.length === 1 ? files[0].path : `these ${files.length} files`} as before this run?${clash ? ` ${clash === 1 ? "One file has" : `${clash} files have`} changed since, and those later changes go too.` : ""} The versions this replaces are kept in Nightshift's trash folder.`)) return;
+    setBusy(true);
+    const done = await act("POST", `/runs/${runId}/undo`, { file, overwrite: clash > 0 });
+    if (done) toast(`Undone. Its next run is told about it.`);
+    setBusy(false);
+  };
+  return html`<h2>Files it changed directly</h2>
+    <p class="small soft">You can undo these for 30 days. Files that a command changed aren't listed.</p>
+    ${e.files.map((f) => html`<details class="file" key=${f.path}><summary><code>${f.path}</code> <span class="small soft">${MADE[f.kind]}</span>${EDITED[f.state] && html` <span class="status ${EDITED[f.state][1]}">${EDITED[f.state][0]}</span>`}</summary><${Diff} file=${f} />${left.includes(f) && left.length > 1 && html`<button disabled=${busy} onClick=${() => undo([f], f.path)}>Undo this file</button>`}</details>`)}
+    ${left.length > 0 && html`<div class="row" style=${{ marginTop: "12px" }}><button disabled=${busy} onClick=${() => undo(left, null)}>${left.length === 1 ? "Undo" : `Undo all ${left.length}`}</button></div>`}`;
+}
+
+/** An agent's questions, with answers to pick from and room for one of your own. */
+function Questions({ item }) {
+  const [questions] = useState(() => JSON.parse(item.questions));
+  const [answers, setAnswers] = useState(() => questions.map(() => ({ chosen: [], other: "" })));
+  const [busy, setBusy] = useState(false);
+  const set = (i, change) => setAnswers((all) => all.map((a, n) => (n === i ? { ...a, ...change } : a)));
+  const send = async () => {
+    setBusy(true);
+    const sent = await act("POST", `/inbox/${item.id}/respond`, { answers });
+    setBusy(false);
+    if (sent) toast({ now: "Sent. It goes on with your answer.", "carried on": "Sent. That run had ended, so it carries on now.", "next run": "Saved. Its next run gets your answer." }[sent.went]);
+  };
+  const skip = async () => {
+    setBusy(true);
+    await act("POST", `/inbox/${item.id}/answer`, { allow: false });
+    setBusy(false);
+  };
+  return html`${questions.map((q, i) => html`<fieldset key=${i}><legend>${q.question}</legend>
+      ${q.options.map((o) =>
+        q.multiple
+          ? html`<${Check} checked=${answers[i].chosen.includes(o.label)} set=${(on) => set(i, { chosen: on ? [...answers[i].chosen, o.label] : answers[i].chosen.filter((c) => c !== o.label) })} label=${o.label} hint=${o.description} />`
+          : html`<${Choice} name=${`question ${item.id} ${i}`} value=${o.label} now=${answers[i].chosen[0]} set=${(label) => set(i, { chosen: [label], other: "" })} label=${o.label} hint=${o.description} />`,
+      )}
+      <input aria-label=${`Another answer to: ${q.question}`} placeholder="Or write your own answer" value=${answers[i].other} onInput=${(e) => set(i, { other: e.target.value, ...(q.multiple || !e.target.value.trim() ? {} : { chosen: [] }) })} />
+    </fieldset>`)}
+    <div class="row"><button class="main" disabled=${busy || answers.some((a) => !a.chosen.length && !a.other.trim())} onClick=${send}>Send</button><button disabled=${busy} onClick=${skip}>Skip, let it decide</button></div>`;
+}
+
+/** What an update would change, compared with the version that's running. */
+function UpdateFiles({ id }) {
+  const [u, error] = useData(`/update/${id}`);
+  if (!u) return html`<${Missing} error=${error} />`;
+  return u.files.map((f) => html`<details class="file" key=${f.path}><summary><code>${f.path}</code> <span class="small soft">${MADE[f.kind]}</span></summary><${Diff} file=${f} /></details>`);
+}
+
+const KINDS = { message: ["Message", ""], question: ["Question", ""], update: ["Update", ""], report: ["Report", ""], brief: ["Brief", ""], problem: ["Problem", "failed"], approval: ["Permission", ""], proposal: ["New routine", ""], changes: ["Changes to review", ""], server: ["Another PC", ""], idea: ["Idea", ""] };
+
+function InboxItem({ item, exists }) {
+  const [open, setOpen] = useState(item.answer === "pending");
+  const [busy, setBusy] = useState(false);
+  const pending = item.answer === "pending";
+  const toggle = () => {
+    setOpen(!open);
+    if (!open && !item.readAt && !pending) act("POST", `/inbox/${item.id}/read`);
+  };
+  const answer = async (allow, always = false) => {
+    setBusy(true);
+    await act("POST", `/inbox/${item.id}/answer`, { allow, always });
+    setBusy(false);
+  };
+  const [reason, ...detail] = item.body.split("\n\n");
+  const proposal = item.kind === "proposal";
+  const changes = item.kind === "changes";
+  const question = item.kind === "question";
+  const update = item.kind === "update";
+  const idea = item.kind === "idea";
+  const past = question
+    ? { allowed: "You answered", denied: "You skipped this", expired: "Not answered" }[item.answer]
+    : update
+    ? { allowed: "Approved", denied: "You turned this down", expired: "A newer one took its place" }[item.answer]
+    : changes
+    ? { allowed: "You applied the changes", denied: "You discarded the changes", expired: "Replaced by your reply's run" }[item.answer]
+    : proposal
+    ? { allowed: "Running", denied: "You turned this down" }[item.answer]
+    : idea
+    ? { allowed: "You approved this", denied: "You turned this down" }[item.answer]
+    : { allowed: "You allowed this", denied: "You refused this", expired: "Not answered in time, so it was refused" }[item.answer];
+  const [label, tone] = KINDS[item.kind];
+  return html`<article class="card ${pending ? "approval" : ""} ${item.readAt || pending ? "" : "unread"}">
+    <div class="item">
+      <div>
+        <button class="title" aria-expanded=${open} onClick=${toggle}>${item.title}</button>
+        <div class="small soft">${["report", "message"].includes(item.kind) || changes ? `${item.routineName}, ` : ""}${when(item.at)}${past ? `. ${past}.` : ""}</div>
+      </div>
+      <span class="status ${pending ? "waiting" : tone}">${label}</span>
+    </div>
+    ${open && html`<div style=${{ marginTop: "12px" }}>
+      ${item.kind === "approval" ? html`<div>${reason}</div><pre>${detail.join("\n\n")}</pre>` : proposal ? html`<${Proposal} item=${item} />` : question && pending ? html`<${Questions} item=${item} />` : html`<${Markdown} text=${item.body} />`}
+      ${item.response && html`<h4>What you said</h4><div style=${{ whiteSpace: "pre-wrap" }}>${item.response}</div>`}
+      ${pending && update && html`<h4>What changes</h4><${UpdateFiles} id=${item.about} />
+        <p class="small">It's tested first, and installed when no routine is running. If it doesn't start, this version comes back.</p>
+        <div class="row"><button class="main" disabled=${busy} onClick=${() => answer(true)}>Install</button><button disabled=${busy} onClick=${() => answer(false)}>Turn down</button></div>`}
+      ${changes && html`<${Changes} runId=${item.runId} open />`}
+      ${pending && proposal && html`<div class="row"><button class="main" disabled=${busy} onClick=${() => answer(true)}>Approve</button><a class="button" href="#/routines/${item.about}/edit">Edit first</a><button disabled=${busy} onClick=${() => answer(false)}>Turn down</button></div>`}
+      ${pending && idea && html`<p class="small">If you approve it, a routine that sees your <a href="#/ideas">ideas board</a> can take it.</p>
+        <div class="row"><button class="main" disabled=${busy} onClick=${() => answer(true)}>Approve</button><button disabled=${busy} onClick=${() => answer(false)}>Turn down</button></div>`}
+      ${pending && item.kind === "approval" && html`<div class="row"><button class="main" disabled=${busy} onClick=${() => answer(true)}>Allow once</button>${item.always && html`<button disabled=${busy} onClick=${() => answer(true, true)}>Always allow</button>`}<button disabled=${busy} onClick=${() => answer(false)}>Refuse</button></div>
+        ${item.always && html`<small class="hint">Always allow adds a rule to this routine for: <code>${item.always}</code></small>`}`}
+      ${item.runId && html`<p class="small"><a href="#/runs/${item.runId}">See the full run</a></p>`}
+      ${exists && ["report", "problem", "changes", "message"].includes(item.kind) && html`<${ReplyBox} routineId=${item.routineId} runId=${item.runId} about=${item.title} />`}
+    </div>`}
+  </article>`;
+}
+
+/** Shown until a first run has happened. */
+function FirstSteps({ state }) {
+  const steps = [
+    [state.claude.account.signedIn === true, "Sign in to Claude", "Your routines run on your own Claude plan, through the Claude CLI.", "#/settings"],
+    [state.routines.length > 0, "Create a routine", "Start from a ready-made one that only reads, or write your own.", "#/routines/new"],
+    [state.runs.length > 0, "Run it once", "Press Run now on its page and watch what it does.", state.routines.length ? `#/routines/${state.routines[0].id}` : "#/routines"],
+  ];
+  const now = steps.findIndex(([done]) => !done);
+  return html`<h2>First steps</h2><ol class="steps">${steps.map(([done, title, about, link], i) => html`<li class="card ${done ? "done" : ""}" key=${title}><div class="item"><div><div class="title">${title}</div><div class="small soft">${about}</div></div>
+    ${done ? html`<span class="status succeeded">Done</span>` : i === now && html`<a class="button main" href=${link}>${title}</a>`}</div></li>`)}</ol>
+    <p class="small soft">Routines only run while Nightshift does. Under <a href="#/settings">Settings</a> you can have it start when you sign in to Windows.</p>`;
+}
+
+function Inbox({ state }) {
+  const unread = state.inbox.some((i) => !i.readAt && i.answer !== "pending");
+  return html`<div class="head"><h1>Inbox</h1>${unread && html`<button onClick=${() => act("POST", "/inbox/read-all")}>Mark all as read</button>`}</div>
+    ${state.inbox.length
+      ? state.inbox.map((i) => html`<${InboxItem} key=${i.id} item=${i} exists=${state.routines.some((r) => r.id === i.routineId)} />`)
+      : html`<div class="empty"><p>Nothing here yet. Reports, problems and permission requests from your routines show up here.</p></div>`}
+    ${!state.runs.length && html`<${FirstSteps} state=${state} />`}`;
+}
+
+// Chat
+
+/** Whether a run is a message on the Chat page, and not on Discord. */
+const inChat = (run) => !!run.thread?.startsWith("app-");
+
+/** Where you write to Claude. What you've typed is kept in this tab until you send it. */
+function ChatBox({ id, busy }) {
+  const key = `chat ${id ?? "new"}`;
+  const [text, setText] = useState(() => sessionStorage.getItem(key) ?? "");
+  const [sending, setSending] = useState(false);
+  const box = useRef(null);
+  useEffect(() => box.current?.focus({ preventScroll: true }), []);
+  const write = (now) => {
+    setText(now);
+    if (now) sessionStorage.setItem(key, now);
+    else sessionStorage.removeItem(key);
+  };
+  const send = async () => {
+    if (sending || !text.trim()) return;
+    setSending(true);
+    const sent = await act("POST", "/chats", { id: id ?? null, text });
+    setSending(false);
+    if (!sent) return;
+    write("");
+    if (id) box.current?.focus({ preventScroll: true });
+    else go(`/chat/${sent.id}`);
+  };
+  const onKey = (e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    void send();
+  };
+  return html`<div class="ask">
+    <textarea ref=${box} aria-label="Message to Claude" rows="3" readOnly=${sending} placeholder=${id ? "Go on" : "Ask something, or say what should happen"} value=${text} onInput=${(e) => write(e.target.value)} onKeyDown=${onKey}></textarea>
+    <div class="row"><button class="main" disabled=${sending || !text.trim()} onClick=${send}>Send</button>${busy && html`<button class="danger" onClick=${() => act("POST", `/chats/${id}/stop`)}>Stop</button>`}<span class="small soft">Shift+Enter starts a new line</span></div>
+  </div>`;
+}
+
+function Turn({ t }) {
+  const working = active(t);
+  return html`<div class="said">${t.said}</div>
+    ${t.steps.length > 0 && html`<ol class="log">${t.steps.map((e) => html`<${LogEntry} key=${e.id} e=${e} />`)}</ol>`}
+    ${t.items.map((i) => html`<${InboxItem} key=${i.id} item=${i} exists=${false} />`)}
+    ${t.error && html`<${Problems} list=${[t.error]} />`}
+    ${t.answer && html`<${Markdown} text=${t.answer} />`}
+    ${t.changes && html`<${Changes} runId=${t.id} />`}
+    <p class="small soft">${(working || t.status !== "succeeded") && html`<${Status} run=${t} /> · `}${working ? "" : `${when(t.endedAt)} · ${took(t)} · ${spent(t)} tokens · `}<a href="#/runs/${t.id}">${working ? "See everything it does" : "What it did"}</a></p>`;
+}
+
+function Conversation({ id }) {
+  const [c, error] = useData(`/chats/${id}`);
+  const atEnd = useRef(true);
+  useEffect(() => {
+    const onScroll = () => (atEnd.current = innerHeight + scrollY > document.documentElement.scrollHeight - 200);
+    window.addEventListener("scroll", onScroll);
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+  // Follows what's new, unless you've scrolled up to read something.
+  useEffect(() => {
+    if (c && atEnd.current) scrollTo(0, document.documentElement.scrollHeight);
+  }, [c]);
+  useEffect(() => {
+    if (!c?.unread) return;
+    const see = () => document.visibilityState === "visible" && api("POST", `/chats/${id}/read`).catch(() => {});
+    see();
+    document.addEventListener("visibilitychange", see);
+    return () => document.removeEventListener("visibilitychange", see);
+  }, [c]);
+  if (!c) return html`<a class="back" href="#/chat">All chats</a><${Missing} error=${error} />`;
+  return html`<a class="back" href="#/chat">All chats</a>
+    <div class="head"><h1>${c.title}</h1></div>
+    ${c.turns.map((t) => html`<section class="turn" key=${t.id}><${Turn} t=${t} /></section>`)}
+    <${ChatBox} id=${id} busy=${c.turns.some(active)} />`;
+}
+
+function Chats() {
+  const [c, error] = useData("/chats");
+  return html`<div class="head"><h1>Chat</h1></div>
+    <p class="soft">Claude can look things up, work with your files, run commands and manage your routines. It asks you first where the rules of the <b>Ask Claude</b> routine say so.</p>
+    <${ChatBox} />
+    ${!c ? html`<${Missing} error=${error} />` : c.chats.length > 0 && html`<h2>Earlier chats</h2>${c.chats.map((x) => html`<div class="card item ${x.unread ? "unread" : ""}" key=${x.id}>
+      <div><div class="title"><a href="#/chat/${x.id}">${x.title}</a></div><div class="small soft">${when(x.at)}${x.headline ? `. ${x.headline}` : ""}</div></div>
+      ${x.status !== "succeeded" && html`<${Status} run=${x} />`}
+    </div>`)}`}`;
+}
+
+// Ideas
+
+const IDEA = { suggested: ["Needs your approval", "waiting"], open: ["Open", ""], taken: ["Taken", "running"], done: ["Done", "succeeded"], dropped: ["Dropped", ""] };
+/** Under these headings, in this order. The last two are folded in. */
+const BOARD = [["suggested", "Waiting for your approval"], ["taken", "Taken"], ["open", "Open"], ["done", "Done"], ["dropped", "Dropped"]];
+const seesBoard = (r) => !!r.connections?.includes("ideas");
+
+/** For a new idea, or to change the words of one that's there. */
+function IdeaForm({ idea, routines, close }) {
+  const blank = { title: idea?.title ?? "", about: idea?.about ?? "", routineId: idea?.routineId ?? "" };
+  const [f, setF] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const typed = (key) => (e) => setF({ ...f, [key]: e.target.value });
+  const save = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const saved = await act(idea ? "PUT" : "POST", idea ? `/ideas/${idea.id}` : "/ideas", { ...f, routineId: f.routineId || null });
+    setBusy(false);
+    if (!saved) return;
+    if (idea) return close();
+    setF(blank);
+    toast("Added to your board.");
+  };
+  const choices = routines.filter((r) => r.approved);
+  return html`<form onSubmit=${save}>
+    <${Field} label="Idea"><input value=${f.title} maxlength="200" placeholder="What should be done some day" onInput=${typed("title")} /><//>
+    <${Field} label="Description"><textarea rows="3" maxlength="5000" value=${f.about} placeholder="What a routine needs to know to do it" onInput=${typed("about")}></textarea><//>
+    <${Field} label="For"><select value=${f.routineId} onChange=${typed("routineId")}><option value="">Any routine it fits</option>${f.routineId && !choices.some((r) => r.id === f.routineId) && html`<option value=${f.routineId}>A routine that's gone</option>`}${choices.map((r) => html`<option key=${r.id} value=${r.id}>${r.name}</option>`)}</select><//>
+    <div class="row"><button class="main" type="submit" disabled=${busy || !f.title.trim()}>${idea ? "Save" : "Add idea"}</button>${idea && html`<button type="button" onClick=${close}>Cancel</button>`}</div>
+  </form>`;
+}
+
+function IdeaCard({ idea, routines }) {
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const work = async (job) => {
+    setBusy(true);
+    await job;
+    setBusy(false);
+  };
+  const set = (status) => work(act("POST", `/ideas/${idea.id}/status`, { status }));
+  const button = (label, status, main) => html`<button class=${main ? "main" : ""} disabled=${busy} onClick=${() => set(status)}>${label}</button>`;
+  const remove = () => confirm(`Delete "${idea.title}"? You can't get it back.`) && work(act("DELETE", `/ideas/${idea.id}`));
+  const target = routines.find((r) => r.id === idea.routineId);
+  const [label, tone] = IDEA[idea.status];
+  const past = idea.status === "done" || idea.status === "dropped";
+  if (editing) return html`<div class="card"><${IdeaForm} idea=${idea} routines=${routines} close=${() => setEditing(false)} /></div>`;
+  return html`<div class="card ${idea.status === "suggested" ? "approval" : ""}">
+    <div class="item"><div>
+      <div class="title">${idea.title}</div>
+      <div class="small soft">${idea.byName ? html`Suggested by <a href="#/runs/${idea.byRun}">${idea.byName}</a>` : "Added by you"}, ${when(idea.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}${idea.routineId ? `. Only for ${target?.name ?? "a routine that's gone"}` : ""}</div>
+      ${idea.runId && (idea.status === "taken" || idea.status === "done") && html`<div class="small">${idea.status === "done" ? "Done by" : "Taken by"} ${idea.takenName}. <a href="#/runs/${idea.runId}">See the run</a></div>`}
+    </div><span class="status ${tone}">${label}</span></div>
+    ${idea.about && html`<${Markdown} text=${idea.about} />`}
+    ${idea.note && html`<h4>${idea.status === "done" ? "What it did" : "What the last routine that had it wrote"}</h4><${Markdown} text=${idea.note} />`}
+    ${idea.status === "open" && target && !seesBoard(target) && html`<div class="note">${target.name} doesn't see this board yet. Turn on <b>Ideas board</b> under <a href="#/routines/${target.id}/edit">its settings</a>.</div>`}
+    <div class="row" style=${{ marginTop: "12px" }}>
+      ${idea.status === "suggested" && html`${button("Approve", "open", true)}${button("Turn down", "dropped")}`}
+      ${idea.status === "taken" && button("Take it back", "open")}
+      ${(idea.status === "open" || idea.status === "taken") && html`${button("Mark as done", "done")}${button("Drop", "dropped")}`}
+      ${past && button("Open again", "open")}
+      ${!past && html`<button onClick=${() => setEditing(true)}>Edit</button>`}
+      ${past && html`<button class="danger" disabled=${busy} onClick=${remove}>Delete</button>`}
+    </div>
+  </div>`;
+}
+
+function Ideas({ state: { routines } }) {
+  const [b, error] = useData("/ideas");
+  const cards = (ideas) => ideas.map((i) => html`<${IdeaCard} key=${i.id} idea=${i} routines=${routines} />`);
+  return html`<div class="head"><h1>Ideas</h1></div>
+    <p class="soft">Things that a routine could do some day. A routine that sees this board can take an idea that fits its task, and no two can take the same one. What routines suggest waits for your approval first.</p>
+    ${!routines.some(seesBoard) && html`<div class="note">No routine sees this board yet. Edit a routine and turn on <b>Ideas board</b> to let it take ideas.</div>`}
+    <${IdeaForm} routines=${routines} />
+    ${!b ? html`<${Missing} error=${error} />` : BOARD.map(([status, title]) => {
+      const ideas = b.ideas.filter((i) => i.status === status);
+      if (!ideas.length) return null;
+      if (status === "done" || status === "dropped") return html`<details class="advanced" key=${status}><summary>${title} (${ideas.length})</summary>${cards(ideas)}</details>`;
+      return html`<section key=${status}><h2>${title}</h2>${cards(ideas)}</section>`;
+    })}`;
+}
+
+// Routines
+
+const startsItself = (r) => !!(r.schedule || r.after || r.watch || r.pc || r.github || r.spare || r.web);
+
+const MADE_BY_AGENT = { created: "Created", changed: "Changed", deleted: "Deleted", resumed: "Resumed" };
+
+/** What agents that control Nightshift did to routines, with a button to put it back. */
+function Controls() {
+  const [c] = useData("/controls");
+  const [all, setAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!c?.changes.length) return null;
+  const undo = async (change) => {
+    if (!confirm(change.kind === "created" ? `Delete "${change.routineName}" again? It moves to Nightshift's trash folder.` : `Undo this change to "${change.routineName}"?`)) return;
+    setBusy(true);
+    const done = await act("POST", `/controls/${change.id}/undo`);
+    setBusy(false);
+    if (done) toast(done.said);
+  };
+  return html`<h2>What Claude changed</h2>
+    ${(all ? c.changes : c.changes.slice(0, 5)).map((x) => html`<div class="card item" key=${x.id}>
+      <div>
+        <div class="title">${MADE_BY_AGENT[x.kind]} ${x.routineName}</div>
+        <div class="small soft">${when(x.at)}, by ${x.runId ? html`<a href="#/runs/${x.runId}">${x.byName}</a>` : x.byName}</div>
+        <div class="small" style=${{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>${x.words}</div>
+      </div>
+      ${x.undoneAt ? html`<span class="status">Undone</span>` : html`<button disabled=${busy} onClick=${() => undo(x)}>Undo</button>`}
+    </div>`)}
+    ${!all && c.changes.length > 5 && html`<button onClick=${() => setAll(true)}>Show all ${c.changes.length}</button>`}`;
+}
+
+function Routines({ state }) {
+  const [find, setFind] = useState("");
+  const shown = state.routines.filter((r) => r.name.toLowerCase().includes(find.trim().toLowerCase()));
+  const last = (run) => {
+    if (!run || active(run)) return "";
+    if (run.status !== "succeeded") return html`. Last run: <${Status} run=${run} />`;
+    return run.headline ? `. Last: ${run.headline}` : "";
+  };
+  const line = (r) => {
+    if (r.problems.length) return html`<span class="status failed">Settings need fixing</span>`;
+    if (!r.approved) return html`<span class="status waiting">Needs your approval</span>`;
+    if (r.paused) return html`<span class="status paused">Paused</span>`;
+    if (r.lastRun && active(r.lastRun)) return html`<${Status} run=${r.lastRun} />`;
+    return html`<span class="status">${!r.enabled ? "Off" : r.nextRun ? `Next: ${when(r.nextRun)}` : startsItself(r) ? "Starts by itself" : "By hand"}</span>`;
+  };
+  return html`<div class="head"><h1>Routines</h1><a class="button main" href="#/routines/new">New routine</a></div>
+    ${state.routines.length > 6 && html`<div class="find"><input type="search" aria-label="Find a routine" placeholder="Find a routine" value=${find} onInput=${(e) => setFind(e.target.value)} /></div>`}
+    ${state.routines.length > 0 && !shown.length && html`<p class="soft">No routine is called that.</p>`}
+    ${state.routines.length
+      ? shown.map((r) => html`<div class="card item" key=${r.id}>
+          <div>
+            <div class="title"><a href="#/routines/${r.id}">${r.name}</a></div>
+            <div class="small soft">${r.problems.length ? r.problems[0] : describeStart(r)}${r.createdBy ? `. Created by ${r.creatorName ?? "a deleted routine"}` : ""}${last(r.lastRun)}</div>
+          </div>
+          ${line(r)}
+        </div>`)
+      : html`<div class="empty"><p>A routine is a set of instructions that an agent follows on a schedule. It remembers what it learned between runs.</p><a class="button main" href="#/routines/new">Create your first routine</a></div>`}
+    <${Controls} />`;
+}
+
+const ANSWERS = [["allow", "Allow"], ["ask", "Ask me"], ["refuse", "Refuse"]];
+const Answer = ({ value }) => html`<span class="answer ${value}">${ANSWERS.find(([v]) => v === value)[1]}</span>`;
+
+/** The rules as a table. With "set" it can be edited, without it it's a summary. */
+function FileRules({ p, set }) {
+  const cell = (label, value, change) => (set ? html`<select class="answer ${value}" aria-label=${label} value=${value} onChange=${(e) => change(e.target.value)}>${ANSWERS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>` : html`<${Answer} value=${value} />`);
+  const pair = (name, a, change) => [cell(`${name}: read`, a.read, (read) => change({ ...a, read })), cell(`${name}: change`, a.change, (v) => change({ ...a, change: v }))];
+  const row = (i, change) => set({ files: p.files.map((f, n) => (n === i ? change : f)) });
+  return html`<div class="rules files" role="group" aria-label="Files">
+    <b>Files</b><b>Read</b><b>Change</b><i></i>
+    <span>Its own folder</span>${pair("Its own folder", p.ownFolder, (ownFolder) => set({ ownFolder }))}<i></i>
+    ${p.files.map((f, i) => [
+      set ? html`<input class="mono" aria-label="Folder or file name" placeholder="C:\\Projects\\shared or .env*" value=${f.path} onInput=${(e) => row(i, { ...f, path: e.target.value })} />` : html`<code>${f.path}</code>`,
+      ...pair(f.path || "New rule", f, (change) => row(i, change)),
+      set ? html`<button type="button" onClick=${() => set({ files: p.files.filter((_, n) => n !== i) })}>Remove</button>` : html`<i></i>`,
+    ])}
+    <span>Everywhere else on this PC</span>${pair("Everywhere else", p.elsewhere, (elsewhere) => set({ elsewhere }))}<i></i>
+  </div>
+  ${set && html`<button type="button" class="link small" onClick=${() => set({ files: [...p.files, { path: "", read: "allow", change: "refuse" }] })}>Add a folder or file name</button>`}`;
+}
+
+function MatchRules({ title, other, placeholder, rules, otherwise, set }) {
+  const pick = (label, value, change) => (set ? html`<select class="answer ${value}" aria-label=${label} value=${value} onChange=${(e) => change(e.target.value)}>${ANSWERS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>` : html`<${Answer} value=${value} />`);
+  const row = (i, change) => set(rules.map((r, n) => (n === i ? { ...r, ...change } : r)), otherwise);
+  return html`<div class="rules" role="group" aria-label=${title}>
+    <b>${title}</b><b>${set ? "Answer" : ""}</b><i></i>
+    ${rules.map((r, i) => [
+      set ? html`<input class="mono" aria-label=${title} placeholder=${placeholder} value=${r.match} onInput=${(e) => row(i, { match: e.target.value })} />` : html`<code>${r.match}</code>`,
+      pick(r.match || "New rule", r.answer, (answer) => row(i, { answer })),
+      set ? html`<button type="button" onClick=${() => set(rules.filter((_, n) => n !== i), otherwise)}>Remove</button>` : html`<i></i>`,
+    ])}
+    <span>${rules.length ? other : other.replace("other ", "")}</span>${pick(other, otherwise, (v) => set(rules, v))}<i></i>
+  </div>
+  ${set && html`<button type="button" class="link small" onClick=${() => set([...rules, { match: "", answer: "allow" }], otherwise)}>Add a rule</button>`}`;
+}
+
+const CREATING = { ask: "Yes, but I approve each one", allow: "Yes, and they start by themselves", refuse: "No" };
+
+const UPDATING = { refuse: "No", ask: "Yes, but I approve each update", allow: "Yes, without asking me" };
+
+const CHANGES = {
+  ask: ["Work in a copy, and ask me before applying changes", "Each run gets a fresh copy of the folder. When it's done, you see what changed and choose Apply or Discard."],
+  apply: ["Work in a copy, and apply changes by itself", "Only if the run finishes, its rules allow every change and you haven't touched the same files meanwhile. Otherwise it asks you."],
+  never: ["Work in a copy, and throw changes away", "For runs that test or try things, where only the report matters."],
+  direct: ["Work directly in the folder", "No copy. Changes are there at once, also from a run that goes wrong. On a run's page you can undo its edits, but not what its commands did."],
+};
+/** Whether these rules let it change anything. If not, it never gets a copy. */
+const canChange = (p) => [p.ownFolder.change, p.elsewhere.change, p.otherCommands, ...p.files.map((f) => f.change), ...p.commands.map((c) => c.answer)].some((a) => a !== "refuse");
+
+/** Labels and hints of everything a routine can be connected to, from the app. */
+let connections = [];
+
+const RulesSummary = ({ r, r: { permissions: p } }) => html`<div class="card">
+  <${FileRules} p=${p} />
+  <${MatchRules} title="Commands" other="Any other command" rules=${p.commands} otherwise=${p.otherCommands} />
+  <${MatchRules} title="Websites" other="Any other website" rules=${p.sites} otherwise=${p.otherSites} />
+  ${r.connections.length ? html`<p class="small">Can also use: ${connections.filter((c) => r.connections.includes(c.id)).map((c) => c.label.replace(/^[A-Z]/, (l) => l.toLowerCase())).join(", ")}.</p>` : null}
+  ${r.folder !== "sandbox" && canChange(p) ? html`<p class="small">Its changes: ${CHANGES[r.changes][0].replace(/^[A-Z]/, (l) => l.toLowerCase())}.</p>` : null}
+  <p class="small">Can create other routines: ${CREATING[r.createRoutines].toLowerCase().replace(" i ", " you ")}.</p>
+  ${r.updates !== "refuse" ? html`<p class="small">Can update Nightshift itself: ${{ ask: "yes, but you approve each update", allow: "yes, without asking you" }[r.updates]}.</p>` : null}
+  ${r.startNames?.length ? html`<p class="small">Can start: ${r.startNames.join(", ")}.</p>` : null}
+</div>`;
+
+const STARTS = [
+  ["Read only", { ownFolder: { read: "allow", change: "refuse" }, elsewhere: { read: "refuse", change: "refuse" }, otherCommands: "refuse", otherSites: "refuse" }],
+  ["Change its own folder", { ownFolder: { read: "allow", change: "allow" }, elsewhere: { read: "refuse", change: "refuse" }, otherCommands: "refuse", otherSites: "refuse" }],
+  ["Ask me about everything else", { ownFolder: { read: "allow", change: "ask" }, elsewhere: { read: "ask", change: "ask" }, otherCommands: "ask", otherSites: "ask" }],
+];
+
+function RulesEditor({ p, set }) {
+  const risks = [
+    p.otherCommands === "allow" && "Any command can run. Commands aren't held to the file rules, so it could read or change anything your Windows account can.",
+    p.elsewhere.change === "allow" && "It can change files anywhere your Windows account can.",
+    p.elsewhere.read === "allow" && "It can read files anywhere, including saved sign-ins and keys, and what it reads is sent to Claude.",
+  ].filter(Boolean);
+  return html`<div class="row small" style=${{ marginBottom: "14px" }}><span class="soft">Start from:</span>${STARTS.map(([label, change]) => html`<button type="button" onClick=${() => set(change)}>${label}</button>`)}</div>
+    <${FileRules} p=${p} set=${set} />
+    <small class="hint">Use a full path, or one inside its own folder. The closest folder wins. A plain name like .env* or *.pem applies in every folder and can only make things stricter. To make an exception, add the full path of that one file. Folders like .git and .vscode can make programs run code, so changing them needs a rule that names them.</small>
+    <${MatchRules} title="Commands" other="Any other command" placeholder="git log *" rules=${p.commands} otherwise=${p.otherCommands} set=${(commands, otherCommands) => set({ commands, otherCommands })} />
+    <small class="hint">* stands for anything. If several rules match, the strictest wins. Commands with pipes, chaining or variables never match a rule. An allowed command isn't held to the file rules, so only allow ones you trust.</small>
+    <${MatchRules} title="Websites" other="Any other website" placeholder="learn.microsoft.com" rules=${p.sites} otherwise=${p.otherSites} set=${(sites, otherSites) => set({ sites, otherSites })} />
+    <small class="hint">A site includes its subdomains.</small>
+    ${risks.length ? html`<div class="note" style=${{ marginTop: "16px" }}>${risks.map((r) => html`<div>${r}</div>`)}</div>` : null}`;
+}
+
+function Memory({ id, memory }) {
+  const [draft, setDraft] = useState(null);
+  const save = async () => (await act("PUT", `/routines/${id}/memory`, { memory: draft })) && setDraft(null);
+  if (draft === null) return html`${memory ? html`<div class="card"><${Markdown} text=${memory} /></div>` : html`<p class="soft">Nothing yet. It writes down what future runs need to know, and you can add to it.</p>`}<button onClick=${() => setDraft(memory)}>Edit memory</button>`;
+  return html`<textarea class="mono" aria-label="Memory" rows="10" value=${draft} onInput=${(e) => setDraft(e.target.value)}></textarea>
+    <div class="row" style=${{ marginTop: "8px" }}><button class="main" onClick=${save}>Save memory</button><button onClick=${() => setDraft(null)}>Cancel</button></div>`;
+}
+
+function RoutineView({ id }) {
+  const [r, error] = useData(`/routines/${id}`);
+  if (!r) return html`<${Missing} error=${error} />`;
+  const running = r.runs.find(active);
+  const remove = async () => {
+    if (!confirm(`Delete "${r.name}"? Its instructions, memory and reports move to Nightshift's trash folder.`)) return;
+    if (await act("DELETE", `/routines/${id}`)) go("/routines");
+  };
+  if (r.problems.length) {
+    return html`<a class="back" href="#/routines">Routines</a><div class="head"><h1>${r.name}</h1><button class="danger" onClick=${remove}>Delete</button></div>
+      <${Problems} list=${r.problems} /><p>It won't run until this is fixed. Edit <code>routines\\${id}\\routine.yaml</code> in Nightshift's data folder.</p>`;
+  }
+  return html`<a class="back" href="#/routines">Routines</a>
+    <div class="head"><h1>${r.name}</h1><div class="row">
+      ${running ? html`<a class="button main" href="#/runs/${running.id}">See it running</a>` : r.approved && html`<button class="main" onClick=${() => startRun(id)}>Run now</button>`}
+      <a class="button" href="#/routines/${id}/edit">Edit</a>
+      <a class="button" href="#/routines/new/copy/${id}">Duplicate</a>
+      ${r.approved && startsItself(r) && html`<button onClick=${() => act("PUT", `/routines/${id}/enabled`, { enabled: !r.enabled })}>${r.enabled ? "Turn off" : "Turn on"}</button>`}
+      <button class="danger" onClick=${remove}>Delete</button>
+    </div></div>
+    ${!r.approved && html`<div class="note item"><span>${r.creatorName ?? "Another routine"} suggested this. It can't run until you approve it.</span><button class="main" onClick=${() => act("POST", `/routines/${id}/approve`)}>Approve</button></div>`}
+    ${r.notes.length ? html`<div class="note">${r.notes.map((n) => html`<div>${n}</div>`)}</div>` : null}
+    ${r.paused && html`<div class="note item"><span>${r.paused}</span><button onClick=${() => act("POST", `/routines/${id}/resume`)}>Resume</button></div>`}
+    <p>${describeStart(r)}${r.enabled ? "" : " (turned off, so only when you start it)"}${r.nextRun && !r.paused ? `. Next: ${when(r.nextRun)}` : ""}<br />
+      ${r.followers.length ? html`When it finishes, it starts ${r.followers.map((f, i) => html`${i ? ", " : ""}<a href="#/routines/${f.id}">${f.name}</a>`)}.<br />` : null}
+      <span class="soft">Works in <code>${r.folderPath}</code>${r.approved && r.createdBy ? `. Created by ${r.creatorName ?? "a routine you've deleted"}` : ""}</span></p>
+    ${r.address && html`<div class="card"><b>Its address for other programs</b><p class="small">Opening it starts the routine. Anyone who has it can do that, so treat it like a password. You can add <code>&text=</code> with something to pass on, or send text to it with POST.</p>
+      <${Copy} text=${r.address.here} label="On this PC" />${r.address.network ? html`<${Copy} text=${r.address.network} label="From other devices on your network" />` : html`<p class="small soft">Other devices can't reach it. You can change that under <a href="#/settings">Settings</a>.</p>`}</div>`}
+    <h2>Instructions</h2><div class="card"><${Markdown} text=${r.instructions} /></div>
+    <h2>What it may do</h2><${RulesSummary} r=${r} />
+    ${r.approved && html`<h2>Memory</h2><${Memory} id=${id} memory=${r.memory} />
+    <h2>Leave it a note</h2><${ReplyBox} routineId=${id} about="A note from you" />
+    <h2>Runs</h2>${r.usage?.perRun ? html`<p>One run usually takes about ${count(r.usage.perRun)} tokens. This month it used ${spent(r.usage)}${r.usage.expected ? `, and probably ${count(r.usage.used + r.usage.expected)} by the end of it` : ""}. <a href="#/usage">See all usage</a></p>` : null}
+    <${RunTable} runs=${r.runs} />`}`;
+}
+
+const Copy = ({ text, label }) => html`<div class="copy"><span class="small soft">${label}</span><code>${text}</code><button type="button" onClick=${() => navigator.clipboard.writeText(text).then(() => toast("Copied."), () => toast("Couldn't copy it. Select the text instead."))}>Copy</button></div>`;
+
+const BLANK = {
+  name: "", instructions: "", schedule: null, after: null, afterWhen: "finished", watch: null, spare: null, pc: null, github: null, web: false, enabled: true, ifMissed: "run-once", provider: null, model: null, folder: "sandbox", changes: "ask",
+  permissions: { ...STARTS[0][1], files: [], commands: [], sites: [] }, connections: [], createRoutines: "ask", updates: "refuse", starts: [],
+  limits: { minutes: 20, toolCalls: 150, tokens: 2000000, approvalMinutes: 60 }, notify: "only-if-needed",
+};
+const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+
+const Field = ({ label, hint, children }) => html`<label class="field"><span>${label}</span>${children}${hint && html`<small>${hint}</small>`}</label>`;
+const Choice = ({ name, value, now, set, label, hint }) => html`<label class="choice"><input type="radio" name=${name} checked=${now === value} onChange=${() => set(value)} /><span>${label}</span>${hint && html`<small>${hint}</small>`}</label>`;
+const Check = ({ checked, set, label, hint }) => html`<label class="choice"><input type="checkbox" checked=${checked} onChange=${(e) => set(e.target.checked)} /><span>${label}</span>${hint && html`<small>${hint}</small>`}</label>`;
+
+/** Keeps what you've typed in this tab if you leave a form halfway, say to look something up first. */
+function useDraft(name, start) {
+  const key = `draft ${name}`;
+  const [base] = useState(() => JSON.stringify(start()));
+  const [kept] = useState(() => {
+    const draft = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    return draft?.base === base ? draft.now : null; // it has changed since, so the draft would undo that
+  });
+  const [f, setF] = useState(() => JSON.parse(kept ?? base));
+  const [restored, setRestored] = useState(!!kept);
+  const drop = () => sessionStorage.removeItem(key);
+  useEffect(() => {
+    const now = JSON.stringify(f);
+    if (now === base) drop();
+    else sessionStorage.setItem(key, JSON.stringify({ base, now }));
+  }, [f]);
+  const note = restored && html`<div class="note good item"><span>This is what you'd filled in before. It isn't saved yet.</span><button type="button" onClick=${() => (setF(JSON.parse(base)), setRestored(false))}>Start over</button></div>`;
+  return [f, setF, note, drop];
+}
+
+function RoutineForm({ id, initial, state, draft }) {
+  const [f, setF, restored, drop] = useDraft(id ?? `new ${draft}`, () => ({
+    ...initial,
+    own: initial.folder !== "sandbox", path: initial.folder === "sandbox" ? "" : initial.folder,
+    when: parseSchedule(initial.schedule),
+    watching: !!initial.watch, watch: { folder: initial.watch?.folder ?? "", files: initial.watch?.files ?? "", gapMinutes: initial.watch?.gapMinutes ?? 60 },
+    onPc: !!initial.pc, pc: { event: initial.pc?.event ?? "idle", idleMinutes: initial.pc?.idleMinutes ?? 15, program: initial.pc?.program ?? "", gapMinutes: initial.pc?.gapMinutes ?? 60 },
+    onGitHub: !!initial.github, github: initial.github ?? { repo: "", events: ["issues"], from: "members" },
+    onSpare: !!initial.spare, spare: initial.spare ?? { gapHours: 24 },
+  }));
+  const [problems, setProblems] = useState([]);
+  const top = useRef();
+  const set = (change) => setF((old) => ({ ...old, ...change }));
+  const text = (key) => ({ value: f[key] ?? "", onInput: (e) => set({ [key]: e.target.value }) });
+  const perm = (change) => set({ permissions: { ...f.permissions, ...change } });
+  const sched = (change) => set({ when: { ...f.when, ...change } });
+  const limit = (key) => ({ type: "number", min: 0, value: f.limits[key], onInput: (e) => set({ limits: { ...f.limits, [key]: e.target.valueAsNumber } }) });
+  const watch = (change) => set({ watch: { ...f.watch, ...change } });
+  const pc = (change) => set({ pc: { ...f.pc, ...change } });
+  const github = (change) => set({ github: { ...f.github, ...change } });
+  const others = state.routines.filter((r) => r.id !== id && r.approved);
+  const byItself = f.when.kind !== "manual" || f.after || f.watching || f.onPc || f.onGitHub || f.onSpare || f.web;
+
+  const save = async (e) => {
+    e.preventDefault();
+    const body = {
+      name: f.name, instructions: f.instructions, schedule: toCron(f.when), after: f.after || null, afterWhen: f.afterWhen, enabled: f.enabled,
+      pc: f.onPc ? { ...f.pc, program: ["close", "crash"].includes(f.pc.event) ? f.pc.program.trim() || null : null } : null, github: f.onGitHub ? f.github : null, spare: f.onSpare ? f.spare : null, web: f.web,
+      watch: f.watching ? { folder: f.watch.folder.trim() || null, files: f.watch.files.trim() || null, gapMinutes: f.watch.gapMinutes } : null, ifMissed: f.ifMissed,
+      provider: f.provider || null, model: f.model || null, folder: f.own ? f.path : "sandbox", changes: f.changes, notify: f.notify, limits: f.limits,
+      connections: f.connections, createRoutines: f.createRoutines, updates: f.updates, starts: f.starts.filter((s) => others.some((r) => r.id === s)),
+      permissions: { ...f.permissions, files: f.permissions.files.filter((r) => r.path.trim()), commands: f.permissions.commands.filter((r) => r.match.trim()), sites: f.permissions.sites.filter((r) => r.match.trim()) },
+    };
+    const missing = [f.when.kind === "custom" && !body.schedule && "Enter a cron expression, or pick another schedule.", f.own && !f.path.trim() && "Enter the folder it should work in."].filter(Boolean);
+    if (missing.length) return setProblems(missing), top.current.scrollIntoView();
+    try {
+      const saved = id ? (await api("PUT", `/routines/${id}`, body), { id }) : await api("POST", "/routines", body);
+      drop();
+      go(`/routines/${saved.id}`);
+    } catch (e) {
+      setProblems(e.problems ?? [String(e)]);
+      top.current.scrollIntoView();
+    }
+  };
+
+  return html`<a class="back" href=${id ? `#/routines/${id}` : "#/routines"}>${id ? initial.name : "Routines"}</a>
+    <div class="head" ref=${top}><h1>${id ? "Edit routine" : "New routine"}</h1></div>
+    ${restored}
+    <${Problems} list=${problems} />
+    <form onSubmit=${save}>
+      <${Field} label="Name"><input ...${text("name")} placeholder="Weekly progress report" /><//>
+      <${Field} label="Instructions" hint="Write it like a message to a colleague: what to look at, what to produce, and what to leave alone."><textarea rows="9" ...${text("instructions")}></textarea><//>
+
+      <fieldset><legend>When it runs</legend>
+        <div class="cols">
+          <${Field} label="Schedule"><select value=${f.when.kind} onChange=${(e) => sched({ kind: e.target.value })}>
+            ${[["manual", "No schedule"], ["weekdays", "Weekdays"], ["daily", "Every day"], ["weekly", "Once a week"], ["often", "Through the day"], ["custom", "Custom (cron)"]].map(([v, l]) => html`<option value=${v}>${l}</option>`)}
+          </select><//>
+          ${f.when.kind === "weekly" && html`<${Field} label="Day"><select value=${f.when.day} onChange=${(e) => sched({ day: e.target.value })}>${DAYS.map((d, i) => html`<option value=${String(i)}>${d}</option>`)}</select><//>`}
+          ${["weekdays", "daily", "weekly"].includes(f.when.kind) && html`<${Field} label="Time"><input type="time" required value=${f.when.time} onInput=${(e) => e.target.value && sched({ time: e.target.value })} /><//>`}
+          ${f.when.kind === "often" && html`<${Field} label="How often"><select value=${f.when.every} onChange=${(e) => sched({ every: e.target.value })}>${[["60", "Every hour"], ["30", "Every 30 minutes"], ["15", "Every 15 minutes"], ["10", "Every 10 minutes"], ["5", "Every 5 minutes"]].map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>`}
+          ${f.when.kind === "custom" && html`<${Field} label="Cron expression" hint="Minute, hour, day, month, weekday"><input class="mono" value=${f.when.cron} placeholder="0 9 * * 1,4" onInput=${(e) => sched({ cron: e.target.value })} /><//>`}
+        </div>
+        ${f.when.kind !== "manual" && html`<${Check} checked=${f.ifMissed === "run-once"} set=${(v) => set({ ifMissed: v ? "run-once" : "skip" })} label="Catch up if the PC was off" hint="Runs once when Nightshift is back, however many times it missed." />`}
+        ${(others.length > 0 || f.after) && html`<div class="cols"><${Field} label="After another routine" hint="It gets that one's report, and sees what it changed."><select value=${f.after ?? ""} onChange=${(e) => set({ after: e.target.value || null })}><option value="">No</option>${others.map((r) => html`<option value=${r.id}>After ${r.name}</option>`)}${f.after && !others.some((r) => r.id === f.after) && html`<option value=${f.after}>A routine that's gone</option>`}</select><//>${f.after && html`<${Field} label="When"><select value=${f.afterWhen} onChange=${(e) => set({ afterWhen: e.target.value })}><option value="finished">Each time it finishes</option><option value="needed">Only if it says it needs me</option><option value="failed">Only if it fails</option></select><//>`}</div>`}
+        <${Check} checked=${f.watching} set=${(watching) => set({ watching })} label="When files change" hint="It starts once a folder has been quiet for a minute, and is told which files changed. Its own changes don't count, and neither do ones made while Nightshift is closed." />
+        ${f.watching && html`<div class="cols">
+          <${Field} label="Folder" hint="Includes the folders inside it. Leave empty for the folder it works in."><input class="mono" value=${f.watch.folder} placeholder="C:\\Exports" onInput=${(e) => watch({ folder: e.target.value })} /><//>
+          <${Field} label="Only these files" hint="Leave empty for any file."><input class="mono" value=${f.watch.files} placeholder="*.csv" onInput=${(e) => watch({ files: e.target.value })} /><//>
+          <${Field} label="At most once every" hint="Minutes"><input type="number" min="5" value=${f.watch.gapMinutes} onInput=${(e) => watch({ gapMinutes: e.target.valueAsNumber })} /><//>
+        </div>`}
+        <${Check} checked=${f.onPc} set=${(onPc) => set({ onPc })} label="When something happens on this PC" />
+        ${f.onPc && html`<div class="cols">
+          <${Field} label="What"><select value=${f.pc.event} onChange=${(e) => pc({ event: e.target.value })}><option value="idle">Nobody uses it for a while</option><option value="unlock">I unlock it</option><option value="close">A program closes</option><option value="crash">A program crashes</option></select><//>
+          ${f.pc.event === "idle" && html`<${Field} label="For how long" hint="Minutes without keyboard or mouse"><input type="number" min="1" value=${f.pc.idleMinutes} onInput=${(e) => pc({ idleMinutes: e.target.valueAsNumber })} /><//>`}
+          ${["close", "crash"].includes(f.pc.event) && html`<${Field} label="Program" hint=${f.pc.event === "crash" ? "Its file name. Leave empty for any." : "Its file name"}><input class="mono" value=${f.pc.program} placeholder="blender.exe" onInput=${(e) => pc({ program: e.target.value })} /><//>`}
+          <${Field} label="At most once every" hint="Minutes"><input type="number" min="5" value=${f.pc.gapMinutes} onInput=${(e) => pc({ gapMinutes: e.target.valueAsNumber })} /><//>
+        </div>`}
+        <${Check} checked=${f.onGitHub} set=${(onGitHub) => set({ onGitHub })} label="When something new happens on GitHub" hint=${state.github.hasToken ? "Nightshift looks every 5 minutes. The routine gets the issue, the changes in the pull request or the end of the build's log." : "Without a token it only sees public repositories, every 20 minutes, and no build logs. You can enter one under Settings."} />
+        ${f.onGitHub && html`<div class="cols">
+          <${Field} label="Repository"><input class="mono" value=${f.github.repo} placeholder="owner/name" onInput=${(e) => github({ repo: e.target.value })} /><//>
+          <${Field} label="From whom" hint="What strangers write can try to mislead a routine."><select value=${f.github.from} onChange=${(e) => github({ from: e.target.value })}><option value="members">Only people who work on it</option><option value="anyone">Anyone</option></select><//>
+        </div>
+        <div class="row small" style=${{ margin: "0 0 14px 24px" }}>${[["issues", "New issues"], ["pulls", "New pull requests"], ["failures", "Failed builds"]].map(([key, label]) => html`<label><input type="checkbox" checked=${f.github.events.includes(key)} onChange=${(e) => github({ events: e.target.checked ? [...f.github.events, key] : f.github.events.filter((x) => x !== key) })} /> ${label}</label>`)}</div>`}
+        <${Check} checked=${f.onSpare} set=${(onSpare) => set({ onSpare })} label="When there's plan left over" hint="For work that can wait. It runs in the last hour of your 5-hour limit or the last day of your weekly one, if enough is left and nothing else is running. It stops at 80% of the 5-hour limit and 90% of the weekly one." />
+        ${f.onSpare && html`<div class="cols"><${Field} label="At most once every" hint="Hours"><input type="number" min="1" value=${f.spare.gapHours} onInput=${(e) => set({ spare: { gapHours: e.target.valueAsNumber } })} /><//></div>${["antigravity", "gemini"].includes(f.provider ?? state.codex.provider) && html`<div class="note">This never starts it on ${PROVIDERS[f.provider ?? state.codex.provider]}, which doesn't tell Nightshift how much is left. Pick Claude, Codex or Automatic under Who does the work, or another way to start it.</div>`}`}
+        <${Check} checked=${f.web} set=${(web) => set({ web })} label="When another program asks" hint="For scripts, a Stream Deck or home automation. You find its address on the routine's page once it's saved." />
+        ${byItself ? html`<${Check} checked=${f.enabled} set=${(v) => set({ enabled: v })} label="Turned on" hint="If not, it only runs when you start it." />` : html`<small class="hint">As it is now, it only runs when you start it.</small>`}
+      </fieldset>
+
+      <fieldset><legend>Where it works</legend>
+        <${Choice} name="folder" value=${false} now=${f.own} set=${(v) => set({ own: v })} label="Its own private folder" hint="An empty folder that belongs to this routine." />
+        <${Choice} name="folder" value=${true} now=${f.own} set=${(v) => set({ own: v })} label="A folder of mine" />
+        ${f.own && html`<${Field} label="Folder"><input class="mono" ...${text("path")} placeholder="C:\\Projects\\my-app" /><//>
+          <${Field} label="Files it changes" hint=${canChange(f.permissions) ? CHANGES[f.changes][1] : "With the rules below it can't change anything, so it reads the folder itself."}><select value=${f.changes} onChange=${(e) => set({ changes: e.target.value })}>${Object.entries(CHANGES).map(([v, [label]]) => html`<option value=${v}>${label}</option>`)}</select><//>
+          ${f.changes !== "direct" && canChange(f.permissions) && html`<small class="hint">Files that git ignores and files like .env aren't in the copy. To include one, add a file rule with its full path. A command you allow can still reach the rest of this PC, copy or not.</small>`}`}
+      </fieldset>
+
+      <fieldset><legend>What it may do</legend>
+        <${RulesEditor} p=${f.permissions} set=${perm} />
+        <p style=${{ margin: "18px 0 4px" }}>What else can it use?</p>
+        ${state.connections.map(({ id: key, label, hint }) => html`<${Check} checked=${f.connections.includes(key)} set=${(on) => set({ connections: on ? [...f.connections, key] : f.connections.filter((s) => s !== key) })} label=${label} hint=${hint} />`)}
+        <div style=${{ marginTop: "18px" }}><${Field} label="Can it create other routines?" hint="They work in the same folder and never get more access than this one has."><select value=${f.createRoutines} onChange=${(e) => set({ createRoutines: e.target.value })}>${Object.entries(CREATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//></div>
+        <${Field} label="Can it update Nightshift itself?" hint="It installs what's in Nightshift's source folder, so give it a rule that lets it change files there. Routines it creates can't do this."><select value=${f.updates} onChange=${(e) => set({ updates: e.target.value })}>${Object.entries(UPDATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+        ${f.updates === "allow" && html`<div class="note">This gives it full control. New code runs with everything your Windows account can do, and it can change Nightshift's own rules, also the ones on this page. Nightshift runs the tests first and goes back if the new version doesn't start, but it can't notice every mistake.</div>`}
+        ${others.length > 0 && html`<p style=${{ margin: "18px 0 4px" }}>Which routines can it start?</p>
+          <small class="hint">It decides when, and leaves them a note. They run with their own rules. Each can be started this way 6 times a day at most, and not once 80% of your 5-hour limit or 90% of your weekly one is used.</small>
+          ${others.map((r) => html`<${Check} key=${r.id} checked=${f.starts.includes(r.id)} set=${(on) => set({ starts: on ? [...f.starts, r.id] : f.starts.filter((s) => s !== r.id) })} label=${r.name} />`)}`}
+      </fieldset>
+
+      <fieldset><legend>Who does the work</legend>
+        <${Field} label="Provider" hint="The same permissions apply. Codex sends routine data to OpenAI. Antigravity and Gemini send it to Google. Antigravity uses your Google plan, and Gemini an API key that can cost extra."><select value=${f.provider ?? ""} onChange=${(e) => set({ provider: e.target.value || null })}><option value="">The one in Settings (${PROVIDERS[state.codex.provider]})</option>${Object.entries(PROVIDERS).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+        ${f.provider === "codex" && state.codex.account.signedIn !== true && html`<div class="note">Codex isn't signed in for Nightshift yet. You can do that under <a href="#/settings">Settings</a>. What you've filled in here is kept.</div>`}
+        ${f.provider === "antigravity" && state.antigravity.account.signedIn !== true && html`<div class="note">Antigravity isn't signed in yet. You can do that under <a href="#/settings">Settings</a>. What you've filled in here is kept.</div>`}
+        <${ModelField} value=${f.model} set=${(model) => set({ model })} models=${modelsFor(f.provider ?? state.codex.provider, state)} blank="The one in Settings" hint="You can also enter the exact ID of a model. A model of Claude's only counts when Claude does the work, and one of OpenAI's only with Codex." />
+      </fieldset>
+
+      <fieldset><legend>Limits and notifications</legend>
+        <div class="cols">
+          <${Field} label="Minutes"><input ...${limit("minutes")} /><//>
+          <${Field} label="Tool calls"><input ...${limit("toolCalls")} /><//>
+          <${Field} label="Tokens" hint="0 for no limit"><input step="1000" ...${limit("tokens")} /><//>
+          <${Field} label="Wait for my answer" hint="Minutes. Then a permission is refused, and for a question it decides itself."><input ...${limit("approvalMinutes")} /><//>
+        </div>
+        <${Field} label="Put its report in my inbox" hint="Problems always go to your inbox."><select value=${f.notify} onChange=${(e) => set({ notify: e.target.value })}><option value="always">After every run</option><option value="only-if-needed">Only when it needs me</option><option value="never">Never</option></select><//>
+      </fieldset>
+      <div class="actions"><button class="main" type="submit">${id ? "Save changes" : "Create routine"}</button><a class="button" href=${id ? `#/routines/${id}` : "#/routines"} onClick=${drop}>Cancel</a></div>
+    </form>`;
+}
+
+/** Pick a starting point first, then fill in the form. */
+function NewRoutine({ from, copyOf, state }) {
+  const [templates, error] = useData("/templates");
+  if (from === "copy") return html`<${EditRoutine} id=${copyOf} state=${state} copy />`;
+  if (from === "blank") return html`<${RoutineForm} initial=${BLANK} state=${state} draft="blank" />`;
+  const chosen = templates?.find((t) => t.id === from);
+  if (chosen) return html`<${RoutineForm} initial=${chosen.routine} state=${state} draft=${from} />`;
+  if (!templates || from) return html`<${Missing} error=${error ?? (templates && { problems: ["There's no template with that name."] })} />`;
+  const card = (id, title, about, when) => html`<a class="card pick" href="#/routines/new/${id}" key=${id}><b>${title}</b><span>${about}</span>${when && html`<span class="small soft">${when}</span>`}</a>`;
+  return html`<a class="back" href="#/routines">Routines</a><div class="head"><h1>New routine</h1></div>
+    <p>Start from an empty form or a ready-made routine. You can change everything before you save it.</p>
+    <div class="picks">${card("blank", "Empty form", "Write your own instructions.")}${templates.map((t) => card(t.id, t.title, t.about, describeStart(t.routine)))}</div>`;
+}
+
+function EditRoutine({ id, state, copy }) {
+  const [initial, setInitial] = useState(null);
+  const [error, setError] = useState(null);
+  // Loaded once, so a change elsewhere can't wipe what you're typing.
+  useEffect(() => void api("GET", `/routines/${id}`).then(setInitial, setError), [id]);
+  if (!initial || initial.problems.length) return html`<${Missing} error=${error ?? (initial && { problems: initial.problems })} />`;
+  // Only its settings. The rest of what the page gets, such as its runs, changes all the time.
+  const settings = Object.fromEntries(Object.keys(BLANK).map((k) => [k, initial[k]]));
+  if (copy) return html`<${RoutineForm} initial=${{ ...settings, name: `Copy of ${initial.name}` }} state=${state} draft=${`copy of ${id}`} />`;
+  return html`<${RoutineForm} id=${id} initial=${settings} state=${state} />`;
+}
+
+// Runs
+
+function RunTable({ runs, names }) {
+  if (!runs.length) return html`<p class="soft">No runs yet.</p>`;
+  return html`<div class="scroll"><table>
+    <tr>${names && html`<th>Routine</th>`}<th>Started</th><th>Result</th><th>Took</th><th>Tokens</th></tr>
+    ${runs.map((r) => html`<tr key=${r.id}>
+      ${names && html`<td><a href="#/runs/${r.id}">${r.routineName}</a></td>`}
+      <td class="nowrap">${names ? when(r.createdAt) : html`<a href="#/runs/${r.id}">${when(r.createdAt)}</a>`}</td>
+      <td><${Status} run=${r} />${r.headline || r.error ? html`<div class="small soft">${r.status === "succeeded" ? r.headline : (r.error ?? r.headline)}</div>` : null}</td>
+      <td class="nowrap">${took(r)}</td><td class="nowrap">${spent(r)}</td>
+    </tr>`)}
+  </table></div>`;
+}
+
+function Runs({ state }) {
+  const [routine, setRoutine] = useState("");
+  const [trouble, setTrouble] = useState(false);
+  const names = [...new Map(state.runs.map((r) => [r.routineId, r.routineName]))].sort((a, b) => a[1].localeCompare(b[1]));
+  const shown = state.runs.filter((r) => (!routine || r.routineId === routine) && (!trouble || ["failed", "limit", "interrupted"].includes(r.status)));
+  return html`<div class="head"><h1>Runs</h1></div>
+    ${state.runs.length > 0 && html`<div class="find"><select aria-label="Routine" value=${routine} onChange=${(e) => setRoutine(e.target.value)}><option value="">Every routine</option>${names.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select>
+      <label class="small"><input type="checkbox" checked=${trouble} onChange=${(e) => setTrouble(e.target.checked)} /> Only ones that didn't finish</label></div>`}
+    ${shown.length || !state.runs.length ? html`<${RunTable} runs=${shown} names />` : html`<p class="soft">None of the last ${state.runs.length} runs.</p>`}
+    ${state.runs.length === 100 && html`<p class="small soft">These are the last 100 runs. A routine's own page shows more of its runs.</p>`}`;
+}
+
+function LogEntry({ e }) {
+  const time = new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  let body;
+  if (e.kind === "text") body = html`<${Markdown} text=${e.text} />`;
+  else if (e.detail) {
+    let hint = "";
+    if (e.kind === "tool") {
+      const input = JSON.parse(e.detail) ?? {};
+      hint = [input.commands, input.command, input.file_path, input.url, input.name, input.files?.map?.((f) => f.path), input.path, input.requests?.map?.((q) => q.url), input.text, input.folder, input.pattern, input.note, input.headline].flat().filter(Boolean).join(", ");
+    }
+    body = html`<details><summary class="is-${e.kind}">${e.text}${hint && html` <span class="soft">${hint.slice(0, 160)}</span>`}</summary><pre>${e.detail}</pre></details>`;
+  } else body = html`<span class="is-${e.kind}">${e.text}</span>`;
+  return html`<li><time>${time}</time><div>${body}</div></li>`;
+}
+
+function RunView({ id }) {
+  const [r, error] = useData(`/runs/${id}`);
+  if (!r) return html`<${Missing} error=${error} />`;
+  const resend = async () => {
+    const run = await act("POST", `/runs/${r.continues}/reply`, { text: r.reply });
+    if (run) go(`/runs/${run.id}`);
+  };
+  const [startedBy, ...note] = (r.trigger === "agent" && r.cause ? r.cause : "").split("\n");
+  const facts = [startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), r.provider === "gemini" ? `Gemini, ${r.model}` : r.provider === "antigravity" ? `Antigravity, ${r.model}` : r.provider === "codex" ? `Codex, ${r.model}` : r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
+  return html`<a class="back" href="#/routines/${r.routineId}">${r.routineName}</a>
+    <div class="head"><h1>${r.headline ?? r.routineName}</h1><${Status} run=${r} />
+      ${active(r) ? html`<button class="danger" onClick=${() => act("POST", `/runs/${id}/stop`)}>Stop</button>` : !inChat(r) && r.routineExists && (r.reply ? html`<button onClick=${resend}>Send reply again</button>` : html`<button onClick=${() => startRun(r.routineId)}>Run again</button>`)}
+      ${inChat(r) && html`<a class="button main" href="#/chat/${r.thread}">Open the chat</a>`}
+    </div>
+    <p class="small soft">${facts.filter(Boolean).map((fact, i) => html`${i ? " · " : ""}${fact}`)}</p>
+    ${r.reply && html`<div class="card"><div class="small soft">You replied to <a href="#/runs/${r.continues}">an earlier run</a></div><div style=${{ whiteSpace: "pre-wrap" }}>${r.reply}</div></div>`}
+    ${r.cause && ["spare", "pc", "github", "web", "update", "discord", "chat"].includes(r.trigger) && html`<details class="small"><summary>What started it</summary><pre>${r.cause}</pre></details>`}
+    ${note.length > 0 && html`<details class="small" open><summary>The note it got</summary><${Markdown} text=${note.join("\n")} /></details>`}
+    ${r.continuedBy && html`<p class="small">You replied to this. <a href="#/runs/${r.continuedBy.id}">${r.continuedBy.headline ?? "See what it did next"}</a></p>`}
+    ${r.status === "waiting" && html`<div class="note">It's waiting for your answer in the <a href="#/inbox">inbox</a>.</div>`}
+    ${retrying(r) && html`<div class="note">${r.carryOn ? "It was cut off halfway and carries on where it was." : "It hasn't done anything yet, so it starts from the beginning."} ${!r.thread && html`<button onClick=${() => startRun(r.routineId)}>Try now</button>`}</div>`}
+    ${r.error && html`<${Problems} list=${[r.error]} />`}
+    ${r.summary && html`<div class="card"><${Markdown} text=${r.summary} /></div>`}
+    ${r.changes && html`<h2>Changes</h2><${Changes} runId=${id} open=${r.changes === "pending"} />`}
+    ${!active(r) && html`<${Edits} runId=${id} />`}
+    ${!active(r) && !inChat(r) && r.routineExists && html`<${ReplyBox} routineId=${r.routineId} runId=${id} about=${r.headline ?? "your last report"} />`}
+    <h2>What happened</h2>
+    ${r.events.length ? html`<ol class="log">${r.events.map((e) => html`<${LogEntry} key=${e.id} e=${e} />`)}</ol>` : html`<p class="soft">${active(r) ? "Nothing yet." : "This log is gone. Logs are kept for 90 days."}</p>`}`;
+}
+
+// Settings
+
+const PROVIDERS = { claude: "Claude", codex: "Codex (OpenAI)", antigravity: "Antigravity (your Google plan)", gemini: "Gemini (Google API key)", auto: "Automatic" };
+const modelsFor = (provider, { claude, codex, gemini, antigravity }) => provider === "gemini" ? gemini.models : provider === "antigravity" ? antigravity.account.models.filter((m) => m.startsWith("gemini-")) : [...(provider === "codex" ? [] : claude.models), ...(provider === "claude" ? [] : codex.account.models), ...(provider === "auto" && gemini.auto ? gemini.models : [])];
+
+const ModelField = ({ value, set, models, blank, id = "models", hint = "A short name means the newest one of its kind. You can also enter the exact ID of a model." }) => html`<${Field} label="Model" hint=${hint}><input list=${id} value=${value ?? ""} placeholder=${blank} onInput=${(e) => set(e.target.value.trim() || null)} /><datalist id=${id}>${models.map((m) => html`<option value=${m}></option>`)}</datalist><//>`;
+
+const WINDOWS = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly limit for Opus", seven_day_sonnet: "Weekly limit for Sonnet" };
+
+/** What Anthropic or OpenAI said about your plan with the last answer. It covers everything you do with it. */
+function PlanCard({ plan, name = "Claude" }) {
+  if (!plan?.windows.length) return null;
+  return html`<div class="card"><b>Your ${name} plan</b>
+    ${plan.windows.map((w) => html`<div class="plan" key=${w.name}><span>${WINDOWS[w.name] ?? w.name.replaceAll("_", " ")}</span><meter min="0" max="1" low="0.75" high="0.95" optimum="0" value=${w.used}></meter><span class="small">${Math.round(w.used * 100)}% used, starts again ${when(w.resetsAt).replace(/^(Today|Tomorrow)/, (d) => d.toLowerCase())}</span></div>`)}
+    <div class="small soft">Includes what you use yourself. From the last answer to a routine, ${when(plan.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.</div></div>`;
+}
+
+const INSTALL = "irm https://claude.ai/install.ps1 | iex";
+
+function ClaudeAccount({ claude }) {
+  const { account: a } = claude;
+  const [busy, setBusy] = useState(false);
+  const [f, setF] = useState({ model: claude.model, runsAtOnce: claude.runsAtOnce, dailyTokens: claude.dailyTokens });
+  const number = (key, min) => ({ type: "number", min, value: f[key], onInput: (e) => setF({ ...f, [key]: e.target.valueAsNumber }) });
+  const look = async () => {
+    setBusy(true);
+    await act("POST", "/claude/look");
+    setBusy(false);
+  };
+  const signIn = async () => (await act("POST", "/claude/sign-in")) && toast("Sign in in the window that opened. This page notices when it's done.");
+  const save = async () => (await act("PUT", "/claude", f)) && toast("Saved.");
+  return html`<h2>Claude</h2>
+    <div class="card item"><div>
+        <div class="title">${!a.path ? "The Claude CLI isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
+        <div class="small soft">${a.path
+          ? html`${a.plan ? `Plan: ${a.plan}. ` : ""}${a.version ? `Claude CLI ${a.version}` : "Claude CLI"}${a.desktop ? ", from the Claude desktop app" : ""}<br /><code>${a.path}</code>`
+          : html`Run this in PowerShell, then press Look again: <code>${INSTALL}</code>`}</div>
+        ${a.path && !a.signedIn && html`<div class="small">Opens the CLI's own sign-in in a window. The Claude desktop app has a separate one, so being signed in there isn't enough. Nightshift doesn't see your password or the sign-in itself.</div>`}
+      </div>
+      <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
+    <${PlanCard} plan=${claude.plan} />
+    <${ModelField} value=${f.model} set=${(model) => setF({ ...f, model })} models=${claude.models} blank="Whatever your plan starts with" />
+    <div class="cols">
+      <${Field} label="Runs at the same time" hint="Up to 5"><input ...${number("runsAtOnce", 1)} /><//>
+      <${Field} label="Tokens per day" hint=${`For all routines together. 0 for no limit. Today so far: ${count(claude.tokensToday)}.`}><input step="100000" ...${number("dailyTokens", 0)} /><//>
+    </div>
+    <button class="main" onClick=${save}>Save</button>`;
+}
+
+/** OpenAI's Codex, and which of the two does the work. */
+function CodexAccount({ codex }) {
+  const { account: a } = codex;
+  const [busy, setBusy] = useState(false);
+  const [model, setModel] = useState(codex.codexModel);
+  const look = async () => {
+    setBusy(true);
+    await act("POST", "/codex/look");
+    setBusy(false);
+  };
+  const signIn = async () => (await act("POST", "/codex/sign-in")) && toast("Sign in in the browser that opened. This page notices when it's done.");
+  const save = (change) => act("PUT", "/providers", { provider: codex.provider, codexModel: codex.codexModel, ...change });
+  return html`<h2>Codex</h2>
+    <div class="card item"><div>
+        <div class="title">${!a.path ? "Codex isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
+        <div class="small soft">${a.path
+          ? html`${a.plan ? `Plan: ${a.plan}. ` : ""}${a.version ? `Codex ${a.version}` : "Codex"}<br /><code>${a.path}</code>`
+          : "Install OpenAI's Codex CLI or its extension for VS Code, then press Look again."}</div>
+        ${a.path && !a.signedIn && html`<div class="small">Opens Codex's own sign-in in a window and your browser. Nightshift has a separate one, so being signed in to Codex elsewhere isn't enough, and your own Codex settings don't change. Nightshift doesn't see your password.</div>`}
+      </div>
+      <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
+    <${PlanCard} plan=${codex.plan} name="Codex" />
+    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic compares Claude and Codex limits. Antigravity only works when you pick it, and a Gemini API key is a separate opt-in fallback below."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${Object.entries(PROVIDERS).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+    ${codex.provider === "codex" && a.signedIn === false && html`<div class="note bad">Routines can't run on Codex until you've signed in.</div>`}
+    <${ModelField} id="codex-models" value=${model} set=${setModel} models=${a.models} blank="Codex's own default" hint="For runs on Codex." />
+    <button class="main" onClick=${async () => (await save({ codexModel: model })) && toast("Saved.")}>Save model</button>`;
+}
+
+const PLACES = [["startup", "Start when I sign in to Windows", "It starts quietly, without opening this page. Routines only run while Nightshift does."], ["menu", "Show it in the Start menu", ""]];
+
+function WindowsSettings({ state }) {
+  const [busy, setBusy] = useState(null);
+  const place = async (key, on) => {
+    setBusy(key);
+    await act("PUT", `/shortcuts/${key}`, { on });
+    setBusy(null);
+  };
+  const [found, setFound] = useState(null);
+  const check = async () => {
+    setFound("busy");
+    setFound(await act("POST", "/check-pc"));
+  };
+  const running = state.runs.filter((r) => ["running", "waiting"].includes(r.status)).length;
+  const quit = async () => {
+    if (!confirm(`Quit Nightshift? ${running ? `${running === 1 ? "A run" : `${running} runs`} in progress will be cut off. ` : ""}No routine runs until you start it again.`)) return;
+    if (await act("POST", "/quit")) window.dispatchEvent(new Event("nightshift-quit"));
+  };
+  return html`<h2>On this PC</h2>
+    ${PLACES.map(([key, label, hint]) => html`<${Check} checked=${busy === key ? !state.shortcuts[key] : state.shortcuts[key]} set=${(on) => place(key, on)} label=${label} hint=${hint} />`)}
+    ${state.hasTray && html`<div style=${{ maxWidth: "320px", marginTop: "14px" }}><${Field} label="Show a notification"><select value=${state.notifyMe} onChange=${(e) => act("PUT", "/notify-me", { when: e.target.value })}><option value="needed">When something needs me</option><option value="all">For everything in my inbox</option><option value="off">Never</option></select><//></div>`}
+    <div class="row"><button disabled=${found === "busy"} onClick=${check}>${found === "busy" ? "Checking..." : "Check this PC"}</button><button onClick=${quit}>Quit Nightshift</button><span class="small soft">Version ${state.version}</span></div>
+    ${Array.isArray(found) && html`<div class="card found" role="status">${found.map((f) => html`<div><b>${f.name}</b> <span class="status ${f.ok ? "succeeded" : f.ok === null ? "" : "failed"}">${f.ok ? "Works" : f.ok === null ? "Not here" : "Doesn't work"}</span><div class="small soft">${f.text}</div></div>`)}</div>`}`;
+}
+
+const STAGES = { checking: "Running its tests. That can take a few minutes, and routines go on meanwhile.", waiting: "Tested. It's installed as soon as no routine is running.", installing: "Installing. Nightshift stops for a moment, and this page comes back by itself." };
+
+function UpdateSettings({ version, handoff, routines }) {
+  const from = routines.find((r) => r.id === handoff.from);
+  const to = routines.find((r) => r.id === handoff.to);
+  const [u, error] = useData("/update");
+  const [folder, setFolder] = useState(null);
+  const [busy, setBusy] = useState(false);
+  if (!u) return html`<h2>Updates</h2><${Missing} error=${error} />`;
+  const install = async () => {
+    setBusy(true);
+    await act("POST", "/update");
+    setBusy(false);
+  };
+  const save = async () => (await act("PUT", "/update/source", { folder })) && (setFolder(null), toast("Saved."));
+  const n = u.files.length;
+  return html`<h2>Updates</h2>
+    <div class="card item"><div>
+        <div class="title">${u.stage ? "Updating" : u.problem ? "Can't update from here" : n ? `Version ${u.version} is ready to install` : "Up to date"}</div>
+        <div class="small soft">${u.stage ? STAGES[u.stage] : (u.problem ?? (n ? `You have ${version}. ${n} file${n === 1 ? " is" : "s are"} different in the source folder.` : `Version ${version}, the same as in the source folder.`))}</div>
+        ${n > 0 && !u.stage && html`<details class="small"><summary>Which files</summary>${u.files.map((f) => html`<div><code>${f}</code></div>`)}</details>`}
+      </div>
+      ${n > 0 && !u.stage && html`<button class="main" disabled=${busy} onClick=${install}>${busy ? "Starting..." : "Install"}</button>`}</div>
+    <${Check} checked=${u.fixes} set=${(on) => act("PUT", "/update/fixes", { on })} label="Start a routine when an update fails, to fix it" hint="The routine that sent the update, or one that may update Nightshift if you started it. It tries at most 3 times in a row, and uses tokens like any other run." />
+    ${(handoff.unlimited || (from && to)) && html`<${Check} checked=${handoff.unlimited} set=${(on) => act("PUT", "/update/development-handoff", { on })} label="Remove the 24-hour start cap for the development handoff" hint=${`${from?.name ?? handoff.from} can start ${to?.name ?? handoff.to} beyond six starts in 24 hours. This still requires permission to start the routine.`} />`}
+    <${Field} label="Source folder" hint="New versions come from here. Leave empty for the folder Nightshift was installed from."><input class="mono" value=${folder ?? u.source ?? ""} onInput=${(e) => setFolder(e.target.value)} /><//>
+    ${folder !== null && html`<div class="row"><button onClick=${save}>Save folder</button><button onClick=${() => setFolder(null)}>Cancel</button></div>`}`;
+}
+
+/** A token goes in, and never comes back out. */
+function Token({ label, hint, path, has }) {
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async (value) => {
+    setBusy(true);
+    if (await act("PUT", path, { token: value })) setToken(""), toast(value ? "Saved." : "Removed.");
+    setBusy(false);
+  };
+  return html`<${Field} label=${label} hint=${hint}><input type="password" autocomplete="off" value=${token} placeholder=${has ? "Saved. Enter another one to replace it." : ""} onInput=${(e) => setToken(e.target.value)} /><//>
+    <div class="row"><button disabled=${busy || !token.trim()} onClick=${() => save(token)}>${busy ? "Saving..." : "Save token"}</button>${has && html`<button disabled=${busy} onClick=${() => confirm("Remove the token from Nightshift?") && save("")}>Remove</button>`}</div>`;
+}
+
+const DISCORD = { off: ["Off", ""], connecting: ["Connecting", "waiting"], online: ["Connected", "succeeded"], failed: ["Doesn't work", "failed"] };
+
+/** The one Discord account the bot listens to. */
+function DiscordUser({ user }) {
+  const [id, setId] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const save = async (value) => {
+    setBusy(true);
+    if (await act("PUT", "/discord/user", { id: value })) setId(null), toast(value ? "Saved. Check that the name above is yours." : "Saved. It listens to the account that made the bot.");
+    setBusy(false);
+  };
+  return html`<${Field} label="Your Discord user ID" hint="The only account the bot listens and writes to. Leave it empty for the account that made the bot. To find it, turn on Developer Mode in Discord under Settings, Advanced, then right-click your name and press Copy User ID. Never enter your account's token here."><input class="mono" inputmode="numeric" autocomplete="off" value=${id ?? user} placeholder="The account that made the bot" onInput=${(e) => setId(e.target.value)} /><//>
+    ${id !== null && html`<div class="row"><button disabled=${busy} onClick=${() => save(id.trim())}>${busy ? "Saving..." : "Save ID"}</button><button onClick=${() => setId(null)}>Cancel</button></div>`}`;
+}
+
+/** The server that gets the log, and that routines may change if you let them. */
+function DiscordServer({ discord: s }) {
+  const [servers, setServers] = useState(null);
+  const [problem, setProblem] = useState(null);
+  const [id, setId] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const look = () => api("GET", "/discord/servers").then((r) => (setServers(r.servers), setProblem(null)), (e) => setProblem((e.problems ?? [e.message]).join(" ")));
+  useEffect(() => void look(), []);
+  const use = async (value) => {
+    setBusy(true);
+    if (await act("PUT", "/discord/server", { id: value })) setId(null), toast(value ? "The log goes there from now on." : "The log is off.");
+    setBusy(false);
+  };
+  const chosen = id ?? s.server?.id ?? "";
+  const picked = servers?.find((x) => x.id === chosen);
+  return html`<h3>Your server</h3>
+    <p class="small">One server gets a log of every run in a channel of its own. Your direct messages then only get what's important or needs you. Routines with <b>Your Discord server</b> turned on, such as Ask Claude, can also change that server. They ask you before they delete anything.</p>
+    ${problem && html`<p class="small">${problem}</p>`}
+    ${s.logProblem && html`<div class="note">${s.logProblem}</div>`}
+    <${Field} label="Server"><select value=${chosen} disabled=${!servers} onChange=${(e) => setId(e.target.value)}><option value="">None</option>${(servers ?? (s.server ? [s.server] : [])).map((x) => html`<option key=${x.id} value=${x.id}>${x.name}</option>`)}</select><//>
+    ${picked && !picked.full && html`<p class="small">${picked.may ? "The bot can keep the log there, but can't change everything." : "The bot may not do anything there yet."} This makes it an administrator of that server: <a href=${picked.link} target="_blank" rel="noreferrer">Let it manage ${picked.name}</a>. Then <button onClick=${look}>Look again</button></p>`}
+    ${(id !== null || s.logProblem) && html`<div class="row"><button disabled=${busy || (!!chosen && !picked?.may)} onClick=${() => use(chosen)}>${busy ? "Saving..." : "Save server"}</button>${id !== null && html`<button onClick=${() => setId(null)}>Cancel</button>`}</div>`}
+    ${s.server && !s.logProblem && html`<${Check} checked=${s.board} set=${async (on) => (await act("PUT", "/discord/board", { on })) && toast(on ? "It's pinned in the log's channel." : "The overview is gone.")} label="Keep a live overview pinned in the log's channel" hint="One message that Nightshift keeps up to date: what's running, what waits for you, what comes next, the latest results and how much of your plan is used. It uses no tokens and doesn't notify you when it changes." />`}`;
+}
+
+/** The channel where you can chat with Claude without a command. */
+function DiscordChat({ discord: s }) {
+  const [channels, setChannels] = useState(null);
+  const [problem, setProblem] = useState(null);
+  const [id, setId] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => void api("GET", "/discord/channels").then((r) => setChannels(r.channels), (e) => setProblem((e.problems ?? [e.message]).join(" "))), []);
+  const use = async (value) => {
+    setBusy(true);
+    if (await act("PUT", "/discord/chat", { id: value })) setId(null), toast(value ? "Saved. It starts listening there in a few seconds." : "It doesn't listen in a channel any more.");
+    setBusy(false);
+  };
+  const allow = async () => {
+    setBusy(true);
+    if (await act("POST", "/discord/chat/reading")) toast("Turned on. It starts listening in a few seconds.");
+    setBusy(false);
+  };
+  const saved = s.chatChannel;
+  const all = channels ?? (saved ? [saved] : []);
+  const gone = channels && saved && !channels.some((x) => x.id === saved.id);
+  return html`<h3>Chat with Claude</h3>
+    <p class="small">In this channel you can write without a command. Each message there starts a thread, which is a conversation that Claude remembers. It has the rules of the Ask Claude routine, and asks in the thread before it does something that needs your yes. Whoever can see the channel can read along, but it only answers you.</p>
+    ${problem && html`<p class="small">${problem}</p>`}
+    ${gone && html`<div class="note">#${saved.name} isn't there any more. Pick another channel.</div>`}
+    ${s.chat === "unread" && html`<div class="note">Discord doesn't let the bot read messages in your server yet, so it can't answer there. Everything else works. <button disabled=${busy} onClick=${allow}>Turn it on</button> Or do it yourself: on <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Discord's developer page</a>, pick the bot, open Bot, turn on <b>Message Content Intent</b> and save.</div>`}
+    <${Field} label="Channel"><select value=${id ?? saved?.id ?? ""} disabled=${!channels} onChange=${(e) => setId(e.target.value)}><option value="">None</option>${all.map((x) => html`<option key=${x.id} value=${x.id}>#${x.name} (${x.serverName})</option>`)}</select><//>
+    ${id !== null && html`<div class="row"><button disabled=${busy} onClick=${() => use(id)}>${busy ? "Saving..." : "Save channel"}</button><button onClick=${() => setId(null)}>Cancel</button></div>`}`;
+}
+
+function DiscordSettings({ discord: s }) {
+  const save = (change) => act("PUT", "/discord", { when: s.when, control: s.control, ...change });
+  const test = async () => (await act("POST", "/discord/test")) && toast("Sent. Look at your direct messages.");
+  const [word, tone] = DISCORD[s.status];
+  return html`<h2>Discord</h2>
+    <p class="small">Get your inbox as direct messages from a bot of your own, and start, answer and reply from your phone. What it sends you passes through Discord, including reports, commands and changes to your files.</p>
+    ${s.hasToken && html`<div class="card item"><div><div class="title">${s.bot ?? "Your bot"}</div><div class="small soft">${s.owner ? `Only listens to ${s.owner}` : "Doesn't listen to anyone yet"}</div>${s.slash === "on" && html`<div class="small soft">Type / in its direct messages to see what it can do.</div>`}${s.slash === "taken" && html`<div class="small">This bot already has slash commands from another program, so Nightshift left them alone. Typed commands work. For slash commands, use a new bot.</div>`}${s.problem && html`<div class="small">${s.problem}</div>`}</div><div class="row"><span class="status ${tone}">${word}</span>${s.invite && html`<a class="button" href=${s.invite} target="_blank" rel="noreferrer">Add it to a server</a>`}${s.status === "online" && html`<button onClick=${test}>Send a test</button>`}</div></div>`}
+    ${!s.hasToken && html`<ol class="small"><li>On <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Discord's developer page</a>, press New Application and give it a name.</li><li>Under Bot, press Reset Token, copy the token and save it here. The bot needs no special intents, unless you want to chat with it in a channel.</li><li>Press Add it to a server, which appears here then, and pick any server of yours. Discord only lets a bot write to people it shares a server with.</li></ol>`}
+    <${Token} label="Bot token" hint="Windows encrypts it for your account on this PC. Use a new bot, not one that does something else." path="/discord/token" has=${s.hasToken} />
+    <div style=${{ marginTop: "14px" }}><${DiscordUser} user=${s.user} /></div>
+    ${s.hasToken && html`<div class="cols" style=${{ marginTop: "14px" }}><${Field} label="What it sends"><select value=${s.when} onChange=${(e) => save({ when: e.target.value })}><option value="needed">What needs me, problems and briefs</option><option value="all">Everything in my inbox</option></select><//></div>
+      <${Check} checked=${s.control} set=${(control) => save({ control })} label="I can start, answer and reply there" hint="Whoever gets into your Discord account can then do that too. Turn on two-factor sign-in there. If this is off, it only tells you things." />`}
+    ${s.status === "online" && html`<${DiscordServer} discord=${s} /><${DiscordChat} discord=${s} />`}`;
+}
+
+/** For a server on the internet, which can't reach this PC: Nightshift asks it over SSH. */
+function LinuxServer({ publicKey, folder }) {
+  const [address, setAddress] = useState("");
+  const [port, setPort] = useState(22);
+  const [busy, setBusy] = useState(false);
+  const add = async () => {
+    setBusy(true);
+    if (await act("POST", "/remotes", { address: address.trim(), port })) setAddress(""), toast("Connected.");
+    setBusy(false);
+  };
+  return html`<div class="card"><b>Watch bots on a Linux server</b><p class="small">For bots that run with pm2. Nightshift asks the server every 5 minutes over SSH, with a key of its own that can only run the script that looks. Nothing on this PC is opened for it.</p>
+    ${!publicKey ? html`<button onClick=${() => act("POST", "/remotes/key")}>Make the key</button>` : html`<ol class="small"><li>Copy <code>${folder}\\linux.mjs</code> to a folder on the server where it can stay.</li><li>In that folder, as the user the bots run under, run this command. It watches everything pm2 runs then. To watch only some, add their names at the end.<${Copy} text=${`node linux.mjs --allow "${publicKey}"`} label="Command for the server" /></li><li>Enter the server here.</li></ol>
+      <div class="cols"><${Field} label="Address"><input class="mono" value=${address} placeholder="user@server" onInput=${(e) => setAddress(e.target.value)} /><//><${Field} label="SSH port"><input type="number" min="1" value=${port} onInput=${(e) => setPort(e.target.valueAsNumber)} /><//></div>
+      <button disabled=${busy || !address.trim()} onClick=${add}>${busy ? "Asking it..." : "Connect"}</button>`}</div>`;
+}
+
+function OutsideSettings({ state: { github, network } }) {
+  return html`<h2>GitHub</h2>
+    <p class="small">Only for routines that start on news from GitHub. Make a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> that can only read Issues, Pull requests and Actions, for just the repositories you need. Routines never get to see it.${github.login ? ` Now used: the token of ${github.login}.` : ""}</p>
+    <${Token} label="GitHub token" path="/github/token" has=${github.hasToken} />
+    <h2>Other devices</h2>
+    <${Check} checked=${network.on} set=${(on) => act("PUT", "/network", { on })} label="Let other devices on my network reach Nightshift" hint=${`They can only start routines that have an address for that, and report how a PC is doing. This page stays closed to them. It uses port ${network.port}, and Windows may ask whether to allow it: allow it for private networks only.`} />
+    ${network.problem && html`<${Problems} list=${[network.problem]} />`}
+    ${network.code && html`<div class="card"><b>Watch another Windows PC</b><p class="small">Copy the folder <code>${network.folder}</code> to that PC and run <code>connect.cmd</code> there with this code. It only looks at the programs named in its <code>watch.json</code>, and you hear about it when one stops working.</p><${Copy} text=${network.code} label="Connection code" /></div>`}
+    <${LinuxServer} publicKey=${network.key} folder=${network.folder} />
+    ${network.servers.map((s) => html`<div class="card" key=${s.name}><div class="item"><div><div class="title">${s.name}</div><div class="small soft">Last heard ${when(s.heardAt).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}${s.address ? `, over SSH from ${s.address}` : ""}</div>${s.trouble && html`<div class="small">${s.trouble}</div>`}</div><div class="row">${s.lost && html`<span class="status failed">Quiet</span>`}<button onClick=${() => confirm(`Forget ${s.name}? ${s.address ? "Nightshift stops asking it." : "It comes back if it reports again."}`) && act("DELETE", `/servers/${encodeURIComponent(s.name)}`)}>Forget</button></div></div>
+      ${s.checks.map((c) => html`<div class="check" key=${c.name}><b>${c.name}</b> <span class="status ${s.lost ? "" : c.ok ? "succeeded" : "failed"}">${s.lost ? "Unknown" : c.ok ? "Works" : "Problem"}</span><div class="small soft">${c.text}</div></div>`)}</div>`)}`;
+}
+
+const INSTALL_AGY = "irm https://antigravity.google/cli/install.ps1 | iex";
+
+/** Google's own program, on your Google plan. */
+function AntigravityAccount({ antigravity: s, chosen }) {
+  const { account: a } = s;
+  const [busy, setBusy] = useState(false);
+  const [model, setModel] = useState(s.model);
+  const look = async () => {
+    setBusy(true);
+    await act("POST", "/antigravity/look");
+    setBusy(false);
+  };
+  const signIn = async () => (await act("POST", "/antigravity/sign-in")) && toast("Sign in with Google in the browser that opened. This page notices when it's done.");
+  return html`<h2>Antigravity</h2>
+    <p class="small">Runs routines with Google's Antigravity CLI on your own Google plan, without an API key. What a routine reads then goes to Google.</p>
+    <div class="card item"><div>
+        <div class="title">${!a.path ? "The Antigravity CLI isn't on this PC" : a.signedIn ? "Signed in with Google" : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
+        <div class="small soft">${a.path
+          ? html`${a.version ? `Antigravity CLI ${a.version}` : "Antigravity CLI"}<br /><code>${a.path}</code>`
+          : html`Run this in PowerShell, then press Look again: <code>${INSTALL_AGY}</code>`}</div>
+        ${a.path && !a.signedIn && html`<div class="small">Opens Antigravity's own sign-in in a window and your browser. It's for Nightshift only, so you also need it if you've already signed in to <code>agy</code> yourself. Nightshift doesn't see your password or the sign-in itself.</div>`}
+      </div>
+      <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in with Google</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
+    ${chosen && a.signedIn === false && html`<div class="note bad">Routines can't run on Antigravity until you've signed in.</div>`}
+    ${a.problem && html`<div class="note bad">${a.problem}</div>`}
+    ${s.model && a.models.length > 0 && !a.models.includes(s.model) && html`<div class="note">Your account doesn't offer the model <code>${s.model}</code>, so runs use Antigravity's own default. Pick another one below, or leave it empty.</div>`}
+    ${s.plan?.blockedUntil && html`<div class="note">Antigravity says your quota is used up. Nightshift tries again ${when(s.plan.blockedUntil).replace(/^(Today|Tomorrow)/, (d) => d.toLowerCase())}.</div>`}
+    ${a.signedIn && html`
+      <div class="card small">
+        <b>Google plan quota</b>
+        ${a.usage && a.usageCheckedAt
+          ? html`<p class="soft">Checked ${new Date(a.usageCheckedAt).toLocaleString()}. Select Look again for a fresh report.</p><pre>${a.usage}</pre>`
+          : html`<p class="soft">Quota and reset times are unavailable. Select Look again to check.</p>`}
+      </div>
+      <${ModelField} id="antigravity-models" value=${model} set=${setModel} models=${a.models} blank="Antigravity's own default" hint="For runs on Antigravity. A routine's own model only counts there if it starts with gemini-." />
+      <button class="main" onClick=${async () => (await act("PUT", "/antigravity", { model })) && toast("Saved.")}>Save model</button>
+      <p class="small soft">Pick Antigravity under Who does the work, or for a single routine. Automatic and Plan left over don't use it, because Google doesn't say in a fixed form how much is left. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
+}
+
+function GeminiAccount({ g }) {
+  const [model, setModel] = useState(g.model);
+  const [auto, setAuto] = useState(g.auto);
+  return html`<h2>Gemini</h2>
+    <${Token} label="Google AI Studio API key" path="/gemini/token" has=${g.has}
+      hint="Use a key restricted to the Gemini API. Windows encrypts it for this account. Saving checks available models and turns off automatic fallback. Google receives prompts, conversation history and tool results on Gemini runs. Charges may apply." />
+    ${g.has && html`<button onClick=${() => act("POST", "/gemini/look")}>Refresh models</button>
+      <${ModelField} id="gemini-models" value=${model} set=${setModel} models=${g.models} blank="Choose a model" hint="Choose a text model with function calling." />
+      <label><input type="checkbox" checked=${auto} onChange=${e => setAuto(e.target.checked)} /> Allow Automatic to use Google when both Claude and Codex are unavailable or at their limits</label>
+      <button class="main" onClick=${async () => (await act("PUT", "/gemini", { model, auto })) && toast("Saved.")}>Save Gemini settings</button>
+      <div class="small">Google reports tokens per run. No remaining plan percentage is available. Plan left over cannot start Gemini runs.</div>
+      ${g.plan?.blockedUntil && html`<div class="note">Gemini quota reached. Retry ${when(g.plan.blockedUntil)}.</div>`}`}`;
+}
+
+function Settings({ state }) {
+  const [text, setText] = useState(null);
+  const { brief } = state;
+  const setBrief = (change) => act("PUT", "/brief", { ...brief, ...change });
+  useEffect(() => void api("GET", "/about-me").then((r) => setText(r.text), failed), []);
+  const save = async () => (await act("PUT", "/about-me", { text })) && toast("Saved. Every routine sees it from its next run.");
+  return html`<div class="head"><h1>Settings</h1></div>
+    <${ClaudeAccount} claude=${state.claude} />
+    <${CodexAccount} codex=${state.codex} />
+    <${AntigravityAccount} antigravity=${state.antigravity} chosen=${state.codex.provider === "antigravity"} />
+    <${GeminiAccount} key=${JSON.stringify([state.gemini.has, state.gemini.model, state.gemini.auto])} g=${state.gemini} />
+    <h2>About you</h2>
+    <${Field} label="What every routine should know" hint="Every routine reads this. Good for your role, how you like reports written, and what your projects are."><textarea rows="8" value=${text ?? ""} disabled=${text === null} onInput=${(e) => setText(e.target.value)}></textarea><//>
+    <button class="main" disabled=${text === null} onClick=${save}>Save</button>
+    <${WindowsSettings} state=${state} />
+    <${UpdateSettings} version=${state.version} handoff=${state.developmentHandoff} routines=${state.routines} />
+    <h2>Morning brief</h2>
+    <${Check} checked=${brief.enabled} set=${(enabled) => setBrief({ enabled })} label="Put a brief in my inbox" hint="What's waiting for you, what ran and what didn't finish since the last one. Nightshift writes it itself, so it uses no tokens. If there's nothing to say, you don't get one." />
+    ${brief.enabled && html`<div class="cols">
+      <${Field} label="Time"><input type="time" value=${brief.time} onChange=${(e) => e.target.value && setBrief({ time: e.target.value })} /><//>
+      <${Field} label="Days"><select value=${brief.days} onChange=${(e) => setBrief({ days: e.target.value })}><option value="weekdays">Weekdays</option><option value="daily">Every day</option></select><//>
+    </div>`}
+    <${DiscordSettings} discord=${state.discord} />
+    <${ClaudeApps} link=${state.claudeLink} />
+    <${OutsideSettings} state=${state} />
+    `;
+}
+
+/** The Claude desktop app and Claude Code, as ways to control Nightshift. */
+function ClaudeApps({ link }) {
+  return html`<h2>Claude apps on this PC</h2>
+    <${Check} checked=${link.on} set=${(on) => act("PUT", "/claude-link", { on })} label="Let Claude on this PC control Nightshift" hint="The Claude desktop app and Claude Code can then see your routines and runs, and make, change, start and pause routines when you ask them to. Deleting one or giving it more access still needs your yes, here or on Discord. What they changed is on the Routines page, where you can undo it." />
+    ${link.on && html`<div class="card">
+      <p class="small"><b>Claude desktop app:</b> under Settings, Extensions, Advanced settings, choose Install extension and pick <code>nightshift.mcpb</code>. Then add <code>nightshift-skill.zip</code> as a skill, under Customize, Skills.</p>
+      <p class="small"><b>Claude Code:</b> double-click <code>Set up Claude Code.cmd</code>. It adds the connection and the skill for all your projects.</p>
+      <button onClick=${() => act("POST", "/open", { path: link.folder })}>Open the folder with these files</button>
+    </div>`}`;
+}
+
+// Usage
+
+const PERIODS = { week: ["This week", "Last week"], month: ["This month", "Last month"], "next-week": ["Next week", "This week so far"], "next-month": ["Next month", "This month so far"] };
+
+function Usage({ state }) {
+  const [period, setPeriod] = useState("week");
+  const [fresh, error] = useData(`/usage?period=${period}`);
+  const last = useRef(null);
+  if (fresh) last.current = fresh;
+  const u = last.current; // keeps the old numbers on screen until the new ones are there
+  if (!u) return html`<div class="head"><h1>Usage</h1></div><${Missing} error=${error} />`;
+  const [name, before] = PERIODS[u.period];
+  const next = u.period.startsWith("next");
+  const lastDay = new Date(u.end - 1).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+  const young = u.since && Date.now() - u.since < 7 * 86_400_000;
+  const whole = (x) => count(x.used + x.expected);
+  const planned = u.unknown.length;
+  return html`<div class="head"><h1>Usage</h1></div>
+    <div class="find">
+      <select aria-label="Period" value=${period} onChange=${(e) => setPeriod(e.target.value)}>${Object.entries(PERIODS).map(([value, [label]]) => html`<option value=${value}>${label}</option>`)}</select>
+    </div>
+    <div class=${fresh ? "" : "old"}>
+    <div class="tiles">
+      ${!next && html`<div class="card"><div class="small soft">Used so far</div><b>${spent(u)}</b><div class="small soft">tokens ${name.toLowerCase()}</div></div>`}
+      <div class="card"><div class="small soft">Expected ${next ? name.toLowerCase() : "in total"}</div><b>${whole(u)}</b><div class="small soft">by ${lastDay}</div></div>
+      <div class="card"><div class="small soft">${before}</div><b>${count(u.previous)}</b><div class="small soft">${u.since > u.before ? `tokens since ${new Date(u.since).toLocaleDateString([], { day: "numeric", month: "long" })}` : next ? "tokens" : "tokens in total"}</div></div>
+    </div>
+    ${u.overLimit && html`<div class="note">Your routines will probably go over your limit of ${count(u.overLimit)} tokens a day. Once they're there, none starts until the next day. You can change the limit under <a href="#/settings">Settings</a>.</div>`}
+    <${PlanCard} plan=${state.claude.plan} />
+    <${PlanCard} plan=${state.codex.plan} name="Codex" />
+    ${u.tips?.length > 0 && html`<div class="card"><b>Worth a look</b>${u.tips.map((t) => html`<p class="small" key=${t.id + t.text}><a href="#/routines/${t.id}">${t.name}</a>: ${t.text}</p>`)}
+      <div class="small soft">From each routine's last 5 runs. Nightshift works this out itself, so it uses no tokens.</div></div>`}
+    <div class="card"><${DaysChart} days=${u.days} count=${count} label=${`Tokens per day. ${count(u.used)} used so far, ${whole(u)} expected by ${lastDay}. The same numbers are in the table below.`} />
+      <details class="small"><summary>As a table</summary><div class="scroll"><table class="numbers"><tr><th>Day</th>${!next && html`<th>Used</th>`}<th>${next ? "Expected" : "Still expected"}</th></tr>
+        ${u.days.map((d) => html`<tr key=${d.at}><td>${new Date(d.at).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}</td>${!next && html`<td>${d.used.toLocaleString()}</td>`}<td>${d.expected.toLocaleString()}</td></tr>`)}</table></div></details>
+      ${planned ? html`<p class="small soft">Not in the estimate yet, because ${planned === 1 ? "it hasn't" : "they haven't"} run so far: ${u.unknown.join(", ")}.</p>` : null}</div>
+    <h2>By routine</h2>
+    ${u.routines.length ? html`<div class="scroll"><table class="numbers"><tr><th>Routine</th>${!next && html`<th>Runs</th>`}<th>Per run</th>${!next && html`<th>Used</th>`}<th>Expected${next ? "" : " in total"}</th></tr>
+      ${u.routines.map((r) => html`<tr key=${r.id}><td>${r.exists ? html`<a href="#/routines/${r.id}">${r.name}</a>` : html`${r.name} <span class="small soft">(deleted)</span>`}</td>${!next && html`<td>${r.runs}</td>`}<td>${r.perRun === null ? "-" : count(r.perRun)}</td>${!next && html`<td>${spent(r)}</td>`}<td>${u.unknown.includes(r.name) ? "?" : whole(r)}</td></tr>`)}</table></div>` : html`<p class="soft">No routines yet.</p>`}
+    ${!next && html`<p class="small soft">Read ${count(u.tokensIn)}, of which ${count(u.tokensCached)} from the cache. Written ${count(u.tokensOut)}.</p>`}
+    <h2>Where the numbers come from</h2>
+    <p class="small soft">${young ? html`<b>Nightshift hasn't been running for a week yet, so what it expects is still a rough guess.</b> ` : ""}What's expected is what a routine's last 10 runs took on average, times the runs its schedule has left, as if this PC stays on. Runs you start yourself, your replies and runs set off by files are assumed to go on as in the last four weeks.</p>
+    <p class="small soft">These are the tokens of your routines only, also of runs that failed. Claude sends the whole conversation again with every step, so most of what it reads is the same text from the cache, which counts for much less.</p>
+    </div>`;
+}
+
+// Shell
+
+const TABS = [["inbox", "Inbox"], ["chat", "Chat"], ["ideas", "Ideas"], ["routines", "Routines"], ["runs", "Runs"], ["usage", "Usage"], ["settings", "Settings"]];
+
+function Page({ route, state }) {
+  const [view, id, action, extra] = route;
+  if (view === "routines") {
+    if (id === "new") return html`<${NewRoutine} key=${`new ${action ?? ""} ${extra ?? ""}`} from=${action} copyOf=${extra} state=${state} />`;
+    if (action === "edit") return html`<${EditRoutine} key=${id} id=${id} state=${state} />`;
+    return id ? html`<${RoutineView} key=${id} id=${id} />` : html`<${Routines} state=${state} />`;
+  }
+  if (view === "runs") return id ? html`<${RunView} key=${id} id=${id} />` : html`<${Runs} state=${state} />`;
+  if (view === "chat") return id ? html`<${Conversation} key=${id} id=${id} />` : html`<${Chats} />`;
+  if (view === "ideas") return html`<${Ideas} state=${state} />`;
+  if (view === "usage") return html`<${Usage} state=${state} />`;
+  return view === "settings" ? html`<${Settings} state=${state} />` : html`<${Inbox} state=${state} />`;
+}
+
+const readRoute = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+
+function App() {
+  const [state, error] = useData("/state");
+  const [route, setRoute] = useState(readRoute);
+  const [message, setMessage] = useState(null);
+  const [gone, setGone] = useState(null);
+  useEffect(() => {
+    const onHash = () => (setRoute(readRoute()), scrollTo(0, 0));
+    window.addEventListener("hashchange", onHash);
+    const source = new EventSource("/api/events");
+    source.addEventListener("change", () => window.dispatchEvent(new Event("nightshift-change")));
+    source.onopen = () => (setGone(null), window.dispatchEvent(new Event("nightshift-change")));
+    source.onerror = () => setGone((g) => g ?? "Nightshift isn't answering. If you closed it, start it again from the Start menu or with nightshift.cmd. This page carries on by itself when it's back.");
+    window.addEventListener("nightshift-quit", () => setGone("Nightshift has stopped. You can close this page. To start it again, use the Start menu or nightshift.cmd."));
+    let timer;
+    toast = (text) => (setMessage(text), clearTimeout(timer), (timer = setTimeout(() => setMessage(null), 6000)));
+    return () => (window.removeEventListener("hashchange", onHash), source.close());
+  }, []);
+
+  // After an update, this page is still the old one. What you've typed in a form is kept.
+  const build = useRef(null);
+  useEffect(() => {
+    if (!state) return;
+    if (build.current && build.current !== state.build) location.reload();
+    build.current = state.build;
+  }, [state]);
+
+  const view = TABS.some(([v]) => v === route[0]) ? route[0] : "inbox";
+  const waiting = state?.inbox.filter((i) => !i.readAt).length ?? 0;
+  useEffect(() => void (document.title = `${waiting ? `(${waiting}) ` : ""}${TABS.find(([v]) => v === view)[1]} - Nightshift`), [view, waiting]);
+  if (state) connections = state.connections;
+  const account = state?.claude.account;
+  const plan = state?.claude.plan;
+  const codexWorks = state && ((state.antigravity.account.signedIn === true && state.codex.provider === "antigravity") || (state.codex.account.signedIn === true && ["codex", "auto"].includes(state.codex.provider)) || (state.gemini.has && (state.codex.provider === "gemini" || (state.codex.provider === "auto" && state.gemini.auto))));
+  return html`<div id="layout">
+    <nav id="side" aria-label="Main">
+      <div id="brand"><img src="/icon.svg" alt="" />Nightshift</div>
+      ${TABS.map(([v, label]) => html`<a href="#/${v}" aria-current=${v === view ? "page" : undefined}>${label}${v === "inbox" && waiting ? html`<span class="count" aria-label="${waiting} unread">${waiting}</span>` : null}</a>`)}
+      ${state && html`<div class="foot"><button onClick=${() => act("PUT", "/paused", { paused: !state.paused })}>${state.paused ? "Resume everything" : "Pause everything"}</button></div>`}
+    </nav>
+    <main>
+      ${gone ? html`<${Problems} list=${[gone]} />` : error && state && html`<${Problems} list=${error.problems} />`}
+      ${state?.paused && html`<div class="note">Everything is paused. Runs in progress will finish, but nothing new starts.</div>`}
+      ${account && !codexWorks && view !== "settings" && (account.signedIn === false || account.missing) && html`<div class="note bad item"><span>${account.path ? "The Claude CLI isn't signed in" : "The Claude CLI isn't on this PC"}, so routines can't run.</span><a class="button" href="#/settings">${account.path ? "Sign in" : "See Settings"}</a></div>`}
+      ${plan?.blockedUntil && html`<div class="note">Your Claude plan's usage limit is used up. ${codexWorks ? "Routines that run on Claude" : "Routines"} go on by themselves ${when(plan.blockedUntil).replace(/^Today /, "at ")}.</div>`}
+      ${state ? html`<${Page} route=${route} state=${state} />` : html`<${Missing} error=${error} />`}
+    </main>
+    ${message && html`<div id="toast" role="status">${message}</div>`}
+  </div>`;
+}
+
+render(html`<${App} />`, document.body);

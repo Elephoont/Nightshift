@@ -1,0 +1,26 @@
+{
+  "name": "nightshift-personal",
+  "version": "1.18.14",
+  "private": true,
+  "type": "module",
+  "description": "Runs Claude on a schedule on your own PC, through the Claude CLI and its own sign-in",
+  "engines": {
+    "node": ">=22.21"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts --open",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.2.0",
+    "croner": "11.2.1",
+    "hono": "5.0.6",
+    "htm": "3.1.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}

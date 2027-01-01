@@ -1,0 +1,8 @@
+node_modules/
+runtime/
+data/
+*.log
+dist/
+# Which programs are watched on your own PCs
+server-watch/watch.json
+server-watch/linux-watch.json

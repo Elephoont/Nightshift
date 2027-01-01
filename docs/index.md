@@ -1,0 +1,22 @@
+# Nightshift documentation
+
+These files are in the source folder. The installer and the GitHub release bundle include `README.md` and `PLAN.md`, but not `docs` or `openspec`.
+
+| Document | What's in it |
+|---|---|
+| [README](../README.md) | Setup, daily use, settings, permissions and where data is kept |
+| [Design and plans](../PLAN.md) | Why Nightshift works the way it does, and where to add things |
+| [Changes](changelog.md) | What changed in recent versions |
+| [Antigravity quota](../openspec/specs/antigravity-quota/spec.md) | OpenSpec: how the quota report is shown and cleared |
+
+## Find it in the README
+
+- [Set up](../README.md#set-up)
+- [GitHub release updates](../README.md#github-release-updates)
+- [Updating from inside Nightshift](../README.md#updating-from-inside-nightshift)
+- Who does the work: [Claude](../README.md#your-claude-plan), [Codex](../README.md#codex-next-to-claude), [Antigravity](../README.md#antigravity-on-your-google-plan) or [Gemini](../README.md#gemini-with-a-google-api-key)
+- [What starts a routine](../README.md#what-starts-a-routine)
+- [Routines that start other routines](../README.md#routines-that-start-other-routines)
+- [Permissions](../README.md#permissions)
+- [Settings by hand](../README.md#settings-by-hand)
+- [Develop](../README.md#develop)

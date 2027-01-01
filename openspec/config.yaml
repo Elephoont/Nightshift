@@ -1,0 +1,11 @@
+schema: spec-driven
+
+context: |
+  Nightshift is a Windows desktop app that runs user-configured routines through provider CLIs and APIs.
+  Use the existing provider, approval, scheduler, and idle-update paths. Preserve the current
+  release and provider priorities and keep each development handoff scoped to one task.
+  Keep small fixes lightweight. For substantial changes, write a scoped proposal, spec delta,
+  and verifiable tasks. Check tests and observed behavior before archiving the change.
+  Record changed paths, checks run, documentation implications, and pending installs.
+  Nightshift Documentation Sync maintains user-facing Markdown. Nightshift GitHub Maintenance
+  owns commits, pushes, and pull requests for a verified remote.

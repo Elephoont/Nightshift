@@ -1,0 +1,378 @@
+// Decides whether one tool call may run. Everything here fails closed: an input
+// shape we don't recognise is never allowed, only refused or sent to the user.
+//
+// How rules combine:
+//   Folders    the closest rule wins, so you can open a folder and close one inside it
+//   Names      (".env*") apply in every folder, and can only make the answer stricter.
+//              The one exception is a rule that gives the full path of that very file or folder
+//   Commands   and websites: if several rules match, the strictest wins
+import fs from "node:fs";
+import path from "node:path";
+import type { Answer, FileAnswers, MatchRule, Permissions } from "./types.ts";
+
+export interface ToolCall {
+  tool: string;
+  input: unknown;
+}
+
+export interface Decision {
+  action: Answer;
+  reason: string;
+}
+
+export interface PolicyContext {
+  permissions: Permissions;
+  /** The routine's working folder. */
+  folder: string;
+  /** Folders no routine may touch, whatever its rules say (this app's own data). */
+  forbidden: string[];
+  /** Folders no routine may change (this app's own code, which enforces these rules). */
+  locked: string[];
+  /** If the working folder is a copy: the folder it was made from. A run may not touch that one. */
+  original?: string;
+}
+
+export const MCP_SERVER = "nightshift";
+
+/** The tool the Claude CLI sends its permission prompts to. A model has no business calling it. */
+export const APPROVE_TOOL = "approve";
+
+/** What Claude calls one of our own tools. */
+export const ownTool = (name: string): string => `mcp__${MCP_SERVER}__${name}`;
+
+/** Files that make Claude Code, git or an editor run code, so editing them would escape the rules. */
+const PROTECTED = new Set([".claude", ".agents", ".git", ".vscode", ".idea", ".husky", ".npmrc"]);
+
+const STRICTNESS: Record<Answer, number> = { allow: 0, ask: 1, refuse: 2 };
+const strictest = <T extends { action: Answer }>(all: T[]): T => all.reduce((a, b) => (STRICTNESS[b.action] > STRICTNESS[a.action] ? b : a));
+const answer = (action: Answer, reason: string): Decision => ({ action, reason });
+/** When we can't tell what a call would do, "allow" isn't good enough. */
+const unsure = (otherwise: Answer, reason: string) => answer(otherwise === "refuse" ? "refuse" : "ask", reason);
+
+// Paths
+
+const WINDOWS = process.platform === "win32";
+const fold = (p: string) => (WINDOWS ? p.toLowerCase() : p);
+
+function readLink(p: string): string | null {
+  try {
+    return fs.readlinkSync(p);
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve a path the way the OS will, following links through whichever parent exists. */
+export function realPath(target: string): string {
+  let existing = path.resolve(target);
+  const missing: string[] = [];
+  let hops = 0;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(existing), ...missing);
+    } catch {
+      // A link to something that doesn't exist yet still leads outside, so follow it by hand.
+      const link = hops++ < 40 ? readLink(existing) : null;
+      if (link !== null) {
+        existing = path.resolve(path.dirname(existing), link);
+        continue;
+      }
+      const parent = path.dirname(existing);
+      if (parent === existing) return path.resolve(target);
+      missing.unshift(path.basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+/** Both must already be resolved and folded. */
+function within(target: string, folder: string): boolean {
+  const rel = path.relative(folder, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
+}
+
+export const isInside = (target: string, folder: string) => within(fold(realPath(target)), fold(realPath(folder)));
+
+/** Device paths, home shortcuts and alternate data streams have no place in a folder rule. */
+export function isOddPath(p: string): boolean {
+  if (/^\s*~/.test(p) || p.includes("\0") || /^[\\/]{2}[?.][\\/]/.test(p)) return true;
+  return WINDOWS && /:/.test(p.replace(/^[a-z]:(?=[\\/])/i, ""));
+}
+
+const isRemote = (p: string) => WINDOWS && /^[\\/]{2}/.test(p);
+/** Windows ignores trailing dots and spaces, so ".git." is ".git". */
+const segmentsOf = (p: string) => p.split(/[\\/]/).filter(Boolean).map((s) => s.toLowerCase().replace(/[. ]+$/, ""));
+
+export const isName = (rule: string) => !/[\\/:]/.test(rule);
+const escape = (s: string) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+
+interface Root extends FileAnswers {
+  at: string;
+  label: string | null;
+}
+
+/** The file rules, resolved once so that checking thousands of files stays quick. */
+export class FilePolicy {
+  readonly #ctx: PolicyContext;
+  readonly #own: string;
+  readonly #roots: Root[];
+  readonly #names: (FileAnswers & { pattern: RegExp; label: string })[];
+  readonly #forbidden: string[];
+  readonly #locked: string[];
+  readonly #original: string | null;
+  readonly #network: string[];
+  readonly #sandboxed: boolean;
+
+  constructor(ctx: PolicyContext) {
+    this.#ctx = ctx;
+    const real = (p: string) => fold(realPath(path.resolve(ctx.folder, p)));
+    const { ownFolder, files } = ctx.permissions;
+    const places = files.filter((f) => !isName(f.path));
+    this.#own = real(ctx.folder);
+    this.#roots = [
+      { at: this.#own, label: null, ...ownFolder },
+      ...places.map((f) => ({ at: real(f.path), label: f.path, read: f.read, change: f.change })),
+    ];
+    this.#names = files.filter((f) => isName(f.path)).map((f) => ({ ...f, label: f.path, pattern: new RegExp(`^${escape(f.path.toLowerCase()).replace(/\*/g, ".*")}$`) }));
+    this.#forbidden = ctx.forbidden.map(real);
+    this.#locked = ctx.locked.map(real);
+    this.#original = ctx.original ? real(ctx.original) : null;
+    this.#network = [ctx.folder, ...places.map((f) => f.path)].filter(isRemote).map((p) => fold(path.resolve(p)));
+    // A routine's sandbox lives inside this app's data, and is the one part of it the routine may use.
+    this.#sandboxed = this.#forbidden.some((f) => within(this.#own, f));
+  }
+
+  /** Refuses paths that are bad on sight. Even looking at an unknown server would send it your Windows sign-in. */
+  precheck(target: string): Decision | null {
+    if (isOddPath(target)) return answer("refuse", `${target} is a special path`);
+    const full = path.resolve(this.#ctx.folder, target);
+    const unlisted = isRemote(full) && !this.#network.some((n) => within(fold(full), n));
+    return unlisted ? answer("refuse", `${target} is on a network location you haven't listed`) : null;
+  }
+
+  /** Checks a path exactly as a tool gave it. */
+  check(target: string, verb: keyof FileAnswers): Decision {
+    return this.precheck(target) ?? this.checkReal(realPath(path.resolve(this.#ctx.folder, target)), verb, target);
+  }
+
+  /** Checks a path that's already resolved. */
+  checkReal(real: string, verb: keyof FileAnswers, shown = real): Decision {
+    const at = fold(real);
+    const inSandbox = this.#sandboxed && within(at, this.#own);
+    if (!inSandbox) {
+      if (this.#forbidden.some((f) => within(at, f))) return answer("refuse", `${shown} is off limits, because it holds Nightshift's data or your Claude sign-in`);
+      if (verb === "change" && this.#locked.some((f) => within(at, f))) return answer("refuse", `${shown} is code that Nightshift runs`);
+    }
+
+    if (this.#original && within(at, this.#original)) return answer("refuse", `${shown} is in the original folder. Use the same file in your copy, ${this.#ctx.folder}, instead`);
+
+    const matching = this.#roots.filter((r) => within(at, r.at));
+    const closest = Math.max(...matching.map((r) => r.at.length));
+    const found: Decision[] = matching
+      .filter((r) => r.at.length === closest)
+      .map((r) => answer(r[verb], r.label ? `Your rule for ${r.label} covers ${shown}` : `${shown} is in its own folder`));
+    if (!found.length) found.push(answer(this.#ctx.permissions.elsewhere[verb], `${shown} is outside the folders you listed`));
+
+    // Names are looked for below the closest folder rule. That way, a rule for a folder
+    // called ".vscode" opens it, and the name of a folder further up doesn't matter.
+    const below = segmentsOf(matching.length ? at.slice(closest) : at);
+    if (verb === "change") {
+      const hit = below.find((s) => PROTECTED.has(s));
+      if (hit) return answer("refuse", `Changing ${hit} can make other programs run code, so it needs a rule of its own`);
+    }
+    for (const n of this.#names) if (below.some((s) => n.pattern.test(s))) found.push(answer(n[verb], `Your rule for ${n.label} covers ${shown}`));
+    return strictest(found);
+  }
+
+  /** True if nothing in this folder could be read, so a search can skip it. */
+  canSkip(realFolder: string): boolean {
+    const at = fold(realFolder);
+    const deeper = this.#roots.some((r) => r.at !== at && within(r.at, at));
+    return !deeper && this.checkReal(realFolder, "read").action === "refuse";
+  }
+}
+
+/**
+ * The same rules for a copy of the working folder, or back again. Full paths inside the folder move
+ * along, and relative ones that lead out of it still lead to the same place.
+ */
+export function moveRules(p: Permissions, from: string, to: string): Permissions {
+  const move = (rule: string) => {
+    if (isName(rule)) return rule;
+    const full = path.resolve(from, rule);
+    if (!within(fold(full), fold(path.resolve(from)))) return full;
+    return path.isAbsolute(rule) ? path.join(to, path.relative(from, full)) : rule;
+  };
+  return { ...p, files: p.files.map((f) => ({ ...f, path: move(f.path) })) };
+}
+
+/** Whether changing this file can make another program run code. */
+export const isProtected = (file: string): boolean => segmentsOf(file).some((s) => PROTECTED.has(s));
+
+// Reading tool inputs
+
+/** An input with keys we don't know might carry a path we'd miss, so treat it as unreadable. */
+function hasOnly(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).every((k) => keys.includes(k));
+}
+
+/** One text field of an input, as a list, or null if anything about the input is unexpected. */
+function field(input: unknown, key: string, others: string[]): string[] | null {
+  return hasOnly(input, [key, ...others]) && typeof input[key] === "string" ? [input[key]] : null;
+}
+
+/** What a call would do. "targets" is null if its input isn't in a shape we know. */
+export interface Meaning {
+  does: "read" | "change" | "command" | "site";
+  targets: string[] | null;
+}
+
+/** Null means it's a tool we don't let routines use. */
+export function meaning({ tool, input }: ToolCall): Meaning | null {
+  switch (tool) {
+    case "Read":
+      return { does: "read", targets: field(input, "file_path", ["offset", "limit", "pages", "allow_large"]) };
+    case "Edit":
+      return { does: "change", targets: field(input, "file_path", ["old_string", "new_string", "replace_all"]) };
+    case "Write":
+      return { does: "change", targets: field(input, "file_path", ["content"]) };
+    case "PowerShell":
+      return { does: "command", targets: field(input, "command", ["description", "timeout"]) };
+    case "WebFetch":
+      return { does: "site", targets: field(input, "url", ["prompt", "offset"]) };
+    default:
+      return null;
+  }
+}
+
+// Commands and websites
+
+/** Anything PowerShell could use to chain, redirect, substitute or expand into a different command. */
+const SHELL_SYNTAX = /[;&|<>`$(){}\r\n]/;
+const tidy = (command: string) => command.trim().replace(/\s+/g, " ");
+
+function commandMatches(command: string, rule: MatchRule): boolean {
+  // A trailing " *" also matches the bare command: "git log *" covers "git log".
+  const pattern = escape(tidy(rule.match)).replace(/ \*$/, "(?: .*)?").replace(/\*/g, ".*");
+  // Case matters when allowing, because "git branch -D" does more than "git branch -d".
+  return new RegExp(`^${pattern}$`, WINDOWS && rule.answer !== "allow" ? "i" : "").test(tidy(command));
+}
+
+/** A site covers its subdomains too. */
+const siteMatches = (host: string, rule: string) => new RegExp(`^(?:.*\\.)?${escape(rule.toLowerCase()).replace(/\*/g, ".*")}$`).test(host);
+
+function byRules(rules: MatchRule[], matches: (rule: MatchRule) => boolean, otherwise: Answer, unlisted: string): Decision {
+  const found = rules.filter(matches).map((r) => answer(r.answer, `Your rule "${r.match}"`));
+  return found.length ? strictest(found) : answer(otherwise, unlisted);
+}
+
+function decideCommand(command: string, p: Permissions): Decision {
+  if (!SHELL_SYNTAX.test(command)) return byRules(p.commands, (r) => commandMatches(command, r), p.otherCommands, `Command isn't on your list: ${command}`);
+  // A chained command could hide one you've restricted, so it never matches a rule.
+  const reason = `Command chains, redirects or expands variables: ${command}`;
+  return p.commands.some((r) => r.answer !== "allow") ? unsure(p.otherCommands, reason) : answer(p.otherCommands, reason);
+}
+
+function decideSite(address: string, p: Permissions): Decision {
+  const url = URL.parse(address);
+  if (!url || !/^https?:$/.test(url.protocol)) return answer("refuse", `${address} isn't a web address`);
+  return byRules(p.sites, (r) => siteMatches(url.hostname, r.match), p.otherSites, `Website isn't on your list: ${url.hostname}`);
+}
+
+// The decision
+
+export function decide(call: ToolCall, ctx: PolicyContext): Decision {
+  const p = ctx.permissions;
+  const own = call.tool.startsWith(`${MCP_SERVER}__`);
+  if (own && call.tool !== `${MCP_SERVER}__${APPROVE_TOOL}`) return answer("allow", "Nightshift's own tool");
+
+  const what = meaning(call);
+  if (!what) return answer("refuse", `${call.tool} isn't available to routines`);
+  const { does, targets } = what;
+  if (does === "command") return targets ? strictest(targets.map((c) => decideCommand(c, p))) : unsure(p.otherCommands, "Couldn't read the command");
+  if (does === "site") return targets ? strictest(targets.map((u) => decideSite(u, p))) : unsure(p.otherSites, "Couldn't read the web address");
+  if (!targets) return unsure(p.elsewhere[does], `Couldn't tell which files it wants to ${does}`);
+  const policy = new FilePolicy(ctx);
+  return strictest(targets.map((f) => policy.check(f, does)));
+}
+
+/**
+ * The narrowest change to the rules that would allow this exact call from now on, for the
+ * "Always allow" button. Null if there isn't one, such as for a chained command.
+ */
+export function alwaysAllow(call: ToolCall, ctx: PolicyContext): { permissions: Permissions; label: string } | null {
+  const p = structuredClone(ctx.permissions);
+  const added: string[] = [];
+  const allowMatch = (rules: MatchRule[], match: string) => {
+    added.push(match);
+    const same = (r: MatchRule) => (r.answer === "allow" ? r.match === match : r.match.toLowerCase() === match.toLowerCase());
+    return [...rules.filter((r) => !same(r)), { match, answer: "allow" as const }];
+  };
+  const what = meaning(call);
+  if (!what?.targets) return null;
+  const { does, targets } = what;
+  if (does === "read" || does === "change") {
+    const policy = new FilePolicy(ctx);
+    for (const f of targets) {
+      if (policy.check(f, does).action !== "ask") continue;
+      const at = realPath(path.resolve(ctx.folder, f));
+      const other = does === "read" ? "change" : "read";
+      const rule = { path: at, read: "allow", change: "allow", [other]: policy.checkReal(at, other).action } as Permissions["files"][number];
+      p.files = [...p.files.filter((r) => fold(path.resolve(ctx.folder, r.path)) !== fold(at)), rule];
+      added.push(at);
+    }
+  } else if (does === "command") {
+    for (const c of targets) {
+      if (c.includes("*")) return null; // it would become a wildcard
+      if (decideCommand(c, ctx.permissions).action === "ask") p.commands = allowMatch(p.commands, tidy(c));
+    }
+  } else {
+    for (const u of targets) if (decideSite(u, ctx.permissions).action === "ask") p.sites = allowMatch(p.sites, new URL(u).hostname);
+  }
+  // Only offer it if it works. A stricter rule of yours may still stand in the way.
+  return added.length && decide(call, { ...ctx, permissions: p }).action === "allow" ? { permissions: p, label: added.join(", ") } : null;
+}
+
+export interface Abilities {
+  change: boolean;
+  command: boolean;
+  site: boolean;
+}
+
+/** What these rules could ever allow. Tools for anything else aren't shown to the model at all. */
+export function abilities(p: Permissions): Abilities {
+  const possible = (...answers: Answer[]) => answers.some((a) => a !== "refuse");
+  return {
+    command: possible(p.otherCommands, ...p.commands.map((r) => r.answer)),
+    site: possible(p.otherSites, ...p.sites.map((r) => r.answer)),
+    change: possible(p.ownFolder.change, p.elsewhere.change, ...p.files.map((f) => f.change)),
+  };
+}
+
+/** The same rules without changing files or running commands, for a routine that asks for less. */
+export function readOnly(p: Permissions): Permissions {
+  const still = (a: FileAnswers): FileAnswers => ({ read: a.read, change: "refuse" });
+  return { ...p, ownFolder: still(p.ownFolder), files: p.files.map((f) => ({ path: f.path, ...still(f) })), elsewhere: still(p.elsewhere), commands: [], otherCommands: "refuse" };
+}
+
+/** The same rules in plain words, for the prompt. Knowing them up front saves the model wasted calls. */
+export function describe(ctx: Pick<PolicyContext, "permissions" | "folder">): string {
+  const { permissions: p, folder } = ctx;
+  const words: Record<Answer, string> = { allow: "allowed", ask: "needs the user's approval", refuse: "refused" };
+  const both = (a: FileAnswers) => (a.read === a.change ? `reading and changing ${words[a.read]}` : `reading ${words[a.read]}, changing ${words[a.change]}`);
+  const list = (title: string, rules: MatchRule[], other: string, otherwise: Answer) =>
+    rules.length ? [`- ${title}:`, ...rules.map((r) => `  - \`${r.match}\`: ${words[r.answer]}`), `  - ${other}: ${words[otherwise]}`] : [`- ${title}: ${words[otherwise]}`];
+  const asks = JSON.stringify(p).includes('"ask"');
+  return [
+    "- Files (the closest folder rule wins, and a file name rule applies everywhere):",
+    `  - \`${folder}\`, your working folder: ${both(p.ownFolder)}`,
+    ...p.files.map((f) => `  - \`${f.path}\`: ${both(f)}`),
+    `  - Anywhere else: ${both(p.elsewhere)}`,
+    ...list("Shell commands (* is a wildcard)", p.commands, "Any other command", p.otherCommands),
+    ...list("Websites", p.sites, "Any other site", p.otherSites),
+    "- Run one plain command at a time. Pipes, redirects, chaining and variables don't match the rules above.",
+    `- To see what files there are, use \`${ownTool("list_files")}\`. To search inside them, use \`${ownTool("search_files")}\`.`,
+    "- If a call is refused, don't retry it or look for a way around it. Carry on and mention it in your report.",
+    ...(asks ? ["- Anything that needs approval pauses the run, possibly for a long time, so only do it if the task needs it."] : []),
+  ].join("\n");
+}

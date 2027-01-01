@@ -1,0 +1,408 @@
+# Nightshift for your own PC
+
+Runs Claude on a schedule, on your own PC and your own Claude plan. Each routine has its own instructions, folder, permissions and memory. The design and what's next are in [PLAN.md](PLAN.md). In the source folder, [docs/index.md](docs/index.md) lists the other documents and recent changes.
+
+It's the personal sibling of the work version in `..\nightshift`. That one runs Cline or Claude with API keys. This one uses the Claude CLI, and Codex if you like, with their own sign-ins, so there are no keys to set up. They share no data and can run side by side.
+
+The automated tests use pretend providers, so they don't show whether your own sign-in works. Start a small routine by hand to check that.
+
+## Set up
+
+1. Double-click `install.cmd`. It installs Nightshift for your Windows account, opens the page in your browser and puts a moon icon next to the clock. It needs no admin rights.
+2. Under **Settings**, press **Sign in**. The CLI's own sign-in opens in a window. The Claude desktop app has a separate sign-in, so being signed in there isn't enough.
+3. Under **Routines**, create one and press **Run now**.
+
+Nightshift uses the `claude.exe` you installed. If there isn't one, it uses the copy inside the Claude desktop app. To install your own:
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+Routines only run while Nightshift is running. Once installed, it starts when you sign in to Windows, which you can turn off under **Settings**. If it crashes, it starts itself again, up to five times an hour. The icon shows how many things wait in your inbox. Right-click it to pause everything or quit. You can close the page at any time.
+
+From a command prompt, `nightshift.cmd --quit` stops it and `nightshift.cmd --console` runs it in that window, so you can see what it's doing.
+
+### GitHub release updates
+
+An installed copy can opt in to updates from a trusted public GitHub repository. Set the Windows user environment variable `NIGHTSHIFT_RELEASE_REPO` to `owner/repository` and sign out of Windows and back in so Nightshift starts with the new setting. Leave it unset to use the local update workflow. Only configure a repository whose maintainers you trust to run code on your PC.
+
+Nightshift checks the latest stable release a minute after startup and every six hours. For a newer `vX.Y.Z` release, it downloads the `nightshift-source.json` asset and checks the SHA-256 digest in GitHub's release metadata. The asset maps relative source paths to base64 file contents. Its package version must match the release tag.
+
+From a clean release checkout, run `node scripts/build-release.ts` with Node 22.21 or newer and Git on your PATH. This creates `nightshift-source.json` in your current directory and prints its SHA-256. Supply a different output path as the first argument to build a second copy for comparison. The builder reads tracked installer inputs from the checkout and includes a smoke test that checks routine loading, package versions and UI syntax. Run the full test suite on the release checkout before publishing.
+
+Nightshift stages the release separately and uses the regular installer once routines are idle. The installer keeps your settings and restores the previous version if the new one fails to start. A failed install from a release is reported in the inbox and won't keep retrying the same asset. If Nightshift closes before the installation itself begins, the next check can offer that asset again. The local source folder is preserved.
+
+### What the installer does
+
+| | Where |
+|---|---|
+| Program, with its own Node | `%LOCALAPPDATA%\Programs\Nightshift` |
+| Your routines, memory and history | `%LOCALAPPDATA%\Nightshift` |
+
+- It offers to get the Claude CLI with Anthropic's own installer, if you don't have it.
+- It adds Nightshift to the Start menu, to what starts when you sign in, and to **Installed apps** in Windows Settings.
+- **To update,** run the new version's `install.cmd`. It saves the database first and starts the new version next to the old one. If that doesn't start, it puts everything back and starts the old one again. The last five database copies are in `backups` in the data folder.
+- **To remove it,** use **Installed apps**. It asks whether to delete your routines too, and keeps them unless you say yes.
+
+**For another PC,** run `scripts\pack.ps1`. It makes `dist\Nightshift-<version>.zip`, without any of your data. Unzip it there and run `install.cmd`, which downloads Node from nodejs.org and five packages from npm. To bring your routines along, copy the data folder while Nightshift is closed on both PCs.
+
+You can also run it without installing, straight from this folder with `nightshift.cmd`. Its data is then in `data` here. Only one of the two can run at a time.
+
+## Your Claude plan
+
+Runs count towards the same limits as everything else you do with Claude. **Settings** and **Usage** show how much of them is used, going by the last answer a routine got.
+
+- **The limit is used up:** runs wait until it starts again. One that was cut off halfway carries on in the same conversation, so nothing is done twice.
+- **You're offline, or Claude is overloaded:** a run that started by itself tries again after 2, 5, 15 and 30 minutes. If you started it yourself, it fails at once and says why.
+- **You're signed out:** the run fails and tells you once. Sign in under **Settings**.
+
+None of these pause a routine. Three other failures in a row do. A waiting run has a **Try now** button.
+
+To keep more of your plan for yourself, set **Tokens per day** or a cheaper **Model** under **Settings**. Each routine can have its own model and its own limit per run. These limits count everything Claude reads, also what comes from its cache, so the numbers get large quickly. A run that's nearly at one of its limits is told so once, so it can save its work and report before it's cut off.
+
+Nightshift runs the Claude CLI unchanged and never sees your sign-in. An API key in your environment is ignored, so runs can't be billed to it by accident.
+
+## Codex next to Claude
+
+Routines can also run on OpenAI's Codex, on your own ChatGPT plan. Under **Settings** you choose who does the work, and each routine can choose for itself under **Who does the work**.
+
+1. Install the Codex CLI or OpenAI's extension for VS Code. Nightshift finds either.
+2. Under **Settings**, **Codex**, press **Sign in**. Nightshift has its own Codex sign-in, so being signed in to Codex elsewhere isn't enough, and your own Codex settings aren't used or changed.
+3. Pick **Codex**, or **Automatic**.
+
+- **Automatic** looks at both plans when a run starts and takes the one with more left of its tightest limit. If they're equal or Codex isn't signed in, that's Claude. If a limit turns out to be used up, or a sign-in is refused, before a run has done anything, it starts on the other one right away. A refused sign-in isn't used by **Automatic** again until you've signed in anew, a run on it works, or 6 hours have passed.
+- **A run that was cut off halfway** waits for the one it began with, because only that one has the conversation. A reply stays with the one that did the run too, as long as that one can work. If you've picked the other one since, it starts fresh with your reply.
+- **Plan left over** goes by the plan of the one that does the work. With **Automatic** that can be either plan, whichever has something left over.
+- **A model** only counts with its own provider. A routine set to `opus` uses Codex's model from **Settings** when it runs on Codex.
+- **The same rules go for both.** Codex doesn't ask before each of its own tools, so Nightshift switches those off and gives it its own tools for files, commands and web pages. They ask first, like Claude's.
+- Each run shows who did it.
+
+## Antigravity, on your Google plan
+
+Routines can also run with Google's Antigravity CLI, on your own Google plan and without an API key.
+
+1. Install it in PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex`
+2. Under **Settings**, **Antigravity**, press **Look again** and then **Sign in with Google**. That sign-in is for Nightshift only, and all your routines use it. Signing in to `agy` yourself doesn't count here. Nightshift never sees it.
+3. Pick **Antigravity** under **Who does the work**, or for a single routine.
+
+- **The same rules go for it.** Its own tools are refused by its permission rules and by a hook that runs before each call, and it gets Nightshift's tools, which ask first. Before a new version of it does any work, Nightshift runs it against a pretend Google on this PC to see whether that holds. If it doesn't, nothing is started with it. The same goes once a run was stopped because it got around the rules, until Antigravity is updated.
+- **Your plan only.** AI credits are switched off for these runs, and keys and cloud projects in your environment are left out. When your quota is used up, a run waits until the time that Antigravity gives, or else tries again every hour.
+- **Models.** Leave the model empty for Antigravity's own default. If your account doesn't offer the one you picked, a run uses that default too and says so in its log.
+- **Automatic** and **Plan left over** don't use it, because Google doesn't document how its CLI says what's left.
+- **Google plan quota** under **Settings** shows what the CLI says in its own words, with reset times if it gives them, and when Nightshift got that answer. Press **Look again** for a new one. If the CLI gives no usable answer or you're signed out, it says the quota is unavailable instead of showing an old one.
+- Your own Antigravity settings, hooks and tool servers don't count here and aren't changed.
+
+## Gemini, with a Google API key
+
+This is separate from Antigravity. It uses a Google AI Studio API key instead of your Google plan, and **Google may charge you for it**.
+
+1. Under **Settings**, **Gemini**, save a key that is restricted to the Gemini API. Nightshift checks which models it offers.
+2. Choose a text model that supports function calling and press **Save Gemini settings**.
+3. Pick **Gemini** under **Who does the work**, or for a single routine.
+
+- **Automatic** only uses Gemini if you allow that under **Settings**, **Gemini**, and then only when both Claude and Codex are unavailable or at their limits. Saving a key turns this off again.
+- **Plan left over** can't start Gemini runs, because Google doesn't say how much is left.
+- **When the quota is reached,** a run waits as long as Google says, or else an hour.
+- **The same rules go for it.** It only gets Nightshift's tools, which ask first.
+
+## What starts a routine
+
+You can combine these, or use none and start it by hand.
+
+- **A schedule.**
+- **Another routine.** It starts each time that one finishes, only if it says it needs you, or only if it fails. It gets the other one's report, and sees what it changed if its own rules let it read those files. So one can look for a bug, the next fix it and a third review the fix.
+- **Files that change** in a folder, or only those that match a pattern such as `*.csv`. It starts once the folder has been quiet for a minute, and is told which files changed. Its own changes don't count, and neither do changes made while Nightshift is closed or paused.
+
+- **Something on this PC:** nobody uses it for a while, you unlock it, or a program closes or crashes. Nightshift looks every 5 seconds.
+- **News on GitHub:** a new issue, a new pull request or a failed build. The routine gets the text of the issue, the changes in the pull request or the end of the build's log. See [GitHub](#github).
+- **Plan left over.** For work that can wait. It runs in the last hour of your 5-hour limit or the last day of your weekly one, if enough is left and nothing else is running, one routine at a time. It stops at 80% of the 5-hour limit and 90% of the weekly one. Nightshift only hears how much is left when a routine runs, so at least one has to run some other way. **At most once every** sets the hours between two of these runs.- **Another program.** The routine gets its own address. Opening it starts the routine, so a script, a Stream Deck or home automation can do that. Add `&text=` or POST some text to pass something on. Anyone with the address can start the routine, so treat it like a password. Other devices can only use it if you allow that, see [Other devices](#other-devices).
+- **You, from Discord or a chat.** See [Discord](#discord) and [Chat](#chat).
+
+**Turn off** on a routine's page stops all of them. You can still start it by hand.
+
+## Ready-made routines
+
+**New routine** offers three to start from. Pick a folder, change what you like and save.
+
+| | What it does | When |
+|---|---|---|
+| Daily git summary | What changed since the last summary, and what isn't committed or pushed yet | Weekdays at 07:45 |
+| Dependency check | Which npm packages are vulnerable or outdated, and which updates are worth doing | Mondays at 07:30 |
+| Workflow review | At most five suggestions to save you time, with evidence for each | Fridays at 15:00 |
+
+They only read. Each one is a file in `templates\`. To add your own, copy one under a new name.
+
+## Connections
+
+What a routine can use besides files, commands and websites. Each is off until you tick it.
+
+- **Git history:** commits and their changes, and what isn't committed yet. Files the routine may not read are left out.
+- **Outdated and vulnerable npm packages:** runs `npm outdated` and `npm audit`, which contact the registry you've set up for npm. Other kinds of packages are named but not checked.
+- **Your past Claude Code sessions:** a summary of your sessions in the routine's folder: which commands failed, which files you changed most, what you asked for and what you corrected. It quotes what you typed. Things that look like keys or passwords are hidden, but that can miss some.
+- **Nightshift's own run history:** for a routine that looks after the others. It sees how the runs of every routine went: headlines, errors, and which files and commands were refused or needed your approval. Full reports, prompts and what tools gave back are left out, but a headline, error or command can still say something about another routine's work.
+- **Nightshift's complete logs:** all of that too, and what Nightshift itself reported. This can include parts of files the routine may not read. It can't change or delete logs.
+- **Control of Nightshift itself:** see below.
+- **Ideas board:** see [Ideas](#ideas).
+
+### Letting Claude control Nightshift
+
+A routine with **Control of Nightshift itself** sees every routine with all its settings, memory and logs, and can create, change, pause and start them. **Ask Claude** has this from the start, so you can say things like *move the git summary to 7 in the morning* on Discord. You can turn it off like any connection.
+
+- **What you ask for just happens.** Three things wait for your yes: deleting a routine, giving one more access than it has, which includes the one that asks, and rewriting the instructions of a routine that may do more than the one that asks. You see the new instructions in full. A new routine may have as much access as the one that makes it, and more needs your yes.
+- **Everything can be undone.** The **Routines** page lists what Claude changed, with **Undo**. You can also ask Claude to undo it. If a routine was changed again since, undo the later change first.
+- **It can hand any routine a task without asking,** also one that may do more than it can itself. So give this only to a routine you'd trust with that.
+- **A routine you haven't approved yet can't be changed this way,** so what you approve is what you were shown.
+- It can look at the app's own settings but not change them, and it can't add a folder on another computer.
+- Runs that you didn't start yourself keep to the same limits as routines that start each other.
+
+## Working in a copy
+
+A routine that works in one of your folders and may change something gets a fresh copy of that folder for every run. Your own files stay as they are until you apply the changes. Under **Files it changes** you choose what happens at the end:
+
+| | |
+|---|---|
+| Ask me before applying changes | You see what changed in your inbox, with **Apply** and **Discard**. New routines start with this. |
+| Apply changes by itself | Only if the run finishes, its rules allow every change and you haven't touched the same files meanwhile. Otherwise it asks you. |
+| Throw changes away | For runs that test or try things, where only the report matters. |
+| Work directly in the folder | No copy. You can undo a run's edits afterwards. |
+
+- **What's in the copy:** in a git project, everything git would commit, as it is on disk right now, plus the last 50 commits. Without git, everything except folders like `node_modules`. Files that usually hold secrets, such as `.env` and `*.pem`, stay out. To include a file, add a rule with its full path. A folder can have up to 100,000 files and 5 GB.
+- **Commits in the copy** are thrown away. Only the files count, and committing them is up to you.
+- **If you've changed the same file,** Nightshift says so and only replaces yours if you confirm it. The old version of everything it replaces or deletes is kept in `trash\changes-...`.
+- **A reply** goes on with changes you haven't decided about.
+- **A run that fails or is cut off** still shows you what it changed. So does one you stop while it waits to carry on. If its copy can't be read just then, Nightshift keeps the copy for 30 days and looks again by itself.
+- Files marked **Look closely** are ones its rules don't let it change, or ones that can make other programs run code.
+
+Only its working folder is copied. Other folders that a rule opens are changed directly. The copy doesn't hold back commands either: one you allow can still reach the rest of your PC. That's what containers are for, see [PLAN.md](PLAN.md).
+
+### Undoing direct changes
+
+When a run writes or edits a file outside a copy, Nightshift keeps the file as it was for 30 days. The run's page lists those files, with **Undo** for one or all of them.
+
+- **If a file has changed since,** by you or a later run, or while the run waited to carry on, it says so and asks before it replaces it. What an undo replaces is kept in `trash\undone-...`.
+- **The routine's next run is told,** so it doesn't make the same change again.
+- **What a command changed isn't covered,** such as files that a script moved or deleted. Files over 50 MB aren't kept either, and neither is anything past 500 MB per run. If the old version couldn't be kept, such as on a full disk, the file is listed as one that can't be undone.
+
+## Files in reports
+
+Click the full path of a file or folder in a report to open it. Folders, text, PDFs and pictures open right away. Anything else, such as a script or program, is only shown in its folder, so a click never runs something an agent wrote. Files on other computers aren't opened.
+
+## Chat
+
+On the **Chat** page you can ask Claude for anything, also what has nothing to do with Nightshift: find a file, run a command, look something up, or change a routine. The routine **Ask Claude** answers, as on [Discord](#discord), so it has the same tools and memory and goes by its rules. To let it do more without asking, change those on its page, or press **Always allow** when it asks.
+
+- **Each chat is a conversation of its own** that Claude remembers, also after Nightshift restarts. Chats don't wait for each other or for other runs. What you write in one chat is answered in order.
+- **Requests and questions** appear in the chat. If Claude is waiting for your answer to a question, what you write is the answer.
+- **While it works** you see its latest steps. **Stop** ends that, and what you wrote after it.
+- **If you go on with something else,** you get a notification once the answer is there, if it took a minute or more.
+- **On Discord** you don't hear about these chats, except for messages that Claude sends you on purpose. Say `inbox` to the bot to answer a request from there. If you've set up a log in your server, it lists these runs too.
+- To have it look at a file, give its path. You can't attach one.
+
+## Ideas
+
+The **Ideas** page is a board of things that a routine could do some day. Add one there, or say `idea` and what should be done to the bot on [Discord](#discord). A second line becomes the description.
+
+- **Routines with the connection Ideas board** see it, and can take an open idea that fits their task when a run has room for it. They still only do what their rules allow. **Ask Claude** has the connection from the start. For other routines you turn it on.
+- **Only one routine can have an idea.** Once it's taken, others can't take it until it's given back, or you press **Take it back**. A routine that you delete lets go of its ideas. You can also mean an idea for one routine only.
+- **What routines suggest waits for your approval,** in your inbox and on the board. No routine can take it before that. A routine can have 5 suggestions waiting. You don't get a notification or a direct message for these unless you've chosen to get everything. Say `ideas` to the bot to see and approve them there.
+- **A finished idea** says what was done and links to the run that did it. If you don't agree, press **Open again**.
+
+## Claude apps
+
+The Claude desktop app and Claude Code on this PC can control Nightshift too. Turn on **Let Claude on this PC control Nightshift** under **Settings**, open the folder it shows, and set up the app you use:
+
+- **Claude desktop app:** install `nightshift.mcpb` as an extension, and add `nightshift-skill.zip` as a skill.
+- **Claude Code:** double-click `Set up Claude Code.cmd`. It adds the connection and the skill for all your projects.
+
+The skill tells Claude when a routine is the right thing for what you ask, and the connection gives it the tools. They only work on this PC, while Nightshift is running.
+
+- **It goes by the rules of Ask Claude.** Deleting a routine, giving one more access and rewriting one that may do more than Ask Claude wait for your yes, in Nightshift's inbox or on Discord. The app that asks can't answer that itself. If you take the connection **Control of Nightshift itself** away from Ask Claude, the apps lose it too.
+- **If you take longer than 45 seconds to answer,** Claude goes on without it. What you allow still happens, for up to an hour.
+- **What it changed** is on the **Routines** page, with a button to undo it.
+- **The key** stays in Nightshift's data folder and isn't in the settings of either app. Any program that runs as you could read it there, as with the rest of your files.
+- **To stop it,** turn the setting off. That works at once.
+
+## Replies
+
+Every report has a reply box.
+
+- **Reply** carries on that run straight away. The agent still has the whole conversation. If the routine has since moved to another folder, or Claude has cleared the conversation out, it starts fresh with your reply instead.
+- **Save for next run** leaves a note that the next run reads first.
+
+Claude Code keeps the conversations, next to your own, and by default clears them out after 30 days.
+
+## Discord
+
+A private bot of your own sends you what lands in your inbox, and takes orders. Set it up under **Settings**:
+
+1. On [Discord's developer page](https://discord.com/developers/applications), press **New Application** and give it a name. Use a new one, not a bot that does something else.
+2. Under **Bot**, press **Reset Token**, copy the token and save it in Nightshift. It needs no special intents. Turn off **Public Bot**, so nobody else can add it.
+3. In Nightshift, press **Add it to a server** and pick a server of yours. Discord only lets a bot write to people it shares a server with. Then press **Send a test**.
+
+Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/server`, `/board`, `/run`, `/report`, `/routines`, `/status`, `/inbox`, `/idea`, `/ideas`, `/limits`, `/stop`, `/pause`, `/resume` or `/help`. `/run`, `/report` and `/stop` suggest names while you type. The same words work without the slash, and then `run git summary: only today` adds a note. Discord's **Reply** on a report answers that report. Questions and changes come with buttons.
+
+**Ask Claude anything.** `/ask`, or just a whole sentence, gives Claude something to do that no routine is for. A routine called **Ask Claude** does it, which is made the first time. It can use the web and its own folder, and asks before it touches your files or runs a command. You can change its rules like any other's. Use **Reply** on an answer to go on about it.
+
+**Chat in a channel.** Say `chat` and the name of a channel to the bot, or pick one under **Settings**. There you can write without a command:
+
+- Each message in the channel starts a thread, and Claude answers in it. A thread is one conversation that Claude remembers, also after Nightshift restarts. Use **Reply** on a message to show which one you mean.
+- It goes by the rules of **Ask Claude**. Permission requests, questions and problems appear in the thread. Say `stop` there to stop what it's doing.
+- Messages in one thread are answered in order. Threads don't wait for each other, or for other runs.
+- It only answers you, but whoever can see the channel can read along.
+- Discord only lets the bot read there once **Message Content Intent** is on. The bot offers to turn that on, or do it yourself on Discord's developer page, under **Bot**. Without it, everything else keeps working.
+- The bot has to be allowed to create public threads and to send messages in threads. An administrator is.
+
+**A log in your server.** Say `server` to the bot, or pick a server under **Settings**. It makes a channel called `nightshift-log` that only you and the bot can see, as long as nobody else is an administrator there. Every run and everything else from your inbox goes there. Your direct messages then only get what needs you, problems, messages from routines and answers to what you asked. If the bot may not make channels yet, it gives you a link that makes it an administrator of that server.
+
+**A live overview.** Say `board` to the bot, or turn it on under **Settings**. One message stays pinned in the log's channel and shows what's running, what waits for you, what comes next, the latest results and how much of your plan is used. Nightshift keeps it up to date by itself, within about 10 seconds, and it uses no tokens. If you delete it, it comes back. `board off` removes it.
+
+**Files on your phone.** Ask Claude for a file from your PC, and it sends it to the thread you're in or to your direct messages, up to 10 MB. Any routine with **Your Discord server** turned on can do that, 10 times a run at most. It can only send what it may read, and asks you first where its rules say so.
+
+**Let Claude manage your server.** Routines with **Your Discord server** turned on can set up and change the server you picked, and Ask Claude has that from the start. Deleting things, removing people, invites and webhooks wait for your yes. No routine can reach another server or your direct messages, or see the bot's token. `server off` stops both this and the log.
+
+**Messages from routines.** Any routine can send you a message before it's done, 3 times a run at most. It goes to your inbox, and to your direct messages too.
+
+- It only listens to one Discord account, in direct messages and in the channel for chatting if you pick one. That's the account that made the bot, unless you enter another one under **Your Discord user ID**. To find that number, turn on **Developer Mode** in Discord under **Settings**, **Advanced**, then right-click your name and press **Copy User ID**. Nightshift never needs your own account's token, and refuses it.
+- If the bot already has slash commands from another program, Nightshift leaves them alone and only understands what you type.
+- Whoever gets into that account can start and approve things on your PC. Turn on two-factor sign-in there, or switch off **I can start, answer and reply there** so it only tells you things.
+- What it sends passes through Discord, including reports, commands and changes to your files.
+- Nightshift connects out to Discord, so nothing is opened to the internet. It only answers while Nightshift is running.
+
+## GitHub
+
+Without a token, Nightshift looks at public repositories every 20 minutes. With one, it looks every 5 minutes, and private repositories and build logs work too. Make a fine-grained token that can only read Issues, Pull requests and Actions, for just the repositories you need, and enter it under **Settings**. Routines never see it.
+
+A routine only gets issues and pull requests from people who work on the repository, unless you choose **Anyone**. What strangers write can try to mislead a routine, so give such a routine few permissions.
+
+## Other devices
+
+Under **Settings** you can let other devices on your network reach Nightshift, on port 4849. They can only start routines that have an address, and report how a PC is doing. The page and everything else stay closed to them. Windows may ask about the firewall: allow it for private networks only.
+
+### Watching your bots and servers
+
+You get a message when a program stops working, when it works again and when its PC goes quiet. It has to be wrong twice in a row, about 5 minutes apart, so a restart doesn't bother you. Nightshift can only tell you while it's running itself. The scripts only look. They never restart or change anything, and they send a line per program, with nothing from its logs.
+
+**Windows services on another PC of yours.** Allow other devices first. Copy the folder `server-watch` to that PC, to a place where it can stay, run `connect.cmd` and paste the code from **Settings**. It has Windows run the script every 5 minutes while you're signed in there. What it watches is in `watch.json`: the service, its log and the words in it that mean something worked or failed. `server-watch.ps1 -Show` shows what it would send, and `-Disconnect` stops it.
+
+**Bots under pm2 on a Linux server.** The server can't reach your PC, so Nightshift asks it over SSH and nothing is opened on your side. Under **Settings**, press **Make the key** and follow the three steps. The key can only run `linux.mjs` there. It checks that pm2 has the bot running, that it doesn't keep restarting and that it has a connection to Discord. `node linux.mjs --remove` takes the key away again.
+
+## Routines that create routines
+
+An agent can suggest a new routine when its work calls for one. You see the instructions, schedule and permissions in your inbox, and choose **Approve**, **Edit first** or **Turn down**. Nothing runs before that.
+
+- It starts as a copy of its creator's settings, so it never has more access. The agent can only ask for less, such as read-only.
+- It can run once an hour at most and can't create routines itself.
+- One routine can have 10 of these, with 3 waiting for you.
+- Under **Can it create other routines?** you can also turn this off for a routine, or let the ones it creates start by themselves.
+- It can come after its creator, for example to review each run's work.
+
+## Routines that start other routines
+
+Under **Which routines can it start?** you choose which ones a routine may start whenever it sees a reason to. It leaves them a note, which they treat as a suggestion and not as your words. They run with their own rules. It can also see how much of your plan is used.
+
+With this, a review can send a routine back to work. So that two routines don't keep each other going forever:
+
+- Other routines can start the same one 6 times in 24 hours at most. What you have Claude start for you, in a chat or through a Claude app, doesn't count. There's one exception you can turn on: **Remove the 24-hour start cap for the development handoff** under **Settings**, **Updates**. It only covers "Nightshift review and next steps" starting "Daily Nightshift Improvement Run.", and only shows if you have both. The permission to start it and the limits below still apply.
+- Nothing is started from 80% of your 5-hour limit or 90% of your weekly one. A routine can ask for a start when the 5-hour limit starts again.
+- While an update of Nightshift is being tested or installed, the next round waits for it.
+- Routines that are turned off, paused or not approved can't be started. A routine that an agent creates can't start any until you allow it.
+
+## Questions
+
+An agent that needs a decision only you can make asks in your inbox, with answers to pick from. You can also write your own, or press **Skip, let it decide**. In Discord, one simple question comes with buttons, and Discord's **Reply** answers in your own words.
+
+- The run waits as long as **Wait for my answer** says, 60 minutes unless you change it. That doesn't count towards its time, and other routines can run meanwhile.
+- After that it decides for itself and says what it assumed. The question stays open. If you answer later, that run carries on with your answer.
+
+## Updating from inside Nightshift
+
+**Settings** shows whether the source folder has something newer than what's running, with an **Install** button. Until you enter another one, that's the folder you installed it from.
+
+1. Nightshift takes a private copy of the source, which no routine can change any more.
+2. It runs the tests in that copy. Routines go on meanwhile.
+3. It waits until no routine is running, and holds back new ones.
+4. It runs the normal installer, and the inbox says how it went. If the new version doesn't start, the old one comes back.
+
+If an update fails, Nightshift starts a routine to find the cause, fix it and send it again: the one that sent the update, or if you pressed Install, one that may update Nightshift. It tries at most 3 times in a row. You can turn this off under **Settings**.
+
+Under **Can it update Nightshift itself?** you choose whether a routine may do this too: no, only once you've looked at the changes and approved them, or without asking you. It also needs a rule that lets it change the source folder. To let it find problems by itself, turn on **Nightshift's own run history** and **Nightshift's complete logs**.
+
+**Without asking you** means full control. New code runs with everything your Windows account can do, also the tests, and it can change Nightshift's own rules. The tests and the way back catch a version that's broken, not one that works but does something you don't want. The version before stays in `%LOCALAPPDATA%\Programs\Nightshift`, and the last five databases in `backups`.
+
+## Morning brief
+
+On weekdays at 08:00 you get a brief in your inbox: what's waiting for you, what didn't finish, what ran, how your other PCs and bots are doing and what's still to come today. If you've set up Discord, you get it there too. Nightshift puts it together from reports it already has, so it uses no tokens. If there's nothing to say, you don't get one. Change the time or turn it off under **Settings**.
+
+## Token use
+
+**Usage** shows what each routine used this week or month, and how much it will probably be by the end of it. You can also look ahead to the next one. The estimate is the average of a routine's last 10 runs, times the runs its schedule has left. Runs you start by hand, replies and runs set off by files go on at the pace of the last four weeks. What you use in Claude yourself isn't in these numbers.
+
+**Worth a look** on the same page points out routines that hit their limits, keep stopping to ask you, or report the same thing every time. It goes by their last 5 runs, uses no tokens and changes nothing.
+
+## Where things are
+
+Everything of Nightshift's is in its data folder: `%LOCALAPPDATA%\Nightshift`, or `data\` if you run it without installing.
+
+| Path | What |
+|---|---|
+| `routines\<name>\` | `routine.yaml`, `instructions.md`, `memory.md` and a summary of every run. Edit them by hand if you like. |
+| `about-me.md` | Notes every routine reads |
+| `sandboxes\` | Private folders of routines that don't use one of yours |
+| `homes\` | Settings Nightshift gives the CLI for each routine |
+| `codex\` | Codex's sign-in, settings and conversations for Nightshift, once you've used it |
+| `antigravity\` | Antigravity's sign-in for Nightshift, and the conversations of every routine that ran on it. |
+| `copies\` | Copies of your folders that runs work in, until you've decided about the changes |
+| `undo\` | Files as they were before a run changed them directly, for 30 days |
+| `trash\` | Deleted routines, and the versions of files that applying or undoing a run's changes replaced |
+| `secrets\` | Your Discord and GitHub tokens and your Gemini key, which Windows encrypts for your account on this PC, and the SSH key for your servers. After moving to another PC you enter the tokens and the Gemini key again. |
+| `backups\` | The database from before each update |
+| `nightshift.db` | Settings, run history, logs and inbox. The detailed log of a run is deleted after 90 days, and so are inbox items you've read. |
+| `nightshift.log` | What Nightshift itself reported, if something went wrong |
+
+The conversations are in `%USERPROFILE%\.claude\projects`, with those of Claude Code. Your own Claude Code settings, hooks, `CLAUDE.md` files and tool servers aren't used in a run.
+
+## Permissions
+
+You set every rule yourself, per routine. Each one answers **allow**, **ask me** or **refuse**, and an ask waits in your inbox.
+
+| Rules for | How they combine |
+|---|---|
+| Folders and single files, with separate answers for reading and changing | The closest one wins, so you can open a folder and close one inside it. |
+| File names, such as `.env*` or `*.pem` | They apply in every folder and only make the answer stricter. A rule with the full path of one file is the way to make an exception. |
+| Commands, such as `git log *` | If several match, the strictest wins. Allowing is exact about upper and lower case, so `git branch -d *` doesn't allow `git branch -D`. |
+| Websites | The same. A site includes its subdomains. |
+
+Each kind also has an answer for everything you didn't list. A new routine starts read-only in its own folder. **Always allow** in the inbox adds a rule for exactly that file, command or site.
+
+A few things are fixed:
+
+- Nightshift's own data and the code that's running can't be changed by a routine, and the data can't be read either. The only ways around that are the ones you turn on: the connections for history and logs, and [updating](#updating-from-inside-nightshift). Neither can the file with your Claude sign-in.
+- Changing files in `.git`, `.vscode`, `.claude` and similar folders needs a rule that names that folder, because those files can make other programs run code.
+- The same goes for `.npmrc`, because it decides where npm connects.
+- Network shares need a rule that names them.
+- Claude's own search and web search are switched off, because neither can be held to these rules. Routines get a file list and search that follow your rules instead.
+
+### What they don't cover
+
+- Claude asks Nightshift before every tool call, and anything a routine's rules don't allow is refused or sent to your inbox. If it ever runs a tool without asking, the run is stopped. Before the first run with a new version of the CLI, Nightshift checks that it still asks, with a pretend Claude, so it uses nothing of your plan. If it doesn't, no routine runs with it.
+- File rules apply to file tools only. **A command you allow can read and change anything your Windows account can,** including your Claude sign-in. Allow only commands you trust.
+- Codex has no tools of its own in a run, only Nightshift's, and those ask first. Each new version of Codex is checked in the same way, and a run is stopped if Codex does something by itself.
+- What a routine reads is sent to Anthropic, like anything you do in Claude Code, to OpenAI if it runs on Codex, or to Google if it runs on Antigravity or Gemini. What it learns stays in its memory and past reports on this PC.
+
+## Settings by hand
+
+Environment variables: `NIGHTSHIFT_PORT` (4848), `NIGHTSHIFT_LAN_PORT` (4849), `NIGHTSHIFT_DATA` (`data`), `NIGHTSHIFT_CLAUDE` and `NIGHTSHIFT_GIT` (path to another `claude.exe` or `git.exe`), `NIGHTSHIFT_CODEX` (path to another `codex.exe`), `NIGHTSHIFT_AGY` (path to another `agy.exe`), `NIGHTSHIFT_NPM` (path to another `npm-cli.js`) and `NIGHTSHIFT_TRAY` (`off` leaves out the icon).
+
+## Develop
+
+The Node in `runtime\node` runs everything, because the one installed on this PC is too old for it. TypeScript runs directly, with no build step.
+
+```powershell
+.\runtime\node\node.exe --test "test/*.test.ts"
+```
+
+```powershell
+.\runtime\node\node.exe node_modules\typescript\bin\tsc --noEmit
+```
+
+The tests run the real Claude CLI against a pretend Claude with an empty configuration folder, so they never touch your sign-in or your plan. They were last run with Claude Code 2.1.358. Run them again after a big update of the CLI. If Codex is on this PC, they also run that against a pretend OpenAI.

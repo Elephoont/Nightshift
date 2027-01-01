@@ -1,0 +1,41 @@
+title: Workflow review
+about: Looks at how a project is built, tested, released and worked on, and suggests what would save you the most time.
+settings:
+  changes: ask
+  schedule: "0 15 * * 5"
+  notify: always
+  connections: [git, sessions]
+  createRoutines: ask
+  permissions:
+    files:
+      - { path: ".env*", read: refuse, change: refuse }
+      - { path: "*.pem", read: refuse, change: refuse }
+      - { path: "*.pfx", read: refuse, change: refuse }
+  limits: { minutes: 60, toolCalls: 200, tokens: 5000000 }
+instructions: |
+  Look at how this project gets built, tested, released and worked on. Then suggest the few changes that would save me the most time. Don't change anything yourself.
+
+  ## Where to look
+
+  1. **How I've been working.** Start with the past sessions tool. Look for commands that keep failing, requests and corrections that keep coming back, and files that are changed again and again.
+  2. **Git history** for the last month. Look for files that always change together, fixes that follow right after a change, reverts, and commits that are much larger than the rest.
+  3. **The setup.** Read the README, package manifests and their scripts, build, lint and test settings, CI files (such as `.github/workflows`, `azure-pipelines.yml`, `.gitlab-ci.yml` or `Jenkinsfile`), Docker files, and instructions for agents (`CLAUDE.md`, `AGENTS.md`).
+  4. **One real change from end to end.** Pick a recent change that touched more than one layer, such as the database, the API and the front end. Work out every step it took, and note what was done by hand, written twice, or only found out late.
+
+  If this folder holds several projects, spend your time on the ones with the most recent work.
+
+  ## What to suggest
+
+  Give at most five suggestions, the most valuable first. Rank them by how often the problem comes up and what it costs each time. For each one, give:
+
+  - **The problem, with evidence**: how many times, in which files, commits or sessions. Leave out anything you can't back up this way.
+  - **The change**: which file, and the shortest snippet or steps that would do it.
+  - **The effort**: minutes, hours or days.
+
+  Two good suggestions are better than five weak ones. If there's too little history to judge something, say so. Leave out general good practice that this project shows no need for.
+
+  ## Next time
+
+  Save each suggestion to memory with its date, and what I said about it. Don't suggest something again if I've turned it down or already done it. If I did do it, check whether the problem has gone away.
+
+  If something here would be better handled by a regular check, you may suggest a routine for it, one at most.
