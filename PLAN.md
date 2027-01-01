@@ -1,10 +1,6 @@
-# Nightshift, personal: design and plans
+# Nightshift: design and plans
 
-Started 2026-12-29 as a copy of the work version (0.8.0, in `..\nightshift`), which goes its own way from here. See [README.md](README.md) to use it.
-
-## Why a copy and not a rewrite
-
-The scheduler, permissions, memory, inbox and run handling worked well and don't depend on the work PC. What did depend on it could be cut out: API keys and providers, the relay that passed on model calls, Cline, Outlook, Teams, and the zips. About a third of the code is gone.
+See [README.md](README.md) to use it.
 
 ## Decisions
 
@@ -13,8 +9,8 @@ The scheduler, permissions, memory, inbox and run handling worked well and don't
 | Agent | Your own, unmodified Claude CLI, run as `claude -p` with `stream-json` | You have a Claude plan and no API key. |
 | Sign-in | The CLI's own. Nightshift only asks it whether it's signed in. | Anthropic doesn't allow other programs to collect or pass on Claude sign-ins. |
 | Configuration | The CLI's usual folder, with `--setting-sources ""` and only our settings and tool server | A separate folder would need a second sign-in. |
-| Permissions | Every tool call is checked by Nightshift through `--permission-prompt-tool` | Same rules as in the work version. |
-| Token counts | From the CLI's own output | Nothing sits between the CLI and Anthropic any more. |
+| Permissions | Every tool call is checked by Nightshift through `--permission-prompt-tool` | Your rules are checked in one place, before a tool does anything. |
+| Token counts | From the CLI's own output | Nothing sits between the CLI and Anthropic. |
 | Plan limits | Wait until the time Anthropic gives, then resume the conversation | Starting over would do things twice and use the plan twice. |
 | Left out: "Have Windows enforce it" | Commands aren't held to folder rules | At that low trust level the CLI couldn't write to its own folder, which would probably break the sign-in and the conversations. |
 | Changes | A run works in a copy, compared with your folder as plain files. Git is only ever run on your own folder. | Commands in a copy can change its `.git`, and a changed `.git` can make git run programs. |
@@ -25,7 +21,7 @@ The scheduler, permissions, memory, inbox and run handling worked well and don't
 | Discord | Its own small client, and only one account, in direct messages and one channel you pick: the bot's owner, or the user ID you enter. A thread there is a chain of ordinary runs (`thread` in `Run`) | No extra package, no public address, and no list of users to get wrong. An ID is enough, so it never takes your account's token. |
 | Watching servers | PCs at home report to Nightshift. Servers on the internet are asked over SSH. | A server on the internet can't reach your PC, and opening your router for it isn't worth it. |
 | Text from GitHub | Only from people who work on the repository, unless you say otherwise | An issue from a stranger can hold instructions meant for the agent. |
-| Port | 4848 | The work version uses 4747, so both can run. |
+| Port | 4848 | The default. `NIGHTSHIFT_PORT` changes it. |
 
 ## Where to add things
 
