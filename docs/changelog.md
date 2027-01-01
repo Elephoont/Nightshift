@@ -2,6 +2,16 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.43
+
+The release file built during this update failed its smoke test, because `src/github-management.ts` was missing from it. That doesn't affect the installed version.
+
+- A run on Claude can hand separate pieces of its work to subagents and gets their results back in the same run. Up to 3 work at once, and a run can start 10. Runs on Codex, Antigravity and the Gemini API don't have this. The tests use the real Claude CLI with a pretend model, and no real run has used subagents yet. See [Subagents](../README.md#subagents), [`src/claude.ts`](../src/claude.ts), [the tests](../test/subagents.test.ts) and [the subagents spec](../openspec/specs/subagents/spec.md).
+- Each tool call of a subagent is decided by the routine's rules, and a request for approval names the subagent. Subagents can't report, save to memory, ask or message you, use connections, or start routines or other subagents. See [`src/policy.ts`](../src/policy.ts).
+- Tool calls and tokens of subagents count towards the run's limits and the daily limit, also in a conversation that's carried on. A limit or **Stop** ends them too. Near a limit, the run and each busy subagent are told once to finish. See [`src/runner.ts`](../src/runner.ts) and [`src/budget.ts`](../src/budget.ts).
+- A run's page shows each step of a subagent under its name, and how many were started. The complete logs that a routine can read have the names too. The shorter run history for routines only says that a subagent did it, without the name. See [`ui/app.js`](../ui/app.js) and [`src/history.ts`](../src/history.ts).
+- Before runs get subagents, Nightshift checks the version of the Claude CLI against a pretend Claude. It checks again when the CLI or Nightshift's code for starting or checking it changes. If the check fails, runs go on without subagents and the log of the first one says why. See [`src/probe.ts`](../src/probe.ts).
+
 ## 1.18.42
 
 The release file built during this update failed its smoke test. That doesn't affect the installed version.

@@ -7,7 +7,7 @@ import { claude, skip } from "./app.ts";
 import { decide, type MockApi, startMockApi } from "./mock-api.ts";
 import { EDIT, permissions, tempDir, tempPaths, until } from "./helpers.ts";
 import { isWrappingUp, runningLow } from "../src/budget.ts";
-import { Runner } from "../src/runner.ts";
+import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
 import type { Run, Trigger } from "../src/types.ts";
@@ -16,7 +16,8 @@ const paths = tempPaths();
 const db = new Db(paths.db);
 const routines = new Routines(paths);
 let looked = 0;
-const runner = new Runner({ paths, db, routines, account: { refused: () => looked++, worked: () => {} } as any, url: () => gateway });
+const deps: RunnerDeps = { paths, db, routines, account: { refused: () => looked++, worked: () => {} } as any, url: () => gateway };
+const runner = new Runner(deps);
 let gateway = "";
 let api: MockApi;
 let server: import("node:http").Server;
@@ -89,6 +90,36 @@ test("cut off halfway by your plan's limit, it carries on in the same conversati
   assert.ok(asked("Halfway").at(-1)!.lastText.includes("Carry on where you left off"));
   assert.deepEqual([done.tokensIn, done.tokensOut], [200, 20], "from before and after");
   assert.deepEqual(inbox(id).map((i) => i.kind), ["report"]);
+});
+
+test("cut off while a subagent works, the run carries on and still counts what that used", options, async () => {
+  api.trouble = "limit";
+  api.resetsAt = Math.round(Date.now() / 1000) * 1000 + 90 * 60_000;
+  const task = { description: "Reader", prompt: `${reads.replace("[[", "<<").replace("]]", ">>")} <<trouble:1>> <<say:never>>`, subagent_type: "helper" };
+  const id = make("Delegating", `[[trouble:1]] [[tool:Agent ${JSON.stringify(task)}]] [[say:went on]]`);
+  const cut = await start(id, "manual");
+  assert.deepEqual([cut.status, cut.carryOn, cut.notBefore, cut.toolCalls, cut.tokensIn], ["queued", true, api.resetsAt, 2, 200], JSON.stringify([cut, db.events(cut.id)]));
+  api.trouble = null;
+  db.setSetting("plan", "null");
+  const done = await later(cut);
+  assert.deepEqual([done.status, done.summary, done.toolCalls, done.tokensIn], ["succeeded", "went on", 2, 300], JSON.stringify(db.events(cut.id)));
+});
+
+test("a version of the CLI whose subagents don't pass their check runs without them", options, async () => {
+  let checks = 0;
+  db.setSetting("checkedSubagents", "");
+  deps.checkSubagents = async () => {
+    checks++;
+    throw new Error("Pretend trouble.");
+  };
+  for (const name of ["Alone", "Alone again"]) {
+    const run = await start(make(name, `[[tool:Agent ${JSON.stringify({ description: "d", prompt: "NEVER-STARTED", subagent_type: "helper" })}]] [[say:by myself]]`), "manual");
+    assert.deepEqual([run.status, run.summary], ["succeeded", "by myself"], JSON.stringify(db.events(run.id)));
+    assert.ok(!asked(name)[0].tools.some((t) => t.name === "Agent") && !asked(name)[0].userText.includes("to subagents with the"));
+    assert.equal(db.events(run.id).some((e) => e.text.includes("does without subagents") && e.text.includes("Pretend trouble.")), name === "Alone");
+  }
+  assert.ok(!api.requests.some((r) => r.userText.includes("NEVER-STARTED") && !r.userText.includes("Routine: ")));
+  assert.deepEqual([checks, db.setting("checkedSubagents")], [1, ""], "it isn't checked again for every run");
 });
 
 test("running low: tells tokens, calls and minutes apart, and leaves room to wrap up", () => {

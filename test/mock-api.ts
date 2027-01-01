@@ -8,6 +8,8 @@
 //   [[cached:N]]                    report N more prompt tokens as read from the cache
 //   [[fail:STATUS]]                 answer with an HTTP error
 //   [[trouble:N]]                   from the Nth tool call on, answer as `trouble` says
+//   [[together:N]]                  make the first N tool calls in one reply
+// What's meant for a subagent has << and >> instead, so that whoever starts it doesn't follow it too.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -57,6 +59,11 @@ const isToolCall = (m: Msg) =>
  * back, such as in a file it read, don't count.
  */
 function saidIn(m: Msg): string {
+  const text = wordsIn(m);
+  return text.includes("[[") ? text : text.replaceAll("<<", "[[").replaceAll(">>", "]]");
+}
+
+function wordsIn(m: Msg): string {
   if (m.role !== "user") return "";
   if (!isToolResult(m)) return textOf(m.content);
   const parts = m.content as { type?: string; text?: string; content?: unknown }[];
@@ -69,7 +76,7 @@ function saidIn(m: Msg): string {
   return [...within, ...beside].join("\n");
 }
 
-type Step = { tool: string; input: string } | { text: string };
+type Step = { tool: string; input: string; also?: { tool: string; input: string }[] } | { text: string };
 
 /** Makes looped calls differ. */
 let loops = 0;
@@ -92,7 +99,12 @@ export function decide(messages: Msg[]): { step: Step; delay: number; fail: numb
   if (loop) return { step: { tool: loop[1], input: loop[2].replaceAll("#", String(++loops)) }, delay, fail, trouble };
 
   const calls = [...script.matchAll(/\[\[tool:(\S+) (\{.*?\})\]\]/gs)];
-  if (done < calls.length) return { step: { tool: calls[done][1], input: calls[done][2] }, delay, fail, trouble };
+  const together = Number(script.match(/\[\[together:(\d+)\]\]/)?.[1] ?? 1);
+  const next = done ? done + together - 1 : 0;
+  if (next < calls.length) {
+    const also = done ? [] : calls.slice(1, together).map((c) => ({ tool: c[1], input: c[2] }));
+    return { step: { tool: calls[next][1], input: calls[next][2], ...(also.length && { also }) }, delay, fail, trouble };
+  }
 
   const say = script.match(/\[\[say:(.*?)\]\]/s)?.[1];
   const users = messages.filter((m) => m.role === "user" && !isToolResult(m)).length;
@@ -183,6 +195,11 @@ export async function startMockApi(port = 0): Promise<MockApi> {
         delta: "tool" in step ? { type: "input_json_delta", partial_json: step.input } : { type: "text_delta", text: step.text },
       });
       ev("content_block_stop", { index: 0 });
+      for (const [i, c] of ("tool" in step ? (step.also ?? []) : []).entries()) {
+        ev("content_block_start", { index: i + 1, content_block: { type: "tool_use", id: `toolu_${++calls}_${Date.now()}`, name: c.tool, input: {} } });
+        ev("content_block_delta", { index: i + 1, delta: { type: "input_json_delta", partial_json: c.input } });
+        ev("content_block_stop", { index: i + 1 });
+      }
       ev("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 10 } });
       ev("message_stop", {});
       res.end();

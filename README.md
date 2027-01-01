@@ -375,6 +375,16 @@ With this, a review can send a routine back to work. So that two routines don't 
 - While an update of Nightshift is being tested or installed, the next round waits for it.
 - Routines that are turned off, paused or not approved can't be started. A routine that an agent creates can't start any until you allow it.
 
+## Subagents
+
+A run on Claude can hand separate pieces of its work to subagents, such as looking through several parts of a project at the same time. It waits for them and gets their results back in the same run. The agent decides when that's worth it, and there's nothing to set up. Runs on Codex, Antigravity and the Gemini API don't have this.
+
+- **The same rules go for them.** Each file, command and web page a subagent asks for is decided by the routine's rules. A request in your inbox says which subagent it's for. If several wait for you at once, you can answer them in any order.
+- **They only do their piece.** A subagent can't report, save to memory, ask you something, send you a message, use the routine's connections, or start routines or other subagents.
+- **Limits:** up to 3 work at once, and a run can start 10. Their tool calls and tokens count towards the run's limits and your **Tokens per day**. If the run reaches a limit or you press **Stop**, they end too. While one of them waits for your answer, the run's time stands still, also if another one is working.
+- **On the run's page** each step of a subagent is under its name, and the line at the top says how many were started.
+- **Each version of the Claude CLI is checked first,** with a pretend Claude, so it uses nothing of your plan. An update of Nightshift that changes how it starts or checks the CLI means a new check. If it doesn't pass, runs go on without subagents and the log of the first one says why. Nightshift checks that version again after it restarts.
+
 ## Questions
 
 An agent that needs a decision only you can make asks in your inbox, with answers to pick from. You can also write your own, or press **Skip, let it decide**. In Discord, one simple question comes with buttons, and Discord's **Reply** answers in your own words.
@@ -464,7 +474,7 @@ A few things are fixed:
 
 ### What they don't cover
 
-- Claude asks Nightshift before every tool call, and anything a routine's rules don't allow is refused or sent to your inbox. If it ever runs a tool without asking, the run is stopped. Before the first run with a new version of the CLI, Nightshift checks that it still asks, with a pretend Claude, so it uses nothing of your plan. If it doesn't, no routine runs with it.
+- Claude asks Nightshift before every tool call, and anything a routine's rules don't allow is refused or sent to your inbox. If it ever runs a tool without asking, the run is stopped. Before the first run with a new version of the CLI, Nightshift checks that it still asks, with a pretend Claude, so it uses nothing of your plan. If it doesn't, no routine runs with it. What [subagents](#subagents) do has a check of its own.
 - File rules apply to file tools only. **A command you allow can read and change anything your Windows account can,** including your Claude sign-in. Allow only commands you trust.
 - Codex has no tools of its own in a run, only Nightshift's, and those ask first. Each new version of Codex is checked in the same way, and a run is stopped if Codex does something by itself.
 - What a routine reads is sent to Anthropic, like anything you do in Claude Code, to OpenAI if it runs on Codex, or to Google if it runs on Antigravity or Gemini. What it learns stays in its memory and past reports on this PC.

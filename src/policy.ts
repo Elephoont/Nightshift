@@ -30,9 +30,18 @@ export interface PolicyContext {
   locked: string[];
   /** If the working folder is a copy: the folder it was made from. A run may not touch that one. */
   original?: string;
+  /** Whether this run may hand parts of its work to subagents. Only Claude's do that, and only after a check. */
+  subagents?: boolean;
 }
 
 export const MCP_SERVER = "nightshift";
+
+/** What Claude calls the tool that starts a subagent. */
+export const AGENT_TOOL = "Agent";
+/** The only kind of subagent there is here. */
+export const SUBAGENT = "helper";
+/** What a subagent may use of our own tools. Reporting, memory, questions and everything else are for the run itself. */
+export const SUBAGENT_TOOLS = ["list_files", "search_files"];
 
 /** The tool the Claude CLI sends its permission prompts to. A model has no business calling it. */
 export const APPROVE_TOOL = "approve";
@@ -446,10 +455,20 @@ function decideSite(address: string, p: Permissions): Decision {
 
 // The decision
 
-export function decide(call: ToolCall, ctx: PolicyContext): Decision {
+/** Starting a subagent does nothing by itself, because each of its calls is decided on its own. Options we don't know might change that. */
+function decideSubagent(input: unknown): Decision {
+  const known = hasOnly(input, ["description", "prompt", "subagent_type"]) && typeof input.description === "string" && typeof input.prompt === "string";
+  if (!known) return answer("refuse", "A subagent only takes a description, a prompt and a subagent_type, and no other options");
+  return input.subagent_type === SUBAGENT ? answer("allow", "A subagent, which has the same rules") : answer("refuse", `The only subagent_type here is ${SUBAGENT}`);
+}
+
+/** "bySubagent" is for a call that a subagent makes and not the run itself. */
+export function decide(call: ToolCall, ctx: PolicyContext, bySubagent = false): Decision {
   const p = ctx.permissions;
   const own = call.tool.startsWith(`${MCP_SERVER}__`);
+  if (bySubagent && (own ? !SUBAGENT_TOOLS.includes(call.tool.slice(MCP_SERVER.length + 2)) : call.tool === AGENT_TOOL)) return answer("refuse", `${call.tool} isn't for subagents`);
   if (own && call.tool !== `${MCP_SERVER}__${APPROVE_TOOL}`) return answer("allow", "Nightshift's own tool");
+  if (call.tool === AGENT_TOOL && ctx.subagents) return decideSubagent(call.input);
 
   const what = meaning(call);
   if (!what) return answer("refuse", `${call.tool} isn't available to routines`);

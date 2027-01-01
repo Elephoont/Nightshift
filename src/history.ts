@@ -59,7 +59,7 @@ export function fullRunLog(history: History, id: string, page: number): string {
   const run = history.run(id);
   if (!run) throw new ValidationError([`There's no run "${id}". Take the id from past_runs.`]);
   const facts = [`${run.routineName}, ${when(run.createdAt)}, ${run.status}, started by: ${run.trigger}, model ${run.model}`, run.error && `Error: ${run.error}`, run.summary && `Report:\n${run.summary}`];
-  const events = history.events(id).map((e) => `${new Date(e.at).toLocaleTimeString("en-GB")} ${e.kind}: ${e.text}${e.detail ? `\n${e.detail}` : ""}`);
+  const events = history.events(id).map((e) => `${new Date(e.at).toLocaleTimeString("en-GB")} ${e.kind}${e.agent ? ` by the subagent "${e.agent}"` : ""}: ${e.text}${e.detail ? `\n${e.detail}` : ""}`);
   const all = [...facts.filter(Boolean), ...(events.length ? events : ["The log itself is gone. Logs are deleted after 90 days."])].join("\n\n");
   const pages = Math.ceil(all.length / PAGE);
   if (page > pages) throw new ValidationError([`It only has ${pages} page${pages === 1 ? "" : "s"}.`]);
@@ -86,7 +86,8 @@ export function runLog(history: History, id: string): string {
   if (!run) throw new ValidationError([`There's no run "${id}". Take the id from past_runs.`]);
   const events = history.events(id).filter((e) => SHOWN.includes(e.kind));
   if (!events.length) return "Nothing is logged for that run. Logs are deleted after 90 days.";
-  const lines = events.slice(-MAX_EVENTS).map((e) => `${new Date(e.at).toLocaleTimeString("en-GB")} ${e.kind}: ${line(e.text)}`);
+  // Without the names of subagents, because an agent makes those up from what it's working on.
+  const lines = events.slice(-MAX_EVENTS).map((e) => `${new Date(e.at).toLocaleTimeString("en-GB")} ${e.kind}${e.agent ? " by a subagent" : ""}: ${line(e.text)}`);
   const more = events.length - lines.length;
   return [`${run.routineName}, ${when(run.createdAt)}, ${run.status}`, ...(more ? [`${more} earlier lines not shown.`] : []), ...lines].join("\n");
 }

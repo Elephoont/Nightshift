@@ -12,6 +12,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Command rules](../openspec/specs/command-rules/spec.md) | OpenSpec: how quotes and git's own options count for the rules that allow, ask or refuse a command |
 | [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, and when a run that should fix a failed update is tried again or ends |
 | [Run waits](../openspec/specs/run-waits/spec.md) | OpenSpec: what happens to open approvals and questions when a run ends, how answers and notes reach a run that carries on, when an **Automatic** run that waits for a usage limit can start on another provider, how a waiting run is started early, and how Nightshift tells why it waits |
+| [Subagents](../openspec/specs/subagents/spec.md) | OpenSpec: what subagents of a run on Claude may do, how they count towards its limits, and how a version of the Claude CLI is checked before it gets them |
 
 ## Find it in the README
 
@@ -23,6 +24,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - [Runs that wait](../README.md#runs-that-wait)
 - [Let a routine manage a GitHub repository](../README.md#let-a-routine-manage-a-repository)
 - [Routines that start other routines](../README.md#routines-that-start-other-routines)
+- [Subagents](../README.md#subagents)
 - [Permissions](../README.md#permissions)
 - [Settings by hand](../README.md#settings-by-hand)
 - [Develop](../README.md#develop)

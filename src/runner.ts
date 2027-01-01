@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Account } from "./account.ts";
 import { AGY_MISSING, type AgyAccount, AgyUnsafe, agyCliKey, canResumeAgy, findAgy, runAgy } from "./agy.ts";
-import { isWrappingUp, runningLow, wrapUp } from "./budget.ts";
+import { isWrappingUp, runningLow, wrapUp, wrapUpSubagent } from "./budget.ts";
 import { type AgentEvents, type AgentProcess, type AgentRequest, canResume, ClaudeTrouble, findClaude, MISSING, runClaude, signInFiles, type Tokens } from "./claude.ts";
 import { inApp } from "./chat.ts";
 import { hasGemini, runGemini } from "./gemini.ts";
@@ -17,9 +17,9 @@ import { checkPace, childOf, MAX_CREATED, MAX_WAITING, type Wanted } from "./cre
 import { Copies } from "./copies.ts";
 import type { ServerAccess } from "./guild.ts";
 import { decideIdea } from "./ideas.ts";
-import { abilities, alwaysAllow, decide, FilePolicy, isInside, meaning, type Meaning, moveRules, type PolicyContext, realPath } from "./policy.ts";
-import { agyApproval, cliKey, probe, probeAgy, probeCodex } from "./probe.ts";
-import { buildCarryOn, buildPrompt, buildReply } from "./prompt.ts";
+import { abilities, AGENT_TOOL, alwaysAllow, decide, type Decision, FilePolicy, isInside, meaning, type Meaning, moveRules, type PolicyContext, realPath } from "./policy.ts";
+import { agyApproval, claudeApproval, cliKey, probe, probeAgy, probeCodex, probeSubagents } from "./probe.ts";
+import { buildCarryOn, buildPrompt, buildReply, buildSubagent, SUBAGENTS_PER_RUN } from "./prompt.ts";
 import { agyStanding, goToOther, modelFor, NAMES, providerSettings, roomLeft, type Route, routeProvider, type Standing, taskOf } from "./providers.ts";
 import { search } from "./search.ts";
 import { claudeSettings, currentPlan, markBlocked, savePlan } from "./settings.ts";
@@ -76,6 +76,8 @@ export interface RunnerDeps {
   geminiKey?: () => string | null;
   githubToken?: () => string | null;
   runGemini?: typeof runGemini;
+  /** Only for the tests. */
+  checkSubagents?: typeof probeSubagents;
   /** Where agents reach this app. Known once the server is listening. */
   url(): string;
 }
@@ -144,6 +146,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
   #held = false;
   /** By provider and copy, because one can be updated while the copy before it is still being checked. */
   readonly #checking = new Map<string, Promise<void>>();
+  /** Versions of the Claude CLI whose subagents didn't pass their check. */
+  readonly #noSubagents = new Set<string>();
   readonly #failedAgyChecks = new Set<string>();
   readonly #agyCheckBackoff = new Map<string, number>();
   #agyRoutingCopy: { stamp: string; key: string } | undefined;
@@ -1067,8 +1071,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const startedAt = Date.now();
     let policy: PolicyContext | null = null;
     let report: { headline: string; summary: string; needsUser: boolean } | null = null;
-    const log = (kind: Parameters<Db["addEvent"]>[1], text: string, detail: string | null = null) => {
-      db.addEvent(run.id, kind, text, detail);
+    const log = (kind: Parameters<Db["addEvent"]>[1], text: string, detail: string | null = null, by?: string) => {
+      db.addEvent(run.id, kind, text, detail, by);
       this.emit("change");
     };
 
@@ -1221,6 +1225,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
         const folder = this.#copies.folder(key, project);
         rules = { ...real, permissions: moveRules(real.permissions, project, folder), folder, original: project };
       }
+      if (provider === "claude") rules.subagents = await this.#canDelegate(exe, log);
+      if (active.ending) throw new Error("Stopped.");
       const { folder } = rules;
       policy = rules;
 
@@ -1336,11 +1342,11 @@ export class Runner extends EventEmitter<{ change: [] }> {
         }
       };
 
-      const askUser = async (tool: string, input: unknown, reason: string, wants?: string): Promise<boolean> => {
+      const askUser = async (tool: string, input: unknown, reason: string, wants?: string, by?: string): Promise<boolean> => {
         const detail = JSON.stringify(input, null, 2);
         const offer = alwaysAllow({ tool, input }, rules);
         const does = meaning({ tool, input })?.does;
-        const id = db.addInbox(run, "approval", `${run.routineName} wants to ${wants ?? (does ? ASKS[does] : `use ${tool}`)}`, `${reason}\n\n${readable(input)}`, { answer: "pending", always: offer?.label.replaceAll(folder, real.folder) });
+        const id = db.addInbox(run, "approval", `${run.routineName} wants to ${wants ?? (does ? ASKS[does] : `use ${tool}`)}`, `${reason}${by === undefined ? "" : ` (for its subagent "${by}")`}\n\n${readable(input)}`, { answer: "pending", always: offer?.label.replaceAll(folder, real.folder) });
         const answered = new Promise<boolean>((resolve) =>
           this.#answers.set(id, (allowed, always) => {
             if (allowed && always) addRule({ tool, input });
@@ -1350,7 +1356,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         const timer = setTimeout(() => {
           if (db.answer(id, "expired")) this.#answers.get(id)?.(false);
         }, limits.approvalMinutes * 60_000);
-        log("asked", `Asked you about ${tool}: ${reason}`, detail);
+        log("asked", `Asked you about ${tool}: ${reason}`, detail, by);
         try {
           const allowed = await waitFor(answered);
           return allowed && !active.waitsClosed;
@@ -1394,12 +1400,15 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const before: Tokens = { tokensIn: run.tokensIn, tokensOut: run.tokensOut, tokensCached: run.tokensCached };
       let tokens = before.tokensIn + before.tokensOut;
       let biggestStep = 0;
-      let warned = false;
+      /** Who has heard that it's nearly at a limit: the run itself ("") and each subagent, because one doesn't tell the other. */
+      const warned = new Set<string>();
+      // Also those from before it was cut off.
+      let subagents = db.events(run.id).filter((e) => e.kind === "tool" && e.text === AGENT_TOOL).length;
       if (active.ending) throw new Error("Stopped."); // before there was a process to stop
       const launch = (request: AgentRequest, events: AgentEvents) => {
         if (provider === "gemini") return (this.#d.runGemini ?? runGemini)(request, events, active.tools, paths.homes, this.#d.geminiKey?.() ?? null, !!cutOff);
         if (provider === "codex") return runCodex({ ...request, codexHome: paths.codex }, events);
-        if (provider !== "antigravity") return runClaude(request, events);
+        if (provider !== "antigravity") return runClaude({ ...request, subagents: rules.subagents ? buildSubagent(rules) : null }, events);
         return runAgy({
           ...request, profile: paths.antigravity, before: this.#d.antigravity?.before,
           checkLaunch: (key) => {
@@ -1440,17 +1449,17 @@ export class Runner extends EventEmitter<{ change: [] }> {
             }
             heard = true;
           },
-          said: (text) => log("text", text),
-          note: (text) => log("note", text),
-          approve: async ({ tool, input, ownOutput }) => {
+          said: (text, by) => log("text", text, null, by),
+          note: (text, by) => log("note", text, null, by),
+          approve: async ({ tool, input, ownOutput, by }) => {
             const no = (reason: string) => ({ allowed: false, reason });
             if (active.waitsClosed) return no("The run is ending.");
             // The answer to a tool call is the only way to tell a working agent something, so one call is held back for it.
-            const low = warned || isWrappingUp(tool) ? null : runningLow(limits, { worked, toolCalls, tokens, biggestStep });
+            const low = warned.has(by ?? "") || isWrappingUp(tool) ? null : runningLow(limits, { worked, toolCalls, tokens, biggestStep });
             if (low) {
-              warned = true;
-              log("note", "Told it to wrap up, because it's nearly at a limit", `${low}\n\nHeld back once: ${tool}`);
-              return no(wrapUp(low));
+              warned.add(by ?? "");
+              log("note", "Told it to wrap up, because it's nearly at a limit", `${low}\n\nHeld back once: ${tool}`, by);
+              return no(by === undefined ? wrapUp(low) : wrapUpSubagent(low));
             }
             active.reached = true;
             if (++toolCalls > limits.toolCalls) {
@@ -1458,11 +1467,12 @@ export class Runner extends EventEmitter<{ change: [] }> {
               return no("The run has used up its tool calls.");
             }
             db.updateRun(run.id, { toolCalls });
-            const decision = ownOutput ? { action: "allow" as const, reason: "Its own output" } : decide({ tool, input }, rules);
-            const allowed = decision.action === "ask" ? await askUser(tool, input, decision.reason) : decision.action === "allow";
+            let decision: Decision = ownOutput ? { action: "allow", reason: "Its own output" } : decide({ tool, input }, rules, by !== undefined);
+            if (tool === AGENT_TOOL && decision.action === "allow" && ++subagents > SUBAGENTS_PER_RUN) decision = { action: "refuse", reason: `This run has started ${SUBAGENTS_PER_RUN} subagents, which is the most it can` };
+            const allowed = decision.action === "ask" ? await askUser(tool, input, decision.reason, undefined, by) : decision.action === "allow";
             const detail = JSON.stringify(input, null, 2);
             if (allowed) {
-              log("tool", tool, detail);
+              log("tool", tool, detail, by);
               const what = meaning({ tool, input });
               for (const target of what?.does === "change" ? (what.targets ?? []) : []) {
                 const file = path.resolve(folder, target);
@@ -1475,12 +1485,13 @@ export class Runner extends EventEmitter<{ change: [] }> {
               }
             } else {
               db.updateRun(run.id, { blocked: ++blocked });
-              log("blocked", decision.action === "ask" ? `${tool} wasn't approved` : `${tool}: ${decision.reason}`, detail);
+              log("blocked", decision.action === "ask" ? `${tool} wasn't approved` : `${tool}: ${decision.reason}`, detail, by);
             }
+            if (!allowed && tool === AGENT_TOOL) return no(`Not allowed. ${decision.reason}.`); // no rule of yours is about these
             return allowed ? { allowed, reason: "" } : no(decision.action === "ask" ? "The user didn't approve this." : `Not allowed by the user's rules. ${decision.reason}.`);
           },
-          toolFinished: (tool, ok, output) => {
-            if (!ok) log("note", `${tool} didn't work`, output);
+          toolFinished: (tool, ok, output, by) => {
+            if (!ok) log("note", `${tool} didn't work`, output, by);
           },
         },
       );
@@ -1595,6 +1606,27 @@ export class Runner extends EventEmitter<{ change: [] }> {
       return copy;
     }
     throw new Error(`${name[0].toUpperCase()}${name.slice(1)} kept changing while Nightshift checked it, probably because it's being updated, so nothing was started with it. Try again in a few minutes. (${exe})`);
+  }
+
+  /** Whether this version of the Claude CLI also asks for what subagents do. If not, or if it has none, runs do without them. */
+  async #canDelegate(exe: string, log: (kind: "note", text: string) => void): Promise<boolean> {
+    const { db } = this.#d;
+    const key = claudeApproval(exe);
+    if (db.setting("checkedSubagents") === key) return true;
+    if (this.#noSubagents.has(key)) return false;
+    const one = `subagents|${key}`;
+    try {
+      if (!this.#checking.has(one)) this.#checking.set(one, (this.#d.checkSubagents ?? probeSubagents)(exe).finally(() => this.#checking.delete(one)));
+      await this.#checking.get(one);
+    } catch (e) {
+      // Until the next start of Nightshift or the next version, so that a check that only took too long gets another chance.
+      this.#noSubagents.add(key);
+      log("note", `This run does without subagents, because Nightshift couldn't confirm that this version of the Claude CLI holds them to your rules. ${(e as Error).message}`);
+      return false;
+    }
+    if (claudeApproval(exe) !== key) return false; // it was updated meanwhile, so the next run checks that one
+    db.setSetting("checkedSubagents", key);
+    return true;
   }
 
   #assertAgySafe(exe: string, key: string): void {

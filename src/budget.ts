@@ -36,5 +36,9 @@ export function runningLow(limits: Limits, used: Budget): string | null {
 const WRAPPING_UP = ["finish_run", "add_memory", "replace_memory", "install_update", "plan_limits", "start_routine"].map((name) => `nightshift__${name}`);
 export const isWrappingUp = (tool: string): boolean => WRAPPING_UP.includes(tool);
 
+/** The same for a subagent, which can't report or save anything itself. */
+export const wrapUpSubagent = (low: string): string =>
+  `This call wasn't refused. Nightshift held it back once to tell you that the run you work for is nearly at a limit: ${low}. At the limit everything is cut off at once, and what you found is lost. So finish only what would otherwise be left broken, and then end with what you have and what's still to do. If you need this call for that, make it again, and your usual rules apply. You won't get this notice again.`;
+
 export const wrapUp = (low: string): string =>
   `This call wasn't refused. Nightshift held it back once to tell you that you're nearly at a limit: ${low}. At the limit you're cut off at once, without a report. So finish only what would otherwise be left broken, save what the next run needs with add_memory, say what's still to do, and call finish_run. If you need this call for that, make it again, and your usual rules apply. You won't get this notice again.`;

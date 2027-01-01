@@ -7,7 +7,7 @@ import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { type Abilities, APPROVE_TOOL, MCP_SERVER, ownTool, realPath } from "./policy.ts";
+import { type Abilities, AGENT_TOOL, APPROVE_TOOL, MCP_SERVER, ownTool, realPath, SUBAGENT, SUBAGENT_TOOLS } from "./policy.ts";
 import type { Hands } from "./tools.ts";
 import type { Plan, Run } from "./types.ts";
 
@@ -26,6 +26,8 @@ export interface AgentRequest {
   mcp: { url: string; token: string };
   /** Replaces parts of its environment. */
   env?: Record<string, string>;
+  /** What a subagent is told besides its task. Without this there are none. Only for the Claude CLI. */
+  subagents?: string | null;
 }
 
 export type Tokens = Pick<Run, "tokensIn" | "tokensOut" | "tokensCached">;
@@ -39,16 +41,16 @@ export interface AgentEvents {
   /** Tokens so far in this conversation turn. Replaces the last count. */
   used(tokens: Tokens): void;
   plan(plan: Plan): void;
-  /** A finished block of the agent's own words. */
-  said(text: string): void;
+  /** A finished block of the agent's own words. Here and below, "by" is the subagent that did it, if it wasn't the run itself. */
+  said(text: string, by?: string): void;
   /** Something worth having in the log, such as Claude being overloaded. */
-  note(text: string): void;
+  note(text: string, by?: string): void;
   /**
    * Must resolve before the tool runs. `ownOutput` marks reading back what an allowed tool printed
    * earlier in this conversation, which the CLI had saved to a file because it was long.
    */
-  approve(call: { tool: string; input: unknown; ownOutput?: boolean }): Promise<{ allowed: boolean; reason: string }>;
-  toolFinished(tool: string, ok: boolean, output: string): void;
+  approve(call: { tool: string; input: unknown; ownOutput?: boolean; by?: string }): Promise<{ allowed: boolean; reason: string }>;
+  toolFinished(tool: string, ok: boolean, output: string, by?: string): void;
 }
 
 export interface AgentProcess {
@@ -110,6 +112,24 @@ const runEnvironment = (): NodeJS.ProcessEnv => ({
   CLAUDE_CODE_USE_POWERSHELL_TOOL: "1",
 });
 
+/** How many subagents can be at work at once. The CLI turns down any more. */
+export const SUBAGENTS_AT_ONCE = 3;
+/** How long to wait to hear whether a call is a subagent's. It normally takes a few milliseconds. */
+const WHO_ASKS = 10_000;
+
+const subagentEnvironment: NodeJS.ProcessEnv = {
+  // Only our own kind, whose tools we choose.
+  CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
+  CLAUDE_CODE_FORK_SUBAGENT: "0",
+  CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: "1",
+  CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: String(SUBAGENTS_AT_ONCE),
+  // Without its words, the tokens of its last step would be missing too.
+  CLAUDE_CODE_FORWARD_SUBAGENT_TEXT: "1",
+  CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES: "1",
+  // It may be waiting for your approval. The run has a time limit of its own.
+  CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS: String(48 * 3_600_000),
+};
+
 const newestFirst = (a: string, b: string) => b.localeCompare(a, "en", { numeric: true });
 const folders = (dir: string): string[] => {
   try {
@@ -161,7 +181,7 @@ const plainName = (tool: string) => (tool.startsWith("mcp__") ? tool.slice(5) : 
  */
 const offeredTools = (can: Abilities) => ["Read", ...(can.change ? ["Edit", "Write"] : []), ...(can.command ? ["PowerShell"] : []), ...(can.site ? ["WebFetch"] : [])];
 
-function writeSettings(request: AgentRequest): { settings: string; mcp: string } {
+function writeSettings(request: AgentRequest): { settings: string; mcp: string; agents: string | null } {
   fs.mkdirSync(request.home, { recursive: true });
   const put = (file: string, value: unknown) => {
     const at = path.join(request.home, file);
@@ -181,6 +201,16 @@ function writeSettings(request: AgentRequest): { settings: string; mcp: string }
         [MCP_SERVER]: { type: "http", url: request.mcp.url, headers: { Authorization: `Bearer ${request.mcp.token}` }, timeout: 48 * 3_600_000 },
       },
     }),
+    agents: request.subagents
+      ? put("agents.json", {
+          [SUBAGENT]: {
+            description: "Does one separate piece of the work and returns what it found or did. It sees only the prompt you give it.",
+            prompt: request.subagents,
+            tools: [...offeredTools(request.can), ...SUBAGENT_TOOLS.map(ownTool)],
+            model: "inherit",
+          },
+        })
+      : null,
   };
 }
 
@@ -223,14 +253,15 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
       "-p", "--output-format", "stream-json", "--verbose",
       ...(request.model ? ["--model", request.model] : []),
       ...(request.resume ? ["--resume", sessionId] : ["--session-id", sessionId]),
-      "--tools", offeredTools(request.can).join(","),
+      "--tools", [...offeredTools(request.can), ...(files.agents ? [AGENT_TOOL] : [])].join(","),
+      ...(files.agents ? ["--agents", files.agents] : []),
       "--permission-mode", "default", "--permission-prompt-tool", ownTool(APPROVE_TOOL),
       // None of your own or the project's settings. They could add hooks, or allow things your rules don't.
       "--setting-sources", "", "--settings", files.settings,
       "--strict-mcp-config", "--mcp-config", files.mcp,
       "--disable-slash-commands",
     ],
-    { cwd: request.cwd, env: { ...runEnvironment(), ...request.env }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
+    { cwd: request.cwd, env: { ...runEnvironment(), ...(files.agents && subagentEnvironment), ...request.env }, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
   );
 
   let stopping = false;
@@ -244,40 +275,84 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
   const verdicts = new Map<string, boolean>();
   /** By message, because each block of one comes with the same count. */
   const counts = new Map<string, Tokens>();
+  const subagentCounts = new Map<string, Tokens>();
+  /** What each subagent is called, by the call that started it. */
+  const subagents = new Map<string, string>();
+  /** Who made each call. Undefined is the run itself. */
+  const callers = new Map<string, string | undefined>();
+  const waiting = new Map<string, () => void>();
 
-  function count(): void {
+  function add(...all: Tokens[]): Tokens {
     const sum = { tokensIn: 0, tokensOut: 0, tokensCached: 0 };
-    for (const c of counts.values()) for (const key of Object.keys(sum) as (keyof Tokens)[]) sum[key] += c[key];
-    events.used(sum);
+    for (const c of all) for (const key of Object.keys(sum) as (keyof Tokens)[]) sum[key] += c[key];
+    return sum;
+  }
+
+  const nameOf = (call: string) => subagents.get(call) ?? "Subagent";
+
+  function named(description: unknown): string {
+    const words = typeof description === "string" ? description.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+    const name = words || "Subagent";
+    const taken = new Set(subagents.values());
+    for (let n = 1; ; n++) {
+      const unique = n === 1 ? name : `${name} (${n})`;
+      if (!taken.has(unique)) return unique;
+    }
   }
 
   function assistant(m: any): void {
     const { message } = m;
+    // Set for everything that a subagent says and does.
+    const by: string | undefined = m.parent_tool_use_id ? nameOf(m.parent_tool_use_id) : undefined;
     const text = (message.content ?? []).map((b: any) => b.text ?? "").join("\n").trim();
-    if (m.is_api_error_message) return void (trouble = troubleOf(m, text, plan));
-    trouble = null;
+    if (m.is_api_error_message) {
+      // The run itself goes on after a subagent's trouble. If it has the same, it says so too.
+      if (by === undefined) trouble = troubleOf(m, text, plan);
+      else events.note(`The subagent was cut off: ${text}`, by);
+      return;
+    }
+    if (by === undefined) trouble = null;
     events.reached();
     const u = message.usage ?? {};
     const cached = u.cache_read_input_tokens ?? 0;
-    counts.set(message.id, { tokensIn: (u.input_tokens ?? 0) + cached + (u.cache_creation_input_tokens ?? 0), tokensOut: u.output_tokens ?? 0, tokensCached: cached });
-    count();
+    (by === undefined ? counts : subagentCounts).set(message.id, { tokensIn: (u.input_tokens ?? 0) + cached + (u.cache_creation_input_tokens ?? 0), tokensOut: u.output_tokens ?? 0, tokensCached: cached });
+    events.used(add(...counts.values(), ...subagentCounts.values()));
     for (const block of message.content ?? []) {
       if (block.type === "text" && block.text.trim()) {
-        lastWords = block.text.trim();
-        events.said(lastWords);
-      } else if (block.type === "tool_use") tools.set(block.id, plainName(block.name));
+        if (by === undefined) lastWords = block.text.trim();
+        events.said(block.text.trim(), by);
+      } else if (block.type === "tool_use") {
+        tools.set(block.id, plainName(block.name));
+        if (block.name === AGENT_TOOL && by === undefined) subagents.set(block.id, named(block.input?.description));
+        callers.set(block.id, by);
+        waiting.get(block.id)?.();
+      }
     }
   }
 
+  /** Who makes a call. The CLI says so right before it asks, but on another line, so the question can get here first. */
+  async function known(call: string): Promise<boolean> {
+    if (!request.subagents || callers.has(call)) return true;
+    let timer: NodeJS.Timeout | undefined;
+    await new Promise<void>((resolve) => {
+      waiting.set(call, resolve);
+      timer = setTimeout(resolve, WHO_ASKS);
+    });
+    clearTimeout(timer);
+    waiting.delete(call);
+    return callers.has(call);
+  }
+
   function toolResult(block: any): void {
+    const by = callers.get(block.tool_use_id);
     const tool = tools.get(block.tool_use_id) ?? "unknown tool";
     const { content } = block;
     const text = clip(Array.isArray(content) ? content.map((c: any) => c.text ?? `[${c.type}]`).join("\n") : String(content ?? ""));
     const allowed = verdicts.get(block.tool_use_id);
-    if (allowed) return events.toolFinished(tool, !block.is_error, text);
+    if (allowed) return events.toolFinished(tool, !block.is_error, text, by);
     if (allowed === false) return; // already logged as refused
     // It turns some calls down before asking, such as a tool that doesn't exist or an edit that doesn't fit.
-    if (block.is_error && /^\s*<tool_use_error>/.test(text)) return events.toolFinished(tool, false, text.replace(/<\/?tool_use_error>/g, "").trim());
+    if (block.is_error && /^\s*<tool_use_error>/.test(text)) return events.toolFinished(tool, false, text.replace(/<\/?tool_use_error>/g, "").trim(), by);
     // The permission gate is the only thing enforcing the rules. If a tool ever runs without asking, stop.
     tripped = new Error(`Claude ran "${tool}" without asking for permission first, so the run was stopped. This version of the Claude CLI may not be safe to use with Nightshift.`);
     void stop();
@@ -285,7 +360,7 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
 
   /**
    * The final count is the exact one. By model it also has what others used, such as for reading web pages,
-   * but in a conversation that's carried on it includes everything from before.
+   * but in a conversation that's carried on it includes everything from before. The other count leaves subagents out.
    */
   function finish(m: any): void {
     result = m;
@@ -293,7 +368,7 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
       const u = m.usage ?? {};
       const cached = u.cache_read_input_tokens ?? 0;
       const tokensIn = (u.input_tokens ?? 0) + cached + (u.cache_creation_input_tokens ?? 0);
-      if (tokensIn) events.used({ tokensIn, tokensOut: u.output_tokens ?? 0, tokensCached: cached });
+      if (tokensIn) events.used(add({ tokensIn, tokensOut: u.output_tokens ?? 0, tokensCached: cached }, ...subagentCounts.values()));
       return;
     }
     const models = Object.values<any>(m.modelUsage ?? {});
@@ -349,7 +424,8 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
     if (typeof args?.tool_name !== "string" || typeof args.tool_use_id !== "string") return deny("Nightshift couldn't read this request.");
     let verdict = { allowed: false, reason: "The run is ending." };
     try {
-      if (!stopping) verdict = await events.approve({ tool: plainName(args.tool_name), input: args.input, ownOutput: isOwnOutput(sessionId, args.tool_name, args.input) });
+      if (!(await known(args.tool_use_id))) verdict = { allowed: false, reason: "Nightshift couldn't tell whether you or a subagent made this call, so it was refused. Try it again." };
+      else if (!stopping) verdict = await events.approve({ tool: plainName(args.tool_name), input: args.input, ownOutput: isOwnOutput(sessionId, args.tool_name, args.input), by: callers.get(args.tool_use_id) });
     } finally {
       verdicts.set(args.tool_use_id, verdict.allowed && !stopping);
     }

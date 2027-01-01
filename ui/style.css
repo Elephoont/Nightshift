@@ -122,6 +122,7 @@ td.nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .log .is-blocked, .log .is-error { color: var(--bad); }
 .log .is-asked { color: var(--warn); }
 .log .is-tool { font-family: var(--mono); font-size: 13px; }
+.log .by-subagent { border-left: 3px solid var(--line); padding-left: 12px; }
 summary { cursor: pointer; }
 pre { font: 13px/1.5 var(--mono); background: var(--sunk); padding: 10px 12px; border-radius: 6px; margin: 8px 0; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; }
 code { font-family: var(--mono); font-size: 0.9em; background: var(--sunk); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }

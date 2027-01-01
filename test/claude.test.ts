@@ -56,7 +56,7 @@ describe("the Claude CLI", { skip, concurrency: 3, timeout: 300_000 }, () => {
 
     assert.deepEqual([...new Set(mine("Worker").map((r) => `${r.model} ${r.headers.authorization} ${r.headers["x-api-key"]}`))], ["big-model Bearer pretend undefined"]);
     const offered = mine("Worker")[0].tools.map((t) => t.name).filter((n) => !n.startsWith("mcp__nightshift__")).sort();
-    assert.deepEqual(offered, ["Edit", "PowerShell", "Read", "Write"]);
+    assert.deepEqual(offered, ["Agent", "Edit", "PowerShell", "Read", "Write"]);
     assert.ok(!mine("Worker")[0].tools.some((t) => t.name.endsWith("approve")));
   });
 

@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 const ADDED: Record<string, Record<string, string>> = {
   runs: { copy: "TEXT", project: "TEXT", changes: "TEXT", thread: "TEXT", provider: "TEXT", quotaWait: "TEXT", waitFor: "TEXT", added: "TEXT" },
   inbox: { questions: "TEXT", response: "TEXT" },
+  events: { agent: "TEXT" },
 };
 
 const RUN_FIELDS = new Set<keyof Run>([
@@ -255,8 +256,9 @@ export class Db {
 
   // Run log
 
-  addEvent(runId: string, kind: RunEventKind, text: string, detail: string | null = null): void {
-    this.#run("INSERT INTO events (runId, at, kind, text, detail) VALUES (?, ?, ?, ?, ?)", runId, Date.now(), kind, text, detail);
+  /** "agent" is the subagent that did it, if it wasn't the run itself. */
+  addEvent(runId: string, kind: RunEventKind, text: string, detail: string | null = null, agent: string | null = null): void {
+    this.#run("INSERT INTO events (runId, at, kind, text, detail, agent) VALUES (?, ?, ?, ?, ?, ?)", runId, Date.now(), kind, text, detail, agent);
   }
 
   events(runId: string): RunEvent[] {

@@ -279,6 +279,8 @@ export interface RunEvent {
   kind: RunEventKind;
   text: string;
   detail: string | null;
+  /** The subagent that did it. Null if it was the run itself. */
+  agent: string | null;
 }
 
 export type InboxKind = "report" | "problem" | "approval" | "proposal" | "changes" | "brief" | "server" | "question" | "update" | "message" | "idea";

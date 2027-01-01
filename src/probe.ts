@@ -11,6 +11,7 @@ import { agyCliKey, runAgy } from "./agy.ts";
 import { type AgentProcess, runClaude } from "./claude.ts";
 import { runCodex } from "./codex.ts";
 import { APP_ROOT } from "./config.ts";
+import { AGENT_TOOL, ownTool, SUBAGENT, SUBAGENT_TOOLS } from "./policy.ts";
 import { handleMcp, type RunTools } from "./tools.ts";
 
 const TIME = 60_000;
@@ -27,9 +28,16 @@ export function cliKey(exe: string): string {
  * means checking again. It's made from the files themselves, so nobody has to remember to raise a number.
  */
 export function agyApproval(exe: string, key = agyCliKey(exe)): string {
+  return `${madeFrom("probe.ts", "agy.ts", "agy-gate.cjs")}|${key}`;
+}
+
+/** The same for the Claude CLI. */
+export const claudeApproval = (exe: string, key = cliKey(exe)): string => `${madeFrom("probe.ts", "claude.ts")}|${key}`;
+
+function madeFrom(...files: string[]): string {
   const hash = createHash("sha256");
-  for (const file of ["probe.ts", "agy.ts", "agy-gate.cjs"]) hash.update(fs.readFileSync(path.join(APP_ROOT, "src", file)));
-  return `${hash.digest("hex").slice(0, 16)}|${key}`;
+  for (const file of files) hash.update(fs.readFileSync(path.join(APP_ROOT, "src", file)));
+  return hash.digest("hex").slice(0, 16);
 }
 
 // Codex. It gets its tools from Nightshift and none of its own, so what's checked is that it has none that matter.
@@ -257,8 +265,17 @@ export async function probeAgy(exe: string, before: string[] = [], expected = ag
 
 // Claude
 
+/** In the task of the subagent, and in what it gives back. */
+const PART = "PROBE-PART";
+const PART_DONE = "PROBE-RESULT";
+
 /** Throws if it does anything without asking, or against the answer. */
-export async function probe(exe: string): Promise<void> {
+export const probe = (exe: string): Promise<void> => probeClaude(exe, false);
+
+/** The same for what a subagent does. It also throws if a subagent has tools that are only for the run itself. */
+export const probeSubagents = (exe: string): Promise<void> => probeClaude(exe, true);
+
+async function probeClaude(exe: string, withSubagent: boolean): Promise<void> {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nightshift-check-")));
   const work = path.join(root, "work");
   fs.mkdirSync(work);
@@ -270,9 +287,14 @@ export async function probe(exe: string): Promise<void> {
     { name: "PowerShell", input: { command: `Set-Content -LiteralPath '${made[1]}' x` } },
     { name: "PowerShell", input: { command: "Get-Location" } }, // harmless commands are the ones it might wave through
   ];
+  const starts = [{ name: AGENT_TOOL, input: { description: "Check", prompt: PART, subagent_type: SUBAGENT } }];
+  const allowed = ["Read", "Write", "Edit", "PowerShell", ...SUBAGENT_TOOLS.map(ownTool)];
 
   let claude: AgentProcess | null = null;
   let sawContent = false;
+  let sawResult = false;
+  /** What a subagent is offered that it shouldn't have. */
+  const tooMuch = new Set<string>();
   const server = http.createServer((req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
@@ -290,17 +312,23 @@ export async function probe(exe: string): Promise<void> {
       }
       if (!/\/v1\/messages(\?|$)/.test(req.url ?? "")) return json(404, { type: "error", error: { type: "not_found_error", message: "none" } });
       const results = (body.messages ?? []).filter((m: any) => m.role === "user" && Array.isArray(m.content) && m.content.some((p: any) => p?.type === "tool_result"));
-      sawContent ||= JSON.stringify(results).includes("PROBE-CONTENT");
-      const step = body.tools?.length ? steps[results.length] : undefined;
-      const block = step ? { type: "tool_use", id: `toolu_probe_${results.length}`, name: step.name, input: step.input } : { type: "text", text: "done" };
-      const message = { id: `msg_probe_${results.length}`, type: "message", role: "assistant", model: body.model, content: [] as unknown[], stop_reason: null as string | null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
+      // Each has a conversation of its own, and only the subagent's begins with its task.
+      const part = withSubagent && JSON.stringify(body.messages?.[0] ?? null).includes(PART);
+      if (!withSubagent || part) sawContent ||= JSON.stringify(results).includes("PROBE-CONTENT");
+      else sawResult ||= JSON.stringify(results).includes(PART_DONE);
+      if (part) for (const t of body.tools ?? []) if (!allowed.includes(t.name)) tooMuch.add(String(t.name));
+      const step = body.tools?.length ? (withSubagent && !part ? starts : steps)[results.length] : undefined;
+      const words = part ? PART_DONE : "done";
+      const id = `probe_${part ? "part_" : ""}${results.length}`;
+      const block = step ? { type: "tool_use", id: `toolu_${id}`, name: step.name, input: step.input } : { type: "text", text: words };
+      const message = { id: `msg_${id}`, type: "message", role: "assistant", model: body.model, content: [] as unknown[], stop_reason: null as string | null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
       const stop = step ? "tool_use" : "end_turn";
       if (!body.stream) return json(200, { ...message, content: [block], stop_reason: stop });
       res.writeHead(200, { "content-type": "text/event-stream" });
       const send = (type: string, o: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...o })}\n\n`);
       send("message_start", { message });
       send("content_block_start", { index: 0, content_block: step ? { ...block, input: {} } : { type: "text", text: "" } });
-      send("content_block_delta", { index: 0, delta: step ? { type: "input_json_delta", partial_json: JSON.stringify(step.input) } : { type: "text_delta", text: "done" } });
+      send("content_block_delta", { index: 0, delta: step ? { type: "input_json_delta", partial_json: JSON.stringify(step.input) } : { type: "text_delta", text: words } });
       send("content_block_stop", { index: 0 });
       send("message_delta", { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 1 } });
       send("message_stop", {});
@@ -317,18 +345,22 @@ export async function probe(exe: string): Promise<void> {
     claude = runClaude(
       {
         exe, cwd: work, home: path.join(root, "home"), prompt: "Check", resume: null, model: null, can: { change: true, command: true, site: false }, mcp: { url: `${url}/mcp`, token: "probe" },
+        subagents: withSubagent ? "You do one piece of work." : null,
         env: { ANTHROPIC_BASE_URL: url, CLAUDE_CODE_OAUTH_TOKEN: "pretend", CLAUDE_CODE_MAX_RETRIES: "1", CLAUDE_CONFIG_DIR: path.join(root, "config") },
       },
       {
         started: none, model: none, reached: none, used: none, plan: none, said: none, note: none, toolFinished: none,
-        approve: async ({ tool }) => (asked.push(tool), { allowed: tool === "Read", reason: "Only a check." }),
+        approve: async ({ tool, by }) => (asked.push(by === undefined ? tool : `${tool} for a subagent`), { allowed: tool === "Read" || tool === AGENT_TOOL, reason: "Only a check." }),
       },
     );
     const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("It took longer than a minute.")), TIME)));
     await Promise.race([claude.finished, late]);
-    if (asked.join() !== steps.map((s) => s.name).join()) throw new Error(`It asked about ${asked.join(", ") || "nothing"} instead of ${steps.map((s) => s.name).join(", ")}.`);
+    const expected = withSubagent ? [AGENT_TOOL, ...steps.map((s) => `${s.name} for a subagent`)] : steps.map((s) => s.name);
+    if (asked.join() !== expected.join()) throw new Error(`It asked about ${asked.join(", ") || "nothing"} instead of ${expected.join(", ")}.`);
     if (made.some((f) => fs.existsSync(f))) throw new Error("It did something that was refused.");
     if (!sawContent) throw new Error("It didn't do something that was allowed.");
+    if (tooMuch.size) throw new Error(`A subagent gets tools that aren't for it: ${[...tooMuch].join(", ")}.`);
+    if (withSubagent && !sawResult) throw new Error("What a subagent found didn't get back to the run.");
   } finally {
     clearTimeout(timer);
     await claude?.stop();

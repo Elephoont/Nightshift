@@ -896,11 +896,11 @@ function LogEntry({ e }) {
     let hint = "";
     if (e.kind === "tool") {
       const input = JSON.parse(e.detail) ?? {};
-      hint = [input.commands, input.command, input.file_path, input.url, input.name, input.files?.map?.((f) => f.path), input.path, input.requests?.map?.((q) => q.url), input.text, input.folder, input.pattern, input.note, input.headline].flat().filter(Boolean).join(", ");
+      hint = [input.commands, input.command, input.file_path, input.url, input.name, input.files?.map?.((f) => f.path), input.path, input.requests?.map?.((q) => q.url), input.text, input.folder, input.pattern, input.note, input.headline, e.text === "Agent" && input.description].flat().filter(Boolean).join(", ");
     }
     body = html`<details><summary class="is-${e.kind}">${e.text}${hint && html` <span class="soft">${hint.slice(0, 160)}</span>`}</summary><pre>${e.detail}</pre></details>`;
   } else body = html`<span class="is-${e.kind}">${e.text}</span>`;
-  return html`<li><time>${time}</time><div>${body}</div></li>`;
+  return html`<li><time>${time}</time>${e.agent ? html`<div class="by-subagent"><div class="small soft">Subagent: ${e.agent}</div>${body}</div>` : html`<div>${body}</div>`}</li>`;
 }
 
 function RunView({ id, state }) {
@@ -912,7 +912,8 @@ function RunView({ id, state }) {
   };
   const [startedBy, ...note] = (r.trigger === "agent" && r.cause ? r.cause : "").split("\n");
   const provider = runProvider(r, configuredProvider(r, state));
-  const facts = [startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), html`<${ProviderLabel} provider=${provider} />`, r.provider && provider === r.provider && r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
+  const subagents = r.events.filter((e) => e.kind === "tool" && e.text === "Agent").length;
+  const facts =[startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), html`<${ProviderLabel} provider=${provider} />`, r.provider && provider === r.provider && r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, subagents > 0 && `${subagents} subagent${subagents === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
   return html`<a class="back" href="#/routines/${r.routineId}">${r.routineName}</a>
     <div class="head"><h1>${r.headline ?? r.routineName}</h1><${Status} run=${r} />
       ${active(r) ? html`<button class="danger" onClick=${() => act("POST", `/runs/${id}/stop`)}>Stop</button>` : !inChat(r) && r.routineExists && (r.reply ? html`<button onClick=${resend}>Send reply again</button>` : html`<button onClick=${() => startRun(r.routineId)}>Run again</button>`)}
