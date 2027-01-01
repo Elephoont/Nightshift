@@ -2,6 +2,10 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.15
+
+- A run that Nightshift starts to fix a failed update always gets the details of the failure. Before, another run of the same routine that was already waiting could use them up first. See [`src/updates.ts`](../src/updates.ts) and [`src/prompt.ts`](../src/prompt.ts).
+
 ## 1.18.14
 
 - A **Plan left over** run on **Automatic** that stops because nothing is left over after all no longer uses up its **At most once every** interval. See [`src/runner.ts`](../src/runner.ts) and [`src/scheduler.ts`](../src/scheduler.ts).

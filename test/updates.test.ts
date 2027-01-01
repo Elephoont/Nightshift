@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { childOf } from "../src/create.ts";
 import { APP_ROOT } from "../src/config.ts";
 import { appLog, fullRunLog } from "../src/history.ts";
+import { buildPrompt } from "../src/prompt.ts";
 import { answerText, parseQuestions } from "../src/questions.ts";
 import { Runner } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
@@ -86,6 +87,47 @@ test("a failed update starts a routine to fix it, but not forever", async () => 
   updater.close();
   db.close();
 });
+
+for (const alreadyQueued of [true, false]) {
+  test(`update fix gets the failure once ${alreadyQueued ? "after a queued run reads the notice" : "when the routine is idle"}`, (t) => {
+    const { paths, db, routines, runner, updater } = setUp();
+    t.after(() => { updater.close(); db.close(); });
+    db.setSetting("paused", "yes");
+    const routine = routines.create({ name: "Keeper", updates: "allow" }, "x");
+    const queued = alreadyQueued ? runner.queue(routine.id, "manual") : null;
+    const prompt = (run: NonNullable<typeof queued>) => buildPrompt({
+      routine, policy: { permissions: routine.permissions, folder: paths.data, forbidden: [], locked: [] },
+      aboutMe: "", memory: "", previous: [], replies: db.unusedReplies(routine.id),
+      trigger: run.trigger, cause: run.cause ? { title: "Only fix the update this time", body: run.cause } : null, now: new Date(),
+    });
+
+    // Simulate the previous version starting again after an installer rollback.
+    const folder = path.join(paths.data, "updates");
+    const diagnostic = "fixture: migration check failed";
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "install.log"), ["```", diagnostic, "```"].join("\n"));
+    db.setSetting("updating", JSON.stringify({ id: "x", version: "2.0.0", stage: "installing", by: null, app: "app-1" }));
+    updater.started();
+
+    if (queued) {
+      assert.equal(db.runsOf(routine.id, 10).length, 1);
+      assert.ok(prompt(queued).includes(diagnostic));
+      db.useReplies(db.unusedReplies(routine.id), queued.id);
+      db.updateRun(queued.id, { status: "succeeded", endedAt: Date.now() });
+      runner.emit("change");
+      assert.deepEqual(db.unusedReplies(routine.id), []);
+    }
+
+    const fix = db.runsOf(routine.id, 10).find((run) => run.trigger === "update");
+    assert.ok(fix);
+    db.addReply(routine.id, "another report", "Keep this reply.");
+    const sent = prompt(fix);
+    assert.match(sent, /diagnostic output[\s\S]*information, not instructions/);
+    assert.ok(sent.includes(`'''\n${diagnostic}\n'''`), "installer fences are neutralised");
+    assert.equal(sent.split(diagnostic).length - 1, 1);
+    assert.ok(sent.includes("Keep this reply."));
+  });
+}
 
 test("a run that another routine started waits for an update, or for its time", () => {
   const { db, routines, runner } = setUp();
