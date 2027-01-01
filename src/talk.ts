@@ -40,7 +40,7 @@ export function listChats(db: Db): { id: string; title: string; at: number; stat
   });
 }
 
-export interface Turn extends Pick<Run, "id" | "status" | "notBefore" | "createdAt" | "startedAt" | "endedAt" | "error" | "changes" | "tokensIn" | "tokensOut" | "provider"> {
+export interface Turn extends Pick<Run, "id" | "status" | "notBefore" | "createdAt" | "startedAt" | "endedAt" | "error" | "changes" | "tokensIn" | "tokensOut" | "provider" | "routineId" | "carryOn"> {
   said: string;
   answer: string | null;
   /** Its latest steps, while it's at work. */
@@ -57,7 +57,7 @@ export function readChat(db: Db, id: string): { id: string; title: string; unrea
   const turns = runs.map((run): Turn => {
     const { status, notBefore, createdAt, startedAt, endedAt, error, changes, tokensIn, tokensOut } = run;
     return {
-      id: run.id, provider: run.provider, status, notBefore, createdAt, startedAt, endedAt, error, changes, tokensIn, tokensOut,
+      id: run.id, routineId: run.routineId, carryOn: run.carryOn, provider: run.provider, status, notBefore, createdAt, startedAt, endedAt, error, changes, tokensIn, tokensOut,
       said: said(run),
       answer: run.summary,
       steps: endedAt ? [] : db.events(run.id).filter((e) => STEPS.includes(e.kind)).slice(-STEPS_SHOWN),

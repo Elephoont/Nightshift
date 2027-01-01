@@ -324,18 +324,19 @@ function ChatBox({ id, busy }) {
   </div>`;
 }
 
-function Turn({ t }) {
+function Turn({ t, state }) {
   const working = active(t);
+  const provider = runProvider(t, configuredProvider(t, state));
   return html`<div class="said">${t.said}</div>
     ${t.steps.length > 0 && html`<ol class="log">${t.steps.map((e) => html`<${LogEntry} key=${e.id} e=${e} />`)}</ol>`}
     ${t.items.map((i) => html`<${InboxItem} key=${i.id} item=${i} exists=${false} provider=${t.provider} />`)}
     ${t.error && html`<${Problems} list=${[t.error]} />`}
     ${t.answer && html`<${Markdown} text=${t.answer} />`}
     ${t.changes && html`<${Changes} runId=${t.id} />`}
-    <p class="small soft"><${ProviderLabel} provider=${t.provider} /> · ${(working || t.status !== "succeeded") && html`<${Status} run=${t} /> · `}${working ? "" : `${when(t.endedAt)} · ${took(t)} · ${spent(t)} tokens · `}<a href="#/runs/${t.id}">${working ? "See everything it does" : "What it did"}</a></p>`;
+    <p class="small soft"><${ProviderLabel} provider=${provider} /> · ${(working || t.status !== "succeeded") && html`<${Status} run=${t} /> · `}${working ? "" : `${when(t.endedAt)} · ${took(t)} · ${spent(t)} tokens · `}<a href="#/runs/${t.id}">${working ? "See everything it does" : "What it did"}</a></p>`;
 }
 
-function Conversation({ id }) {
+function Conversation({ id, state }) {
   const [c, error] = useData(`/chats/${id}`);
   const atEnd = useRef(true);
   useEffect(() => {
@@ -357,7 +358,7 @@ function Conversation({ id }) {
   if (!c) return html`<a class="back" href="#/chat">All chats</a><${Missing} error=${error} />`;
   return html`<a class="back" href="#/chat">All chats</a>
     <div class="head"><h1>${c.title}</h1></div>
-    ${c.turns.map((t) => html`<section class="turn" key=${t.id}><${Turn} t=${t} /></section>`)}
+    ${c.turns.map((t) => html`<section class="turn" key=${t.id}><${Turn} t=${t} state=${state} /></section>`)}
     <${ChatBox} id=${id} busy=${c.turns.some(active)} />`;
 }
 
@@ -1328,7 +1329,7 @@ function Page({ route, state }) {
     return id ? html`<${RoutineView} key=${id} id=${id} state=${state} />` : html`<${Routines} state=${state} />`;
   }
   if (view === "runs") return id ? html`<${RunView} key=${id} id=${id} state=${state} />` : html`<${Runs} state=${state} />`;
-  if (view === "chat") return id ? html`<${Conversation} key=${id} id=${id} />` : html`<${Chats} />`;
+  if (view === "chat") return id ? html`<${Conversation} key=${id} id=${id} state=${state} />` : html`<${Chats} />`;
   if (view === "ideas") return html`<${Ideas} state=${state} />`;
   if (view === "usage") return html`<${Usage} state=${state} />`;
   return view === "settings" ? html`<${Settings} state=${state} />` : html`<${Inbox} state=${state} />`;

@@ -116,14 +116,29 @@ test("web chat uses neutral composer copy and attributes each recorded turn", ()
   const chats = component("Chats", { useData: () => [], Missing: "", ChatBox: "" });
   assert.match(chats(), /The agent can look things up.*Ask Claude/);
   const turn = component("Turn", {
-    active: () => false, when: () => "", took: () => "", spent: () => 0, InboxItem: "InboxItem",
+    active: () => false, when: () => "", took: () => "", spent: () => 0,
+    InboxItem: "InboxItem", Status: "Status", configuredProvider: component("configuredProvider", {}), runProvider,
   });
-  const t = { steps: [], items: [{ id: 1 }], status: "succeeded" };
-  for (const provider of ["codex", undefined]) {
-    const output = turn({ t: { ...t, provider } });
+  const state = {
+    routines: [{ id: "ask", provider: null as string | null, problems: [] }],
+    codex: { provider: "auto" },
+  };
+  const t = { routineId: "ask", steps: [], items: [{ id: 1 }], carryOn: false };
+  for (const [status, provider, carryOn, expected] of [
+    ["queued", undefined, false, "auto"],
+    ["queued", "claude", false, "auto"],
+    ["queued", "gemini", true, "gemini"],
+    ["running", "codex", false, "codex"],
+    ["succeeded", "codex", false, "codex"],
+    ["succeeded", undefined, false, null],
+  ]) {
+    const output = turn({ t: { ...t, status, provider, carryOn }, state });
     assert.match(output, new RegExp(`InboxItem[^>]+provider=${provider}`));
-    assert.match(output, new RegExp(`ProviderLabel provider=${provider}`));
+    assert.match(output, new RegExp(`ProviderLabel provider=${expected}`));
   }
+  state.routines[0].provider = "antigravity";
+  assert.match(turn({ t: { ...t, status: "queued" }, state }), /ProviderLabel provider=antigravity/);
+  assert.match(turn({ t: { ...t, routineId: "missing", status: "queued", provider: "codex" }, state }), /ProviderLabel provider=codex/);
 });
 
 test("inbox approvals show attribution and handle missing providers and run links", () => {

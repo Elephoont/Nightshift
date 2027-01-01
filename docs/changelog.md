@@ -2,6 +2,10 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.31
+
+- Queued turns on **Chat** follow the same provider rules as **Runs**. They show the current provider choice, including **Automatic**, and fall back to the recorded provider if the current choice is unavailable. Turns continuing with a bound provider, running and finished turns, and inbox items attached to a run still show the recorded provider. See [`ui/providers.js`](../ui/providers.js), [the Chat label tests](../test/provider-labels.test.ts), and [the draft spec](../openspec/changes/web-provider-labels/specs/provider-display/spec.md).
+
 ## 1.18.30
 
 - Updated [the Chat regression test](../test/talk.test.ts) to check the provider-neutral error message for answers over 5,000 characters. The limit is unchanged. This version carries forward the provider-label changes below.

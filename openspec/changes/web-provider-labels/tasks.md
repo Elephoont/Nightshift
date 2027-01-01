@@ -5,5 +5,7 @@
 - [x] Verify queued Automatic runs and provider-bound continuations in 1.18.28 preinstall.
 - [x] Verify the full preinstall and idle update for 1.18.28.
 - [x] Correct queued provider and model attribution and extend the shared labels to chat turns and run-linked inbox cards.
-- [ ] Verify 1.18.29 preinstall and idle installation.
+- [x] Verify preinstall and idle installation of the attribution changes in 1.18.30 after the chat assertion repair.
+- [x] Apply the same queued provider rules to Chat and Runs and add focused regression cases.
+- [ ] Verify preinstall and idle installation of the queued Chat fix.
 - [ ] Verify the web views in a browser.

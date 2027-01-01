@@ -88,6 +88,13 @@ describe("the Chat page", { skip, timeout: 600_000 }, () => {
     const id = await say("Now wait [[delay:60000]] [[say:never]]");
     await say("And then this [[say:never either]]", id);
     await until("it to be at work", () => api.requests.some((r) => r.userText.includes("Now wait")));
+    const { turns: [running, queued] } = await read(id);
+    const { routines } = await app.api("GET", "/state");
+    assert.ok(routines.some((routine: any) => routine.id === queued.routineId && routine.name === "Ask Claude"));
+    assert.equal(running.routineId, queued.routineId);
+    assert.equal(queued.status, "queued");
+    assert.equal(queued.carryOn, false);
+
     await app.api("POST", `/chats/${id}/stop`);
     const { turns } = await until("both to end", async () => {
       const chat = await read(id);
