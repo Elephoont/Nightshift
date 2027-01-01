@@ -54,6 +54,10 @@ describe("plan left over", () => {
     assert.throws(() => at([0.1, 2], [0.9, 50], true), /weekly limit/, "waiting for the 5-hour limit doesn't help then");
     assert.match(planText({ at: now, ...plan([0.42, 2], [0.1, 50]) }, now), /5-hour limit: 42% used[\s\S]*Weekly limit: 10% used/);
     assert.match(planText(null, now), /Nothing is known/);
+    assert.match(planText(null, now, "Codex"), /Codex only mentions them/);
+    const codex = planText({ at: now, ...plan([0.42, 2], null) }, now, "Codex");
+    assert.match(codex, /5-hour limit: 42% used[\s\S]*everything the user does with Codex/);
+    assert.doesNotMatch(codex, /Claude/);
 
     const runs = (n: number, trigger: "agent" | "manual", createdAt = now - HOUR) => Array.from({ length: n }, () => ({ trigger, createdAt }));
     checkStarts([...runs(MAX_STARTS - 1, "agent"), ...runs(20, "manual"), ...runs(20, "agent", now - 25 * HOUR)], now);

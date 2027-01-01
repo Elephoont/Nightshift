@@ -80,8 +80,11 @@ test("if Codex couldn't say whether it's signed in, it's asked again after a whi
     assert.deepEqual([looks, account.state.signedIn], [1, null]);
     await account.fresh();
     assert.equal(looks, 1, "not for every run");
-    await account.fresh(Date.now() + 5 * 60_000);
-    assert.equal(looks, 2);
+    const retryAt = Date.now() + 5 * 60_000;
+    await Promise.all([account.fresh(retryAt), account.fresh(retryAt), account.fresh(retryAt)]);
+    assert.deepEqual([looks, account.state.signedIn], [2, null], "concurrent requests share one failed look");
+    await account.fresh();
+    assert.equal(looks, 2, "another failure starts a new cooldown");
     account.close();
   } finally {
     if (before === undefined) delete process.env.NIGHTSHIFT_CODEX;
@@ -384,7 +387,12 @@ test("Automatic dispatch uses Codex when it becomes ready during a Claude quota 
   const starting = codex.state;
   let signedIn: boolean | null = null;
   t.mock.getter(codex, "state", () => ({ ...starting, signedIn }));
-  t.mock.method(codex, "fresh", async () => {});
+  let looks = 0;
+  t.mock.method(codex, "fresh", async () => {
+    const attempt = ++looks;
+    await Promise.resolve();
+    if (attempt === 2) signedIn = true;
+  });
   let port = 0;
   const runner = new Runner({ paths, db, routines, codex, url: () => `http://127.0.0.1:${port}` } as RunnerDeps);
   const scheduler = new Scheduler(db, routines, runner);
@@ -409,7 +417,14 @@ test("Automatic dispatch uses Codex when it becomes ready during a Claude quota 
     assert.equal(run.notBefore, claudeReset);
     assert.equal(openai.requests.length, 0);
 
-    signedIn = true;
+    runner.retry();
+    assert.equal(looks, 1);
+    assert.equal(db.run(run.id)?.status, "queued");
+    await Promise.resolve();
+    runner.retry();
+    assert.equal(looks, 2);
+    assert.equal(db.run(run.id)?.status, "queued");
+    await Promise.resolve();
     runner.retry();
     assert.equal(db.run(run.id)?.status, "running");
     const ended = await until("Automatic quota run to end", () => {

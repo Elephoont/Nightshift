@@ -2,6 +2,11 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.26
+
+- If Nightshift couldn't find out whether Codex is signed in, for example while the PC was starting up, it now asks again while a run on **Automatic** waits for a usage limit. It leaves at least 2 minutes between tries. Once Codex turns out to be ready and has room, the run can start there. Before, it could wait for Claude's limit to reset. This applies to the same runs as the change in 1.18.25, and only if Codex has been used in Nightshift before. See [the draft spec](../openspec/changes/reconsider-automatic-quota-waits/specs/run-waits/spec.md), [`src/runner.ts`](../src/runner.ts) and [`src/codex.ts`](../src/codex.ts).
+- When a routine checks your limits before it starts another one, the part about Codex now says Codex. Before, it described that use as Claude's. See [`src/start.ts`](../src/start.ts).
+
 ## 1.18.25
 
 - A run on **Automatic** that Nightshift started by itself and that waits for a usage limit now starts as soon as another provider it may use is ready and has room. Before, it could wait for Claude's limit to reset while Codex was free, for example after a restart. Runs that wait for a time a routine chose, belong to one provider or were cut off halfway still wait as before. See [the draft spec](../openspec/changes/reconsider-automatic-quota-waits/specs/run-waits/spec.md) and [`src/runner.ts`](../src/runner.ts).

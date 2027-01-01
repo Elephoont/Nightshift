@@ -12,7 +12,13 @@ Nightshift SHALL reconsider Automatic runs deferred by provider quota during its
 #### Scenario: Providers are unavailable or exhausted
 
 - **WHEN** the available providers have exhausted their quotas or Codex readiness remains unknown
-- **THEN** the run remains queued until a usable provider becomes available, without launching extra account checks for the waiting run
+- **THEN** the run remains queued until a usable provider becomes available
+
+#### Scenario: An Automatic quota wait follows an inconclusive Codex check
+
+- **WHEN** scheduling is active, a quota-deferred Automatic run is eligible to retry early, and a previously used Codex installation has unknown sign-in status
+- **THEN** the scheduler requests a background refresh through the existing cooldown and shared account check
+- **AND** a later tick can use the refreshed status to dispatch the run before the original reset
 
 #### Scenario: An older database contains a quota wait
 

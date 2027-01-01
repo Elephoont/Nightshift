@@ -247,12 +247,11 @@ function quotaFixture(t: TestContext) {
   return { db, runner, state, fresh, release, create, claudeReset };
 }
 
-test("Automatic quota waits stay parked while Codex is unknown, absent or signed out", async (t) => {
+test("Automatic quota waits stay parked while Codex is absent or signed out", async (t) => {
   const { db, runner, state, fresh, create, claudeReset } = quotaFixture(t);
   const run = runner.queue(create("Unavailable Codex"), "after")!;
   assert.equal(run.error, "Claude's usage limit is used up.");
   for (const unavailable of [
-    { signedIn: null, missing: false },
     { signedIn: null, missing: true },
     { signedIn: false, missing: false },
   ]) {
@@ -264,6 +263,28 @@ test("Automatic quota waits stay parked while Codex is unknown, absent or signed
   await setImmediate();
   assert.equal(fresh.mock.callCount(), 0);
   t.mock.timers.enable({ apis: ["Date"], now: claudeReset });
+  runner.retry();
+  assert.equal(db.run(run.id)?.status, "running");
+});
+
+test("an eligible tick refreshes unknown Codex sign-in without blocking the quota wait", async (t) => {
+  const { db, runner, state, fresh, release, create, claudeReset } = quotaFixture(t);
+  const run = runner.queue(create("Codex startup wait"), "after")!;
+  runner.hold();
+  runner.retry();
+  runner.setPaused(true);
+  runner.release();
+  runner.retry();
+  assert.equal(fresh.mock.callCount(), 0);
+  runner.setPaused(false);
+
+  runner.retry();
+  assert.equal(fresh.mock.callCount(), 1);
+  assert.equal(db.run(run.id)?.status, "queued");
+  assert.equal(db.run(run.id)?.notBefore, claudeReset);
+
+  state.signedIn = true;
+  release.resolve();
   runner.retry();
   assert.equal(db.run(run.id)?.status, "running");
 });
@@ -290,6 +311,8 @@ test("Claude-only, carry-on and deliberate waits keep their deadlines when Codex
   const delayed = runner.queue(create("Wait for limit"), "agent", { notBefore: claudeReset })!;
   const carryOn = db.addRun({ routineId: create("Carry on"), routineName: "Carry on", trigger: "agent", model: "default" });
   db.updateRun(carryOn.id, { notBefore: claudeReset, carryOn: true, provider: "claude", quotaWait: "claude" });
+  runner.retry();
+  assert.equal(fresh.mock.callCount(), 0, "unknown sign-in does not refresh for protected waits");
   state.signedIn = true;
   runner.retry();
   for (const run of [fixed, delayed, carryOn]) {

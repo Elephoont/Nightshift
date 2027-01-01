@@ -315,16 +315,32 @@ export class Runner extends EventEmitter<{ change: [] }> {
   /** Starts runs that have waited long enough. Called every few seconds. */
   retry(now = Date.now()): void {
     if (this.#closing || this.#held || this.paused) return;
-    if (this.#d.db.activeRuns().some((run) => run.status === "queued" && run.notBefore &&
-        (run.notBefore <= now || this.#quotaReady(run)))) this.#pump();
+    const { db, codex } = this.#d;
+    const waits = db.activeRuns().filter((run): run is Run & { notBefore: number } =>
+      run.status === "queued" && !!run.notBefore);
+    if (!waits.length) return;
+    const state = codex?.state;
+    if (codex && state?.signedIn === null && !state.missing && waits.some((run) =>
+      run.notBefore > now && this.#automaticQuotaRoutine(run)?.enabled &&
+      !(run.trigger === "agent" && this.updater?.busy)
+    )) {
+      // This can take a while during startup. The next tick can use the result.
+      void codex.fresh(now).catch((e) => console.error("Couldn't refresh Codex for a quota wait:", e));
+    }
+    if (waits.some((run) => run.notBefore <= now || this.#quotaReady(run))) this.#pump();
+  }
+
+  #automaticQuotaRoutine(run: Run): Routine | null {
+    if (run.carryOn || (!run.quotaWait && run.error !== LEGACY_QUOTA_WAIT)) return null;
+    const loaded = this.#d.routines.load(run.routineId);
+    return loaded?.ok && this.#choice(loaded.routine) === "auto" ? loaded.routine : null;
   }
 
   /** A quota wait can end early when Automatic has a provider with room. */
   #quotaReady(run: Run): boolean {
-    if (run.carryOn || (!run.quotaWait && run.error !== LEGACY_QUOTA_WAIT)) return false;
-    const loaded = this.#d.routines.load(run.routineId);
-    if (!loaded?.ok || this.#choice(loaded.routine) !== "auto") return false;
-    const standing = this.#standing()[this.#pick(loaded.routine, run)];
+    const routine = this.#automaticQuotaRoutine(run);
+    if (!routine) return false;
+    const standing = this.#standing()[this.#pick(routine, run)];
     return standing.ready && !standing.plan?.blockedUntil;
   }
 
@@ -1063,7 +1079,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         active.tools.start = (name, note, wait) => this.#startFor(run, name, note, wait);
         active.tools.plan = () => {
           const codex = currentPlan(db, Date.now(), "codex");
-          return codex?.windows.length ? `Claude:\n${planText(currentPlan(db))}\n\nCodex:\n${planText(codex)}` : planText(currentPlan(db));
+          return codex?.windows.length ? `Claude:\n${planText(currentPlan(db))}\n\nCodex:\n${planText(codex, Date.now(), "Codex")}` : planText(currentPlan(db));
         };
       }
       let { toolCalls } = run;

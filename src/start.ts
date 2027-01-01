@@ -59,11 +59,11 @@ export function checkStarts(runs: Pick<Run, "trigger" | "createdAt">[], now = Da
 }
 
 /** For the agent that decides whether to go on. */
-export function planText(plan: (Windows & Pick<Plan, "at">) | null, now = Date.now()): string {
+export function planText(plan: (Windows & Pick<Plan, "at">) | null, now = Date.now(), provider: "Claude" | "Codex" = "Claude"): string {
   const known = (plan?.windows ?? []).filter((w) => w.resetsAt > now);
-  if (!plan || !known.length) return "Nothing is known about the user's limits right now. Claude only mentions them now and then.";
+  if (!plan || !known.length) return `Nothing is known about the user's limits right now. ${provider} only mentions them now and then.`;
   const lines = known.map((w) => `- ${NAMES[w.name] ?? w.name}: ${Math.round(w.used * 100)}% used, starts again ${clock(w.resetsAt)}`);
-  return [...lines, "", `As of ${clock(plan.at)}. It covers everything the user does with Claude. Routines can't start others from ${FULL.five_hour * 100}% of the 5-hour limit or ${FULL.seven_day * 100}% of the weekly one.`].join("\n");
+  return [...lines, "", `As of ${clock(plan.at)}. It covers everything the user does with ${provider}. Routines can't start others from ${FULL.five_hour * 100}% of the 5-hour limit or ${FULL.seven_day * 100}% of the weekly one.`].join("\n");
 }
 
 /** Such a run remembers which run started it, and the note that one left. */
