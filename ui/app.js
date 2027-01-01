@@ -207,7 +207,7 @@ function UpdateFiles({ id }) {
 
 const KINDS = { message: ["Message", ""], question: ["Question", ""], update: ["Update", ""], report: ["Report", ""], brief: ["Brief", ""], problem: ["Problem", "failed"], approval: ["Permission", ""], proposal: ["New routine", ""], changes: ["Changes to review", ""], server: ["Another PC", ""], idea: ["Idea", ""] };
 
-function InboxItem({ item, exists }) {
+function InboxItem({ item, exists, provider = item.provider }) {
   const [open, setOpen] = useState(item.answer === "pending");
   const [busy, setBusy] = useState(false);
   const pending = item.answer === "pending";
@@ -242,7 +242,7 @@ function InboxItem({ item, exists }) {
     <div class="item">
       <div>
         <button class="title" aria-expanded=${open} onClick=${toggle}>${item.title}</button>
-        <div class="small soft">${["report", "message"].includes(item.kind) || changes ? `${item.routineName}, ` : ""}${when(item.at)}${past ? `. ${past}.` : ""}</div>
+        <div class="small soft">${["report", "message"].includes(item.kind) || changes ? `${item.routineName}, ` : ""}${when(item.at)}${item.runId && html` · <${ProviderLabel} provider=${provider} />`}${past ? `. ${past}.` : ""}</div>
       </div>
       <span class="status ${pending ? "waiting" : tone}">${label}</span>
     </div>
@@ -291,7 +291,7 @@ function Inbox({ state }) {
 /** Whether a run is a message on the Chat page, and not on Discord. */
 const inChat = (run) => !!run.thread?.startsWith("app-");
 
-/** Where you write to Claude. What you've typed is kept in this tab until you send it. */
+/** Where you write to the agent. What you've typed is kept in this tab until you send it. */
 function ChatBox({ id, busy }) {
   const key = `chat ${id ?? "new"}`;
   const [text, setText] = useState(() => sessionStorage.getItem(key) ?? "");
@@ -319,7 +319,7 @@ function ChatBox({ id, busy }) {
     void send();
   };
   return html`<div class="ask">
-    <textarea ref=${box} aria-label="Message to Claude" rows="3" readOnly=${sending} placeholder=${id ? "Go on" : "Ask something, or say what should happen"} value=${text} onInput=${(e) => write(e.target.value)} onKeyDown=${onKey}></textarea>
+    <textarea ref=${box} aria-label="Message" rows="3" readOnly=${sending} placeholder=${id ? "Go on" : "Ask something, or say what should happen"} value=${text} onInput=${(e) => write(e.target.value)} onKeyDown=${onKey}></textarea>
     <div class="row"><button class="main" disabled=${sending || !text.trim()} onClick=${send}>Send</button>${busy && html`<button class="danger" onClick=${() => act("POST", `/chats/${id}/stop`)}>Stop</button>`}<span class="small soft">Shift+Enter starts a new line</span></div>
   </div>`;
 }
@@ -328,11 +328,11 @@ function Turn({ t }) {
   const working = active(t);
   return html`<div class="said">${t.said}</div>
     ${t.steps.length > 0 && html`<ol class="log">${t.steps.map((e) => html`<${LogEntry} key=${e.id} e=${e} />`)}</ol>`}
-    ${t.items.map((i) => html`<${InboxItem} key=${i.id} item=${i} exists=${false} />`)}
+    ${t.items.map((i) => html`<${InboxItem} key=${i.id} item=${i} exists=${false} provider=${t.provider} />`)}
     ${t.error && html`<${Problems} list=${[t.error]} />`}
     ${t.answer && html`<${Markdown} text=${t.answer} />`}
     ${t.changes && html`<${Changes} runId=${t.id} />`}
-    <p class="small soft">${(working || t.status !== "succeeded") && html`<${Status} run=${t} /> · `}${working ? "" : `${when(t.endedAt)} · ${took(t)} · ${spent(t)} tokens · `}<a href="#/runs/${t.id}">${working ? "See everything it does" : "What it did"}</a></p>`;
+    <p class="small soft"><${ProviderLabel} provider=${t.provider} /> · ${(working || t.status !== "succeeded") && html`<${Status} run=${t} /> · `}${working ? "" : `${when(t.endedAt)} · ${took(t)} · ${spent(t)} tokens · `}<a href="#/runs/${t.id}">${working ? "See everything it does" : "What it did"}</a></p>`;
 }
 
 function Conversation({ id }) {
@@ -364,7 +364,7 @@ function Conversation({ id }) {
 function Chats() {
   const [c, error] = useData("/chats");
   return html`<div class="head"><h1>Chat</h1></div>
-    <p class="soft">Claude can look things up, work with your files, run commands and manage your routines. It asks you first where the rules of the <b>Ask Claude</b> routine say so.</p>
+    <p class="soft">The agent can look things up, work with your files, run commands and manage your routines. It asks you first where the rules of the <b>Ask Claude</b> routine say so.</p>
     <${ChatBox} />
     ${!c ? html`<${Missing} error=${error} />` : c.chats.length > 0 && html`<h2>Earlier chats</h2>${c.chats.map((x) => html`<div class="card item ${x.unread ? "unread" : ""}" key=${x.id}>
       <div><div class="title"><a href="#/chat/${x.id}">${x.title}</a></div><div class="small soft">${when(x.at)}${x.headline ? `. ${x.headline}` : ""}</div></div>
@@ -888,7 +888,8 @@ function RunView({ id, state }) {
     if (run) go(`/runs/${run.id}`);
   };
   const [startedBy, ...note] = (r.trigger === "agent" && r.cause ? r.cause : "").split("\n");
-  const facts = [startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), html`<${ProviderLabel} provider=${runProvider(r, configuredProvider(r, state))} />`, (r.provider || !active(r)) && r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
+  const provider = runProvider(r, configuredProvider(r, state));
+  const facts = [startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), html`<${ProviderLabel} provider=${provider} />`, r.provider && provider === r.provider && r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
   return html`<a class="back" href="#/routines/${r.routineId}">${r.routineName}</a>
     <div class="head"><h1>${r.headline ?? r.routineName}</h1><${Status} run=${r} />
       ${active(r) ? html`<button class="danger" onClick=${() => act("POST", `/runs/${id}/stop`)}>Stop</button>` : !inChat(r) && r.routineExists && (r.reply ? html`<button onClick=${resend}>Send reply again</button>` : html`<button onClick=${() => startRun(r.routineId)}>Run again</button>`)}
@@ -1377,7 +1378,7 @@ function App() {
     <main>
       ${gone ? html`<${Problems} list=${[gone]} />` : error && state && html`<${Problems} list=${error.problems} />`}
       ${state?.paused && html`<div class="note">Everything is paused. Runs in progress will finish, but nothing new starts.</div>`}
-      ${account && !codexWorks && view !== "settings" && (account.signedIn === false || account.missing) && html`<div class="note bad item"><span>${account.path ? "The Claude CLI isn't signed in" : "The Claude CLI isn't on this PC"}, so routines can't run.</span><a class="button" href="#/settings">${account.path ? "Sign in" : "See Settings"}</a></div>`}
+      ${account && !codexWorks && view !== "settings" && (account.signedIn === false || account.missing) && html`<div class="note bad item"><span>${account.path ? "The Claude CLI isn't signed in" : "The Claude CLI isn't on this PC"}. Routines that need Claude can’t use it until it’s available.</span><a class="button" href="#/settings">${account.path ? "Sign in" : "See Settings"}</a></div>`}
       ${plan?.blockedUntil && html`<div class="note">Your Claude plan's usage limit is used up. Routines waiting for Claude quota can retry ${when(plan.blockedUntil).replace(/^Today /, "at ")}.</div>`}
       ${state ? html`<${Page} route=${route} state=${state} />` : html`<${Missing} error=${error} />`}
     </main>

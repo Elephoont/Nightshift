@@ -210,7 +210,7 @@ export function createServer(d: ServerDeps): Hono {
       network: { on: d.outside.enabled, port: LAN_PORT, problem: d.outside.problem, code: d.outside.port ? `http://${hostname()}:${d.outside.port}/report#${d.servers.key}` : null, servers: d.servers.all().map((s) => ({ ...s, trouble: d.servers.trouble.get(s.name) ?? null, address: d.remotes.all().find((r) => r.name === s.name)?.address ?? null })), key: d.remotes.publicKey(), folder: path.join(APP_ROOT, "server-watch") },
       routines: d.routines.all().map(describeRoutine),
       runs: d.db.recentRuns(100).map(({ summary: _, ...run }) => run),
-      inbox: d.db.inbox(),
+      inbox: d.db.inbox().map((item) => ({ ...item, provider: item.runId ? d.db.run(item.runId)?.provider ?? null : null })),
     }),
   );
   app.put("/api/paused", async (c) => {

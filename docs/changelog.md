@@ -2,6 +2,19 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.30
+
+- Updated [the Chat regression test](../test/talk.test.ts) to check the provider-neutral error message for answers over 5,000 characters. The limit is unchanged. This version carries forward the provider-label changes below.
+
+## 1.18.29
+
+Source only. This version failed preinstall testing and was not installed.
+
+- Each answer on the **Chat** page shows the provider that was recorded for it. So do inbox items that belong to a run, including requests for permission. Without a recorded provider they show **Provider unknown**, which also goes for a chat message that hasn't started yet. See [the draft spec](../openspec/changes/web-provider-labels/specs/provider-display/spec.md), [`src/talk.ts`](../src/talk.ts) and [`src/server.ts`](../src/server.ts).
+- A queued run shows the provider that's chosen now, also if you changed it after another one was tried. A run that was cut off halfway and carries on still shows its recorded provider. See [`ui/providers.js`](../ui/providers.js).
+- A run's own page shows a model only next to the provider it was recorded with. Before, a queued run on **Automatic** could show the model of a provider that was tried earlier. See [`ui/app.js`](../ui/app.js).
+- The **Chat** page speaks of the agent instead of Claude. If Claude isn't signed in or isn't on the PC, the notice says that routines that need Claude can't use it. Before, it said that routines can't run.
+
 ## 1.18.28
 
 - The form for creating, editing or copying a routine works again. In 1.18.27 it failed with an error, because it still used a list of provider names that had moved to another file. See [`ui/app.js`](../ui/app.js) and [the new test](../test/provider-labels.test.ts).

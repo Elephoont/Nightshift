@@ -1,4 +1,4 @@
-// The Chat page: conversations with Claude in the app itself. The "Ask Claude" routine answers there too, so it
+// The Chat page: conversations with an agent in the app itself. The "Ask Claude" routine answers there too, so it
 // has the same tools and rules as on Discord. Each message is a run, and a conversation is the runs with the
 // same thread (see chat.ts).
 import { randomBytes } from "node:crypto";
@@ -40,7 +40,7 @@ export function listChats(db: Db): { id: string; title: string; at: number; stat
   });
 }
 
-export interface Turn extends Pick<Run, "id" | "status" | "notBefore" | "createdAt" | "startedAt" | "endedAt" | "error" | "changes" | "tokensIn" | "tokensOut"> {
+export interface Turn extends Pick<Run, "id" | "status" | "notBefore" | "createdAt" | "startedAt" | "endedAt" | "error" | "changes" | "tokensIn" | "tokensOut" | "provider"> {
   said: string;
   answer: string | null;
   /** Its latest steps, while it's at work. */
@@ -57,7 +57,7 @@ export function readChat(db: Db, id: string): { id: string; title: string; unrea
   const turns = runs.map((run): Turn => {
     const { status, notBefore, createdAt, startedAt, endedAt, error, changes, tokensIn, tokensOut } = run;
     return {
-      id: run.id, status, notBefore, createdAt, startedAt, endedAt, error, changes, tokensIn, tokensOut,
+      id: run.id, provider: run.provider, status, notBefore, createdAt, startedAt, endedAt, error, changes, tokensIn, tokensOut,
       said: said(run),
       answer: run.summary,
       steps: endedAt ? [] : db.events(run.id).filter((e) => STEPS.includes(e.kind)).slice(-STEPS_SHOWN),
@@ -75,10 +75,10 @@ export function sayInChat({ db, routines, runner }: TalkDeps, id: string | null,
   if (text.length > LONGEST) throw new ValidationError([`That's more than ${LONGEST.toLocaleString("en-US")} characters. Save it as a file and say where it is.`]);
   if (id !== null && !readChat(db, id)) throw new ValidationError(["That chat doesn't exist any more."]);
 
-  // If Claude asked something and is waiting for it, this is the answer, as on Discord.
+  // If the agent asked something and is waiting for it, this is the answer, as on Discord.
   const question = id !== null && db.inboxInThread(id).find((i) => i.kind === "question" && i.answer === "pending" && !db.run(i.runId)!.endedAt);
   if (question) {
-    if (text.length > LONGEST_ANSWER) throw new ValidationError([`Claude is waiting for your answer to a question, and that's limited to ${LONGEST_ANSWER.toLocaleString("en-US")} characters.`]);
+    if (text.length > LONGEST_ANSWER) throw new ValidationError([`Your answer to the pending question is limited to ${LONGEST_ANSWER.toLocaleString("en-US")} characters.`]);
     const all: Question[] = JSON.parse(question.questions!);
     if (runner.respond(question.id, all.map(() => ({ chosen: [], other: text })))) {
       runner.emit("change");
@@ -91,7 +91,7 @@ export function sayInChat({ db, routines, runner }: TalkDeps, id: string | null,
   return thread;
 }
 
-/** Stops what Claude is doing in a conversation, and what you wrote there that it hasn't started on. */
+/** Stops what the agent is doing in a conversation, and what you wrote there that it hasn't started on. */
 export async function stopChat({ db, runner }: TalkDeps, id: string): Promise<void> {
   if (!inApp(id)) return;
   // The last one first, so that none of them starts because the one before it stopped.

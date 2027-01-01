@@ -24,6 +24,8 @@ test("provider displays have names and bundled icons", () => {
 test("run labels prefer recorded attribution and leave unrecorded history unknown", () => {
   assert.equal(runProvider({ provider: "codex", status: "succeeded" }, "claude"), "codex");
   assert.equal(runProvider({ provider: "claude", status: "queued" }, "auto"), "auto");
+  assert.equal(runProvider({ provider: "claude", status: "queued" }, "codex"), "codex");
+  assert.equal(runProvider({ provider: "claude", status: "queued" }, null), "claude");
   assert.equal(runProvider({ provider: "gemini", status: "queued", carryOn: true }, "auto"), "gemini");
   assert.equal(runProvider({ provider: "codex", status: "running" }, "auto"), "codex");
   assert.equal(providerInfo(runProvider({ status: "queued" }, "auto")).name, "Automatic");
@@ -73,3 +75,78 @@ test("routine form evaluates provider labels for new, edit and copy", () => {
   assert.match(copied, /Create routine/);
   assert.match(copied, /This never starts it on Gemini \(Google API key\)/);
 });
+
+const appSource = readFileSync(new URL("../ui/app.js", import.meta.url), "utf8");
+
+function component(name: string, bindings: Record<string, unknown>) {
+  const source = appSource.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"));
+  assert.ok(source, name);
+  return runInNewContext(`(${source[0]})`, {
+    html: String.raw, useState: (value: unknown) => [typeof value === "function" ? value() : value],
+    useRef: () => ({}), useEffect: () => {},
+    ProviderLabel: "ProviderLabel", ...bindings,
+  });
+}
+
+test("run details only show a model with its recorded provider", () => {
+  const run = { provider: "claude", model: "claude-model", status: "queued", toolCalls: 0, events: [] };
+  let configured = "auto";
+  const view = component("RunView", {
+    useData: () => [run], configuredProvider: () => configured, runProvider, TRIGGER: {},
+    when: () => "", took: () => "", spent: () => 0, active: () => run.status !== "succeeded",
+    inChat: () => false, retrying: () => false, Status: "", Edits: "",
+  });
+  assert.match(view({}), /provider=auto/);
+  assert.doesNotMatch(view({}), /claude-model/);
+  configured = "codex";
+  assert.match(view({}), /provider=codex/);
+  assert.doesNotMatch(view({}), /claude-model/);
+  for (const record of [{ carryOn: true }, { status: "running" }, { status: "succeeded" }]) {
+    Object.assign(run, record);
+    assert.match(view({}), /provider=claude/);
+    assert.match(view({}), /claude-model/);
+  }
+  Object.assign(run, { provider: undefined });
+  assert.doesNotMatch(view({}), /claude-model/);
+});
+
+test("web chat uses neutral composer copy and attributes each recorded turn", () => {
+  const chatBox = component("ChatBox", { sessionStorage: { getItem: () => null } });
+  assert.match(chatBox({}), /aria-label="Message"/);
+  const chats = component("Chats", { useData: () => [], Missing: "", ChatBox: "" });
+  assert.match(chats(), /The agent can look things up.*Ask Claude/);
+  const turn = component("Turn", {
+    active: () => false, when: () => "", took: () => "", spent: () => 0, InboxItem: "InboxItem",
+  });
+  const t = { steps: [], items: [{ id: 1 }], status: "succeeded" };
+  for (const provider of ["codex", undefined]) {
+    const output = turn({ t: { ...t, provider } });
+    assert.match(output, new RegExp(`InboxItem[^>]+provider=${provider}`));
+    assert.match(output, new RegExp(`ProviderLabel provider=${provider}`));
+  }
+});
+
+test("inbox approvals show attribution and handle missing providers and run links", () => {
+  const inboxItem = component("InboxItem", { KINDS: { approval: ["Permission", ""] }, when: () => "Today" });
+  const item = { kind: "approval", answer: "pending", body: "Reason\n\nDetails", runId: "old-run" };
+  assert.match(inboxItem({ item: { ...item, provider: "gemini" } }), /ProviderLabel provider=gemini/);
+  assert.match(inboxItem({ item, provider: "codex" }), /ProviderLabel provider=codex/);
+  assert.match(inboxItem({ item }), /ProviderLabel provider=undefined/);
+  assert.match(component("ProviderLabel", { providerInfo })({}), /Provider unknown/);
+  const unlinked = inboxItem({ item: { ...item, runId: null } });
+  assert.doesNotMatch(unlinked, /ProviderLabel/);
+  assert.match(unlinked, /Allow once/);
+});
+
+test("Claude availability notice describes the routines that need Claude", () => {
+  const state = {
+    inbox: [], claude: { account: { signedIn: false } }, codex: { account: {} },
+    antigravity: { account: {} }, gemini: {},
+  };
+  const app = component("App", {
+    useData: () => [state], readRoute: () => ["inbox"], TABS: [["inbox", "Inbox"]],
+    connections: [], Page: "",
+  });
+  assert.match(app(), /Routines that need Claude can’t use it until it’s available/);
+});
+

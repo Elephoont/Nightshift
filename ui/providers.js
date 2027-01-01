@@ -19,8 +19,7 @@ export const providerChoices = Object.keys(PROVIDERS).map((id) => [id, providerC
 
 export function runProvider(run, configured) {
   if (run.status === "queued" && !run.carryOn) {
-    if (configured === "auto") return configured;
-    return run.provider ?? configured;
+    return configured ?? run.provider ?? null;
   }
   return run.provider ?? null;
 }

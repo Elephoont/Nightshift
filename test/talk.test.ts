@@ -76,7 +76,7 @@ describe("the Chat page", { skip, timeout: 600_000 }, () => {
     const question = { questions: [{ question: "Which size?", options: [{ label: "Small" }, { label: "Large" }] }] };
     const id = await say(`Order one [[tool:mcp__nightshift__ask_user ${JSON.stringify(question)}]] [[say:Ordered]]`);
     await until("the question", async () => (await last(id)).items.some((i: any) => i.kind === "question" && i.answer === "pending"));
-    await assert.rejects(say("x".repeat(6_000), id), /waiting for your answer/);
+    await assert.rejects(say("x".repeat(6_000), id), /Your answer to the pending question is limited to 5,000 characters\./);
     await say("Medium if they have it", id);
     const { turns } = await answer(id, "Ordered");
     assert.equal(turns.length, 1);
