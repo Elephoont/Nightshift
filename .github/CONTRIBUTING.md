@@ -20,5 +20,6 @@ The tests use pretend providers, so they don't use your plan. [PLAN.md](../PLAN.
 - Add or change a test when behavior changes. Don't remove or weaken a test to get past it.
 - Update `README.md` if people will notice the change.
 - Leave the version number alone. It's raised when a version is made.
+- Contributions are licensed under the repository's [GPL 3.0 license](../LICENSE). Only send code you may share that way.
 
 This repository is public. Keep tokens, email addresses, names of your own PCs and files from your Nightshift data folder out of commits, issues and logs. `server-watch/watch.json` is ignored by Git for the same reason.

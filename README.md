@@ -408,3 +408,7 @@ The Node in `runtime\node` runs everything, so it doesn't matter which version i
 ```
 
 The tests run the real Claude CLI against a pretend Claude with an empty configuration folder, so they never touch your sign-in or your plan. They were last run with Claude Code 2.1.358. Run them again after a big update of the CLI. If Codex is on this PC, they also run that against a pretend OpenAI.
+
+## License
+
+Copyright (C) 2027 Elephoont. Nightshift is licensed under the [GNU General Public License, version 3](LICENSE). You can use, change and share it, but if you distribute a version, its source has to be available under the same license. There's no warranty.
