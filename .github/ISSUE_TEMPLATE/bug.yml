@@ -1,0 +1,45 @@
+name: Bug
+description: Something doesn't work the way it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Remove tokens, email addresses and other personal data from what you paste. For a security problem, read the security policy first.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: And what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Nightshift version
+      placeholder: "1.18.14"
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: What the routine ran on
+      options:
+        - Doesn't matter or not sure
+        - Claude
+        - Codex
+        - Antigravity
+        - Gemini
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The part of nightshift.log or of the run's log that shows the problem, if there is one.
+      render: text

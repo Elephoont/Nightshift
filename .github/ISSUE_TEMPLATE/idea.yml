@@ -1,0 +1,15 @@
+name: Idea
+description: Something Nightshift could do, or do better
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to get done
+      description: The situation you're in, before any solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
