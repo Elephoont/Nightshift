@@ -66,6 +66,7 @@ export interface RunnerDeps {
   antigravity?: AgyAccount;
   geminiKey?: () => string | null;
   githubToken?: () => string | null;
+  runGemini?: typeof runGemini;
   /** Where agents reach this app. Known once the server is listening. */
   url(): string;
 }
@@ -77,6 +78,8 @@ interface Active {
   process: AgentProcess | null;
   /** Waiting for you, so it isn't using Claude and shouldn't hold up other runs. */
   waiting: boolean;
+  /** The agent has exited or been stopped, so its waits can no longer resume it. */
+  waitsClosed: boolean;
   /** Set when we end the run ourselves, and why. */
   ending: { status: RunStatus; reason: string | null } | null;
   tools: RunTools;
@@ -807,6 +810,12 @@ export class Runner extends EventEmitter<{ change: [] }> {
   async #end(active: Active, status: RunStatus, reason: string | null): Promise<void> {
     if (active.ending) return;
     active.ending = { status, reason };
+    this.#closeWaits(active, status === "stopped");
+    await active.process?.stop();
+  }
+
+  #closeWaits(active: Active, expireQuestions = false): void {
+    active.waitsClosed = true;
     for (const item of this.#d.db.pendingApprovals(active.run.id)) {
       this.#d.db.answer(item.id, "expired");
       this.#answers.get(item.id)?.(false);
@@ -814,10 +823,10 @@ export class Runner extends EventEmitter<{ change: [] }> {
     // A question stays open unless you stopped the run, so you can still answer it afterwards.
     for (const [id, { runId, done }] of this.#asked) {
       if (runId !== active.run.id) continue;
-      if (status === "stopped") this.#d.db.answer(id, "expired");
+      if (expireQuestions) this.#d.db.answer(id, "expired");
+      this.#asked.delete(id);
       done("The run is ending.");
     }
-    await active.process?.stop();
   }
 
   #pump(): void {
@@ -875,6 +884,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       reached: false,
       process: null,
       waiting: false,
+      waitsClosed: false,
       ending: null,
       tools: {
         addMemory: (note) => {
@@ -1059,14 +1069,14 @@ export class Runner extends EventEmitter<{ change: [] }> {
           if (--pending === 0) {
             // It carries on at once, even if that's briefly one run too many.
             active.waiting = false;
-            if (!active.ending) db.updateRun(run.id, { status: "running" });
+            if (!active.waitsClosed) db.updateRun(run.id, { status: "running" });
           }
         }
       };
 
       if (routine.updates !== "refuse") active.tools.update = (notes) => this.#update(run, notes);
       active.tools.ask = async (questions: Question[]) => {
-        if (active.ending) return "The run is ending.";
+        if (active.waitsClosed) return "The run is ending.";
         db.expireQuestions(run.routineId, run.thread);
         const [first] = questions;
         const title = `${run.routineName} asks: ${first.question.length > 100 ? `${first.question.slice(0, 97)}...` : first.question}`;
@@ -1101,7 +1111,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
         }, limits.approvalMinutes * 60_000);
         log("asked", `Asked you about ${tool}: ${reason}`, detail);
         try {
-          return await waitFor(answered);
+          const allowed = await waitFor(answered);
+          return allowed && !active.waitsClosed;
         } finally {
           clearTimeout(timer);
           this.#answers.delete(id);
@@ -1110,7 +1121,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
       /** For a tool of Nightshift's own that needs your yes for some of what it can do. */
       const confirm = async (reason: string, input: object, wants?: string, about = "control of Nightshift"): Promise<boolean> => {
-        if (active.ending) return false;
+        if (active.waitsClosed) return false;
         const allowed = await askUser(about, input, reason, wants);
         if (!allowed) {
           db.updateRun(run.id, { blocked: ++blocked });
@@ -1145,7 +1156,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       let warned = false;
       if (active.ending) throw new Error("Stopped."); // before there was a process to stop
       const launch = (request: AgentRequest, events: AgentEvents) => {
-        if (provider === "gemini") return runGemini(request, events, active.tools, paths.homes, this.#d.geminiKey?.() ?? null, !!cutOff);
+        if (provider === "gemini") return (this.#d.runGemini ?? runGemini)(request, events, active.tools, paths.homes, this.#d.geminiKey?.() ?? null, !!cutOff);
         if (provider === "codex") return runCodex({ ...request, codexHome: paths.codex }, events);
         if (provider !== "antigravity") return runClaude(request, events);
         return runAgy({
@@ -1192,7 +1203,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
           note: (text) => log("note", text),
           approve: async ({ tool, input, ownOutput }) => {
             const no = (reason: string) => ({ allowed: false, reason });
-            if (active.ending) return no("The run is ending.");
+            if (active.waitsClosed) return no("The run is ending.");
             // The answer to a tool call is the only way to tell a working agent something, so one call is held back for it.
             const low = warned || isWrappingUp(tool) ? null : runningLow(limits, { worked, toolCalls, tokens, biggestStep });
             if (low) {
@@ -1243,6 +1254,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
     clearInterval(clock);
     this.#tokens.delete(token);
+    this.#closeWaits(active);
     // A tool can arrive before the first model event. Never replay it on a fresh provider.
     const begun = active.reached || run.carryOn;
     const unreached = !active.ending && !!trouble && !begun;

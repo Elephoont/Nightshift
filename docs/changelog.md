@@ -2,6 +2,11 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.23
+
+- A request for approval that's still open when a run's agent ends now expires, and a late yes does nothing. Before, answering it or letting it time out could show a finished run as running again. That kept the routine from starting, and the next restart marked the run as interrupted. A run that's waiting to try again stays queued.
+- A question that's still open when a run ends can be answered afterwards, unless you stopped the run. The answer carries the run on or goes to the routine's next run. See [Questions](../README.md#questions), [the run waits spec](../openspec/specs/run-waits/spec.md) and [`src/runner.ts`](../src/runner.ts).
+
 ## 1.18.22
 
 - When Nightshift 1.18.22 checks a later update and the test summary is available, the inbox notice shows the candidate version, the update attempt ID, and counts of passed, failed, skipped and todo tests. The summary names the installer and long-filename verification cases when reported, uses short IDs for other cases, and counts any omitted rows. The summary leaves out raw test output and skip reasons. See [the update validation spec](../openspec/specs/update-validation/spec.md) and [the updater](../src/updates.ts).
