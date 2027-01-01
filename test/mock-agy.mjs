@@ -84,7 +84,7 @@ async function session() {
 
   send("init", { cwd: process.cwd(), tools: ["run_command", "write_file"], permission_mode: settings.toolPermission, model: after("--model") ?? "gemini-mock" });
   if (mode === "hang") return void setInterval(() => {}, 1_000);
-  if (mode === "quota") {
+  if (mode === "quota" || prompt.includes("[[test-quota]]")) {
     send("result", { conversation_id, status: "ERROR", response: "", error: "Individual quota reached. Resets in 2h." });
     return void (process.exitCode = 1);
   }

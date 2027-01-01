@@ -48,31 +48,48 @@ function left({ plan }: Standing): number {
   return 1 - Math.max(0, ...(plan?.windows ?? []).map((w) => w.used));
 }
 
+type Standings = Record<"claude" | "codex", Standing> & Partial<Record<"antigravity" | "gemini", Standing>>;
+
+function available(standing: Standing | undefined): standing is Standing {
+  return !!standing?.ready && left(standing) >= 0;
+}
+
+/** Gemini has one place in Auto, with its signed-in plan ahead of the separately enabled API. */
+function availableProvider(now: Standings, except?: Provider): Provider | null {
+  const claude = except !== "claude" && available(now.claude);
+  const codex = except !== "codex" && available(now.codex);
+  if (codex && (!claude || left(now.codex) > left(now.claude))) return "codex";
+  if (claude) return "claude";
+  if (except !== "antigravity" && available(now.antigravity)) return "antigravity";
+  if (except !== "gemini" && available(now.gemini)) return "gemini";
+  return null;
+}
+
 /** Who does a run right now. Claude does if there's nothing to choose between them. */
-export function pickProvider(choice: ProviderChoice, now: Record<"claude" | "codex", Standing> & { gemini?: Standing }): Provider {
+export function pickProvider(choice: ProviderChoice, now: Standings): Provider {
   if (choice !== "auto") return choice;
-  // Google bills separately. Only use it as an explicitly enabled fallback.
-  if (now.gemini?.ready && !now.gemini.plan?.blockedUntil &&
-      (!now.codex.ready || left(now.codex) < 0) && (!now.claude.ready || left(now.claude) < 0)) return "gemini";
+  const ready = availableProvider(now);
+  if (ready) return ready;
   if (!now.codex.ready) return "claude";
   if (!now.claude.ready) return "codex";
   return left(now.codex) > left(now.claude) ? "codex" : "claude";
 }
 
-/**
- * Where a run that hasn't done anything yet can go if the one it began on turned it away: to the other one, now or
- * once its limit is over. Null if that can't help. Someone whose sign-in was refused isn't ready, so a run can't go
- * back and forth between two of those.
- */
-export function goToOther(from: Provider, why: "limit" | "signin", now: Record<"claude" | "codex", Standing> & { gemini?: Standing }): { to: Provider; until: number | null } | null {
-  if (from === "gemini" || from === "antigravity") return null;
-  const to = from === "claude" ? "codex" : "claude";
-  if ((!now[to].ready || now[to].plan?.blockedUntil) && now.gemini?.ready && !now.gemini.plan?.blockedUntil)
-    return { to: "gemini", until: null };
-  if (!now[to].ready) return null;
-  const until = now[to].plan?.blockedUntil ?? null;
-  // With both limits used up, it waits for the one it began on.
-  return until && why === "limit" ? null : { to, until };
+/** Where an Auto run that was turned away before doing any work can go. */
+export function goToOther(from: Provider, why: "limit" | "signin", now: Standings): { to: Provider; until: number | null } | null {
+  // API access has no saved sign-in refusal, so a rejected key cannot safely be retried by switching.
+  if (from === "gemini" && why === "signin") return null;
+  const ready = availableProvider(now, from);
+  if (ready) return { to: ready, until: null };
+  // With every available account limited, keep the existing quota wait. For a refused sign-in,
+  // a known reset on a signed-in account gives the run somewhere to go.
+  if (why === "limit") return null;
+  for (const to of ["claude", "codex", "antigravity"] as const) {
+    const standing = now[to];
+    const until = standing?.plan?.blockedUntil;
+    if (to !== from && standing?.ready && until) return { to, until };
+  }
+  return null;
 }
 
 /** After this long a refusal is tried again, in case it was a fault on the other side. A try that's refused costs nothing. */

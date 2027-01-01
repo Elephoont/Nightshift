@@ -2,6 +2,13 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.34
+
+Known problem: **Automatic** can pick a copy of Antigravity that Nightshift then refuses to start, which makes the run fail.
+
+- **Automatic** can use Antigravity. When Claude and Codex are both unavailable or at their limits, it takes Antigravity if you're signed in there and its quota isn't known to be used up. The paid Gemini API comes after that, and still only if you've allowed it under **Settings**, **Gemini**. Before, **Automatic** skipped Antigravity. See [the README](../README.md#codex-next-to-claude) and [`src/providers.ts`](../src/providers.ts).
+- The same order applies when a provider turns a run away for a limit or sign-in before the run has done anything. Routines set to one provider stay with it, and **Plan left over** on **Automatic** still only uses Claude or Codex. See [`src/runner.ts`](../src/runner.ts), [the Antigravity tests](../test/agy.test.ts) and [the draft spec](../openspec/changes/route-gemini-auto/specs/automatic-routing/spec.md).
+
 ## 1.18.33
 
 - For a local update with a recorded Git path list and a matching tested source manifest, the updater can build a reproducible release asset from the tested snapshot. After the candidate restarts successfully, the updater retains the asset with its SHA-256, the attempted version, the attempt ID and the tested source manifest digest. The installation notice includes the asset digest and marks staged smoke testing as pending. The first live asset record requires a subsequent update run by this updater. See [the updater](../src/updates.ts), [the release packager](../src/release-update.ts), [the installer tests](../test/install.test.ts) and [the draft update-validation spec](../openspec/changes/record-release-provenance/specs/update-validation/spec.md).

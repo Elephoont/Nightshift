@@ -70,9 +70,9 @@ Routines can also run on OpenAI's Codex, on your own ChatGPT plan. Under **Setti
 2. Under **Settings**, **Codex**, press **Sign in**. Nightshift has its own Codex sign-in, so being signed in to Codex elsewhere isn't enough, and your own Codex settings aren't used or changed.
 3. Pick **Codex**, or **Automatic**.
 
-- **Automatic** looks at both plans when a run starts and takes the one with more left of its tightest limit. If they're equal or Codex isn't signed in, that's Claude. If a limit turns out to be used up, or a sign-in is refused, before a run has done anything, it starts on the other one right away. If neither has room, a run that a schedule, an event or another routine started waits for whichever has room first. A refused sign-in isn't used by **Automatic** again until you've signed in anew, a run on it works, or 6 hours have passed.
+- **Automatic** looks at both plans when a run starts and takes the one with more left of its tightest limit. If they're equal or Codex isn't signed in, that's Claude. If neither can work or has room, it takes [Antigravity](#antigravity-on-your-google-plan) if you're signed in there, and then the [Gemini API](#gemini-with-a-google-api-key) if you've allowed that. If a limit turns out to be used up, or a sign-in is refused, before a run has done anything, it starts on the next one that can work right away. If none of them has room, a run that a schedule, an event or another routine started waits for whichever has room first. A refused sign-in isn't used by **Automatic** again until you've signed in anew, a run on it works, or 6 hours have passed.
 - **A run that was cut off halfway** waits for the one it began with, because only that one has the conversation. A reply stays with the one that did the run too, as long as that one can work. If you've picked the other one since, it starts fresh with your reply.
-- **Plan left over** goes by the plan of the one that does the work. With **Automatic** that can be either plan, whichever has something left over.
+- **Plan left over** goes by the plan of the one that does the work. With **Automatic** that can be Claude's or Codex's plan, whichever has something left over.
 - **A model** only counts with its own provider. A routine set to `opus` uses Codex's model from **Settings** when it runs on Codex.
 - **The same rules go for both.** Codex doesn't ask before each of its own tools, so Nightshift switches those off and gives it its own tools for files, commands and web pages. They ask first, like Claude's.
 - Each run shows who did it.
@@ -88,7 +88,8 @@ Routines can also run with Google's Antigravity CLI, on your own Google plan and
 - **The same rules go for it.** Its own tools are refused by its permission rules and by a hook that runs before each call, and it gets Nightshift's tools, which ask first. Before a new version of it does any work, Nightshift runs it against a pretend Google on this PC to see whether that holds. If it doesn't, nothing is started with it. The same goes once a run was stopped because it got around the rules, until Antigravity is updated.
 - **Your plan only.** AI credits are switched off for these runs, and keys and cloud projects in your environment are left out. When your quota is used up, a run waits until the time that Antigravity gives, or else tries again every hour.
 - **Models.** Leave the model empty for Antigravity's own default. If your account doesn't offer the one you picked, a run uses that default too and says so in its log.
-- **Automatic** and **Plan left over** don't use it, because Google doesn't document how its CLI says what's left.
+- **Automatic** uses it once you're signed in, but only when both Claude and Codex are unavailable or at their limits. It comes before the paid Gemini API and doesn't need that permission.
+- **Plan left over** doesn't use it, because Google doesn't document how its CLI says what's left.
 - **Google plan quota** under **Settings** shows what the CLI says in its own words, with reset times if it gives them, and when Nightshift got that answer. Press **Look again** for a new one. If the CLI gives no usable answer or you're signed out, it says the quota is unavailable instead of showing an old one.
 - Your own Antigravity settings, hooks and tool servers don't count here and aren't changed.
 
@@ -100,7 +101,7 @@ This is separate from Antigravity. It uses a Google AI Studio API key instead of
 2. Choose a text model that supports function calling and press **Save Gemini settings**.
 3. Pick **Gemini** under **Who does the work**, or for a single routine.
 
-- **Automatic** only uses Gemini if you allow that under **Settings**, **Gemini**, and then only when both Claude and Codex are unavailable or at their limits. Saving a key turns this off again.
+- **Automatic** only uses Gemini if you allow that under **Settings**, **Gemini**, and then only when Claude, Codex and Antigravity are all unavailable or at their limits. Saving a key turns this off again.
 - **Plan left over** can't start Gemini runs, because Google doesn't say how much is left.
 - **When the quota is reached,** a run waits as long as Google says, or else an hour.
 - **The same rules go for it.** It only gets Nightshift's tools, which ask first.
@@ -191,13 +192,13 @@ Click the full path of a file or folder in a report to open it. Folders, text, P
 
 ## Chat
 
-On the **Chat** page you can ask Claude for anything, also what has nothing to do with Nightshift: find a file, run a command, look something up, or change a routine. The routine **Ask Claude** answers, as on [Discord](#discord), so it has the same tools and memory and goes by its rules. To let it do more without asking, change those on its page, or press **Always allow** when it asks.
+On the **Chat** page you can ask the agent to find a file, run a command, look something up, or change a routine. The routine **Ask Claude** answers, as on [Discord](#discord), so it has the same tools and memory and goes by its rules. To let it do more without asking, change those on its page, or press **Always allow** when it asks.
 
-- **Each chat is a conversation of its own** that Claude remembers, also after Nightshift restarts. Chats don't wait for each other or for other runs. What you write in one chat is answered in order.
-- **Requests and questions** appear in the chat. If Claude is waiting for your answer to a question, what you write is the answer.
+- **Each chat keeps its own history**, even after Nightshift restarts. Chats don't wait for each other or for other runs. What you write in one chat is answered in order.
+- **Requests and questions** appear in the chat. If the agent is waiting for your answer to a question, what you write is the answer.
 - **While it works** you see its latest steps. **Stop** ends that, and what you wrote after it.
 - **If you go on with something else,** you get a notification once the answer is there, if it took a minute or more.
-- **On Discord** you don't hear about these chats, except for messages that Claude sends you on purpose. Say `inbox` to the bot to answer a request from there. If you've set up a log in your server, it lists these runs too.
+- **On Discord** you don't hear about these chats, except for messages the agent sends you directly. Say `inbox` to the bot to answer a request from there. If you've set up a log in your server, it lists these runs too.
 - To have it look at a file, give its path. You can't attach one.
 
 ## Ideas

@@ -1406,8 +1406,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
   }
 
   /**
-   * A run that may use either one goes to the other if a limit is used up or the sign-in was refused, as long as it
-   * hasn't done anything yet. Otherwise it stays with the one it began with, because only that one knows what it was doing.
+   * An Auto run can try another provider after a limit or sign-in refusal if it hasn't begun work.
+   * Once work begins, it stays with the provider that has the conversation.
    */
   #switch(trouble: ClaudeTrouble, run: Run, routine: Routine | null, provider: Provider, begun: boolean): { until: number; words: string } | null {
     if (trouble.kind === "offline" || begun || !routine || run.trigger === "spare" || this.#choice(routine) !== "auto") return null;
