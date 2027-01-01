@@ -50,14 +50,14 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 /** Columns added since the first version, by table, so an older database gets them too. */
 const ADDED: Record<string, Record<string, string>> = {
-  runs: { copy: "TEXT", project: "TEXT", changes: "TEXT", thread: "TEXT", provider: "TEXT" },
+  runs: { copy: "TEXT", project: "TEXT", changes: "TEXT", thread: "TEXT", provider: "TEXT", quotaWait: "TEXT" },
   inbox: { questions: "TEXT", response: "TEXT" },
 };
 
 const RUN_FIELDS = new Set<keyof Run>([
   "status", "model", "startedAt", "endedAt", "headline", "summary", "error",
   "needsUser", "tokensIn", "tokensOut", "tokensCached", "toolCalls", "blocked", "sessionId", "folder", "tries", "notBefore", "carryOn", "unreached",
-  "copy", "project", "changes", "continues", "provider",
+  "copy", "project", "changes", "continues", "provider", "quotaWait",
 ]);
 
 const IDEA_FIELDS = ["title", "about", "status", "routineId", "takenBy", "takenName", "runId", "note"] as const;

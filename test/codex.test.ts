@@ -373,6 +373,63 @@ test("withdrawn Automatic spare quota leaves the next scheduler tick eligible", 
   }
 });
 
+test("Automatic dispatch uses Codex when it becomes ready during a Claude quota wait", { skip, timeout: 90_000 }, async (t) => {
+  const paths = tempPaths();
+  const db = new Db(paths.db);
+  const routines = new Routines(paths);
+  const openai = await startMockOpenAi();
+  const previousEndpoint = process.env.NIGHTSHIFT_TEST_CODEX;
+  process.env.NIGHTSHIFT_TEST_CODEX = openai.url;
+  const codex = new CodexAccount(paths.codex, () => {}, () => {});
+  const starting = codex.state;
+  let signedIn: boolean | null = null;
+  t.mock.getter(codex, "state", () => ({ ...starting, signedIn }));
+  t.mock.method(codex, "fresh", async () => {});
+  let port = 0;
+  const runner = new Runner({ paths, db, routines, codex, url: () => `http://127.0.0.1:${port}` } as RunnerDeps);
+  const scheduler = new Scheduler(db, routines, runner);
+  const app = createServer({ paths, db, routines, codex, runner, scheduler, port: () => port } as ServerDeps);
+  const listening = Promise.withResolvers<void>();
+  const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 }, (info) => {
+    port = info.port;
+    listening.resolve();
+  });
+  server.once("error", listening.reject);
+  try {
+    await listening.promise;
+    db.setSetting("checkedCodex", cliKey(exe!));
+    db.setSetting("providers", JSON.stringify({ codexModel: "gpt-mock" }));
+    const claudeReset = Date.now() + hour;
+    markBlocked(db, "claude", claudeReset);
+    const { id } = routines.create({
+      name: "Automatic quota", provider: "auto", changes: "direct", permissions: permissions(),
+    }, "[[say:Codex is ready]]");
+    const run = runner.queue(id, "agent")!;
+    assert.equal(run.status, "queued");
+    assert.equal(run.notBefore, claudeReset);
+    assert.equal(openai.requests.length, 0);
+
+    signedIn = true;
+    runner.retry();
+    assert.equal(db.run(run.id)?.status, "running");
+    const ended = await until("Automatic quota run to end", () => {
+      const current = db.run(run.id);
+      return current?.endedAt ? current : null;
+    });
+    assert.deepEqual([ended.status, ended.provider, ended.summary], ["succeeded", "codex", "Codex is ready"], ended.error ?? undefined);
+    assert.ok(openai.requests.length > 0);
+    assert.equal(currentPlan(db)?.blockedUntil, claudeReset);
+  } finally {
+    scheduler.stop();
+    await runner.shutdown();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+    await openai.close();
+    if (previousEndpoint === undefined) delete process.env.NIGHTSHIFT_TEST_CODEX;
+    else process.env.NIGHTSHIFT_TEST_CODEX = previousEndpoint;
+  }
+});
+
 describe("runs on Codex", { skip, concurrency: 2, timeout: 300_000 }, () => {
   const root = tempDir();
   const work = path.join(root, "my work");

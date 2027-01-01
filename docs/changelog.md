@@ -2,6 +2,11 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.25
+
+- A run on **Automatic** that Nightshift started by itself and that waits for a usage limit now starts as soon as another provider it may use is ready and has room. Before, it could wait for Claude's limit to reset while Codex was free, for example after a restart. Runs that wait for a time a routine chose, belong to one provider or were cut off halfway still wait as before. See [the draft spec](../openspec/changes/reconsider-automatic-quota-waits/specs/run-waits/spec.md) and [`src/runner.ts`](../src/runner.ts).
+- A run that waits in the queue because a limit is used up says whose limit it is, such as "Claude's usage limit is used up."
+
 ## 1.18.24
 
 - A run that was cut off by a usage limit or an outage now gets your unused answers and notes when it carries on, including those you left while it waited. Before, they could be marked as used without the run ever seeing them, so later runs didn't get them either.

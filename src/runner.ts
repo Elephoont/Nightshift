@@ -45,6 +45,8 @@ const FILES_IN_PROMPT = 40;
 const RETRY_MINUTES = [2, 5, 15, 30];
 /** If your plan's limit is used up and nobody says until when. */
 const LIMIT_WAIT = 60 * 60_000;
+/** Older databases identify queue-imposed quota waits by this exact message. */
+const LEGACY_QUOTA_WAIT = "Your plan's usage limit is used up.";
 /** You're there when you start one yourself, so you'd rather know at once that Claude is down. */
 const RETRIED: Trigger[] = ["schedule", "missed", "after", "files", "pc", "github", "web", "update", "agent"];
 /** A copy that can't be read usually has a file that another program holds for a moment. */
@@ -312,7 +314,25 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
   /** Starts runs that have waited long enough. Called every few seconds. */
   retry(now = Date.now()): void {
-    if (!this.paused && this.#d.db.activeRuns().some((r) => r.status === "queued" && r.notBefore && r.notBefore <= now)) this.#pump();
+    if (this.#closing || this.#held || this.paused) return;
+    if (this.#d.db.activeRuns().some((run) => run.status === "queued" && run.notBefore &&
+        (run.notBefore <= now || this.#quotaReady(run)))) this.#pump();
+  }
+
+  /** A quota wait can end early when Automatic has a provider with room. */
+  #quotaReady(run: Run): boolean {
+    if (run.carryOn || (!run.quotaWait && run.error !== LEGACY_QUOTA_WAIT)) return false;
+    const loaded = this.#d.routines.load(run.routineId);
+    if (!loaded?.ok || this.#choice(loaded.routine) !== "auto") return false;
+    const standing = this.#standing()[this.#pick(loaded.routine, run)];
+    return standing.ready && !standing.plan?.blockedUntil;
+  }
+
+  #parkForQuota(run: Run, provider: Provider, until: number): void {
+    this.#d.db.updateRun(run.id, {
+      status: "queued", startedAt: null, notBefore: until, quotaWait: provider,
+      error: `${NAMES[provider]}'s usage limit is used up.`,
+    });
   }
 
   /** Whether a routine is at work, or was a moment ago. */
@@ -834,11 +854,6 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (this.#closing || this.#held || this.paused) return;
     const { db, routines } = this.#d;
     const { runsAtOnce } = claudeSettings(db);
-    /** When the limits of who would do this run start again, if they're used up. */
-    const blocked = (run: Run) => {
-      const loaded = routines.load(run.routineId);
-      return currentPlan(db, Date.now(), loaded?.ok ? this.#pick(loaded.routine, run) : "claude")?.blockedUntil ?? 0;
-    };
     const threads = new Set<string>();
     for (const run of db.activeRuns()) {
       if (this.#held) return; // ending a run below can be what an update was waiting for
@@ -849,7 +864,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       const busy = [...this.#active.values()].filter((a) => !a.waiting && !a.run.thread);
       if (run.status !== "queued" || this.#active.has(run.id) || this.#leaving.has(run.id) || (!run.thread && busy.length >= runsAtOnce)) continue;
-      if (run.notBefore && run.notBefore > Date.now()) continue;
+      if (run.notBefore && run.notBefore > Date.now() && !this.#quotaReady(run)) continue;
       // Routines that keep starting each other would keep an update waiting forever. It goes first, and they go on in the new version.
       if (run.trigger === "agent" && this.updater?.busy) continue;
       if (run.notBefore) {
@@ -860,10 +875,14 @@ export class Runner extends EventEmitter<{ change: [] }> {
         }
       }
       // Your plan is used up, so don't even try. If you start one yourself, it does, in case that has changed.
-      const until = RETRIED.includes(run.trigger) ? blocked(run) : 0;
-      if (until > Date.now()) {
-        db.updateRun(run.id, { notBefore: until, error: "Your plan's usage limit is used up." });
-        continue;
+      if (RETRIED.includes(run.trigger)) {
+        const loaded = routines.load(run.routineId);
+        const provider = loaded?.ok ? this.#pick(loaded.routine, run) : "claude";
+        const until = currentPlan(db, Date.now(), provider)?.blockedUntil;
+        if (until) {
+          this.#parkForQuota(run, provider, until);
+          continue;
+        }
       }
       void this.#execute(run);
     }
@@ -904,7 +923,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       },
     };
     this.#active.set(run.id, active);
-    db.updateRun(run.id, { status: "running", startedAt, error: null, notBefore: null, carryOn: false });
+    db.updateRun(run.id, { status: "running", startedAt, error: null, notBefore: null, quotaWait: null, carryOn: false });
     // Let #pump finish its loop first. A run that failed at once would otherwise re-enter it.
     await Promise.resolve();
 
@@ -941,6 +960,16 @@ export class Runner extends EventEmitter<{ change: [] }> {
         if (active.ending) throw new Error("Stopped.");
       }
       provider = this.#pick(routine, run);
+      // A refresh can change who is available after the queue admitted this run.
+      if (this.#choice(routine) === "auto" && !run.carryOn && RETRIED.includes(run.trigger)) {
+        const until = currentPlan(db, Date.now(), provider)?.blockedUntil;
+        if (until) {
+          this.#tokens.delete(token);
+          this.#active.delete(run.id);
+          this.#parkForQuota(run, provider, until);
+          return this.#pump();
+        }
+      }
       if (run.trigger === "spare" && this.#choice(routine) === "auto" && !spareNow(currentPlan(db, Date.now(), provider))) {
         active.ending = { status: "stopped", reason: "No spare window remains." };
         throw new Error("No spare window remains.");
@@ -1267,7 +1296,12 @@ export class Runner extends EventEmitter<{ change: [] }> {
         log("error", error!);
         log("note", `${begun ? "It carries on where it was" : "It hasn't done anything yet, so it starts again"} ${wait.words}`);
         // A limit of your plan isn't a failed try.
-        db.updateRun(run.id, { status: "queued", startedAt: null, error, tries: run.tries + (trouble.kind === "offline" ? 1 : 0), notBefore: wait.until, carryOn: begun });
+        const quotaWait = trouble.kind === "limit" && !begun && routine && this.#choice(routine) === "auto" &&
+          RETRIED.includes(run.trigger) ? provider : null;
+        db.updateRun(run.id, {
+          status: "queued", startedAt: null, error: quotaWait ? `${NAMES[provider]}: ${error}` : error,
+          tries: run.tries + (trouble.kind === "offline" ? 1 : 0), notBefore: wait.until, quotaWait, carryOn: begun,
+        });
         try {
           this.#undo.pause(run.id);
         } catch (e) {

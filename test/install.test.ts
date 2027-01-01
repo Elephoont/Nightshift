@@ -465,7 +465,7 @@ if (-not [IO.File]::Exists($proceed)) { throw 'Release check fixture timed out' 
       const run = await readRun(waiting.id);
       return run.notBefore === blockedUntil ? run : null;
     });
-    assert.deepEqual([blocked.status, blocked.startedAt, blocked.error], ["queued", null, "Your plan's usage limit is used up."]);
+    assert.deepEqual([blocked.status, blocked.startedAt, blocked.error], ["queued", null, "Claude's usage limit is used up."]);
     assert.equal(retryRequests().length, beforeUpdate);
 
     db.setSetting("plan", "null");

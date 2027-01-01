@@ -213,6 +213,8 @@ export interface Run {
   /** How often it was started before and couldn't go on, and when it tries again. */
   tries: number;
   notBefore: number | null;
+  /** Provider whose quota deferred dispatch. Deliberate delays and outage backoffs leave this unset. */
+  quotaWait?: Provider | null;
   /** It had already begun when it was cut off, so next time it carries on instead of starting over. */
   carryOn: boolean;
   /** The copy it worked in, or null if it worked in the folder itself. A reply uses the same one. */

@@ -4,7 +4,9 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { ClaudeTrouble, type AgentEvents } from "../src/claude.ts";
+import { CodexAccount } from "../src/codex.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
+import { markBlocked } from "../src/settings.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
 import type { RunTools } from "../src/tools.ts";
@@ -221,3 +223,113 @@ test("a carry-on with no pending replies keeps its ordinary prompt", async (t) =
   assert.match(attempt.prompt, /^# Carry on\b/);
   assert.doesNotMatch(attempt.prompt, /Pending answers and notes/);
 });
+
+function quotaFixture(t: TestContext) {
+  const paths = tempPaths();
+  const db = new Db(paths.db);
+  const routines = new Routines(paths);
+  const codex = new CodexAccount(paths.codex, () => {}, () => {});
+  const initial = codex.state;
+  const state = { ...initial };
+  t.mock.getter(codex, "state", () => state);
+  const release = Promise.withResolvers<void>();
+  const fresh = t.mock.method(codex, "fresh", () => release.promise);
+  const runner = new Runner({ paths, db, routines, codex, account: {} as RunnerDeps["account"], url: () => "http://localhost" });
+  t.after(async () => {
+    release.resolve();
+    await runner.shutdown();
+    db.close();
+  });
+  const claudeReset = Date.now() + 60 * 60_000;
+  markBlocked(db, "claude", claudeReset);
+  const create = (name: string, provider: "auto" | "claude" = "auto") =>
+    routines.create({ name, provider, changes: "direct", permissions: permissions() }, "Test quota dispatch.").id;
+  return { db, runner, state, fresh, release, create, claudeReset };
+}
+
+test("Automatic quota waits stay parked while Codex is unknown, absent or signed out", async (t) => {
+  const { db, runner, state, fresh, create, claudeReset } = quotaFixture(t);
+  const run = runner.queue(create("Unavailable Codex"), "after")!;
+  assert.equal(run.error, "Claude's usage limit is used up.");
+  for (const unavailable of [
+    { signedIn: null, missing: false },
+    { signedIn: null, missing: true },
+    { signedIn: false, missing: false },
+  ]) {
+    Object.assign(state, unavailable);
+    runner.retry();
+    assert.equal(db.run(run.id)?.status, "queued");
+    assert.equal(db.run(run.id)?.notBefore, claudeReset);
+  }
+  await setImmediate();
+  assert.equal(fresh.mock.callCount(), 0);
+  t.mock.timers.enable({ apis: ["Date"], now: claudeReset });
+  runner.retry();
+  assert.equal(db.run(run.id)?.status, "running");
+});
+
+test("Automatic quota waits reconsider the first reset and keep legacy waits across startup", async (t) => {
+  const { db, runner, state, create, claudeReset } = quotaFixture(t);
+  const codexReset = claudeReset - 30 * 60_000;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  state.signedIn = true;
+  markBlocked(db, "codex", codexReset);
+  const run = db.addRun({ routineId: create("Legacy quota wait"), routineName: "Legacy quota wait", trigger: "after", model: "default" });
+  db.updateRun(run.id, { notBefore: claudeReset, error: "Your plan's usage limit is used up." });
+  t.mock.method(runner, "tidy", async () => {});
+  runner.start();
+  assert.equal(db.run(run.id)?.status, "queued");
+  t.mock.timers.setTime(codexReset);
+  runner.retry();
+  assert.equal(db.run(run.id)?.status, "running");
+});
+
+test("Claude-only, carry-on and deliberate waits keep their deadlines when Codex is ready", async (t) => {
+  const { db, runner, state, fresh, create, claudeReset } = quotaFixture(t);
+  const fixed = runner.queue(create("Claude only", "claude"), "after")!;
+  const delayed = runner.queue(create("Wait for limit"), "agent", { notBefore: claudeReset })!;
+  const carryOn = db.addRun({ routineId: create("Carry on"), routineName: "Carry on", trigger: "agent", model: "default" });
+  db.updateRun(carryOn.id, { notBefore: claudeReset, carryOn: true, provider: "claude", quotaWait: "claude" });
+  state.signedIn = true;
+  runner.retry();
+  for (const run of [fixed, delayed, carryOn]) {
+    assert.equal(db.run(run.id)?.status, "queued");
+    assert.equal(db.run(run.id)?.notBefore, claudeReset);
+  }
+  await setImmediate();
+  assert.equal(fresh.mock.callCount(), 0);
+});
+
+test("Automatic dispatch uses a provider already ready and observes hold and pause", (t) => {
+  const { db, runner, state, create } = quotaFixture(t);
+  const run = runner.queue(create("Held quota wait"), "agent")!;
+  runner.hold();
+  state.signedIn = true;
+  runner.retry();
+  assert.equal(db.run(run.id)?.status, "queued");
+  runner.setPaused(true);
+  runner.release();
+  assert.equal(db.run(run.id)?.status, "queued");
+  runner.setPaused(false);
+  assert.equal(db.run(run.id)?.status, "running");
+  const next = runner.queue(create("Codex already ready"), "after")!;
+  assert.equal(next.status, "running");
+});
+
+test("Automatic dispatch parks again if quota refresh withdraws its provider", async (t) => {
+  const { db, runner, state, fresh, release, create, claudeReset } = quotaFixture(t);
+  state.signedIn = true;
+  const run = runner.queue(create("Codex withdrawn"), "after")!;
+  assert.equal(run.status, "running");
+  await setImmediate();
+  assert.equal(fresh.mock.callCount(), 1);
+  state.signedIn = false;
+  release.resolve();
+  await setImmediate();
+  const parked = db.run(run.id);
+  assert.deepEqual([parked?.status, parked?.notBefore, parked?.quotaWait, parked?.provider],
+    ["queued", claudeReset, "claude", null]);
+  runner.retry();
+  assert.equal(fresh.mock.callCount(), 1);
+});
+
