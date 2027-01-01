@@ -80,9 +80,14 @@ const Status = ({ run }) => html`<span class="status ${retrying(run) ? "waiting"
 const Problems = ({ list }) => list?.length ? html`<div class="note bad" role="alert">${list.length === 1 ? list[0] : html`<ul>${list.map((p) => html`<li>${p}</li>`)}</ul>`}</div>` : null;
 const Missing = ({ error }) => (error ? html`<${Problems} list=${error.problems} />` : html`<p class="soft">Loading...</p>`);
 
+/** Why a run waits and until when, to go after "It". */
+const waitWords = ({ reason, until }) => (until ? `${reason}, until ${when(until).replace(/^Today /, "")} at the earliest` : reason);
+
 async function startRun(id) {
   const run = await act("POST", `/routines/${id}/run`);
-  if (run) go(`/runs/${run.id}`);
+  if (!run) return;
+  if (run.wait) toast(`It hasn't started yet. It ${waitWords(run.wait)}.`);
+  go(`/runs/${run.id}`);
 }
 
 /** With a runId, replying carries on that run. Without one, it's a note for a fresh run. */
@@ -854,12 +859,29 @@ function RunTable({ runs, names, state }) {
   </table></div>`;
 }
 
+/** What hasn't started yet or stands still, and why. */
+function Waits({ waits }) {
+  if (!waits.length) return null;
+  return html`<h2>Waiting</h2>
+    <div class="scroll"><table>
+      <tr><th>Routine</th><th>Why</th><th>Can start</th><th></th></tr>
+      ${waits.map((w) => html`<tr key=${w.id}>
+        <td><a href="#/runs/${w.id}">${w.routineName}</a></td>
+        <td>It ${w.reason}</td>
+        <td class="nowrap">${when(w.until)}</td>
+        <td>${w.canTry ? html`<button onClick=${() => startRun(w.routineId)}>Try now</button>` : w.needsAnswer ? html`<a class="button" href="#/inbox">Answer</a>` : null}</td>
+      </tr>`)}
+    </table></div>
+    <h2>All runs</h2>`;
+}
+
 function Runs({ state }) {
   const [routine, setRoutine] = useState("");
   const [trouble, setTrouble] = useState(false);
   const names = [...new Map(state.runs.map((r) => [r.routineId, r.routineName]))].sort((a, b) => a[1].localeCompare(b[1]));
   const shown = state.runs.filter((r) => (!routine || r.routineId === routine) && (!trouble || ["failed", "limit", "interrupted"].includes(r.status)));
   return html`<div class="head"><h1>Runs</h1></div>
+    <${Waits} waits=${state.waits} />
     ${state.runs.length > 0 && html`<div class="find"><select aria-label="Routine" value=${routine} onChange=${(e) => setRoutine(e.target.value)}><option value="">Every routine</option>${names.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select>
       <label class="small"><input type="checkbox" checked=${trouble} onChange=${(e) => setTrouble(e.target.checked)} /> Only ones that didn't finish</label></div>`}
     ${shown.length || !state.runs.length ? html`<${RunTable} runs=${shown} names state=${state} />` : html`<p class="soft">None of the last ${state.runs.length} runs.</p>`}
@@ -902,6 +924,8 @@ function RunView({ id, state }) {
     ${note.length > 0 && html`<details class="small" open><summary>The note it got</summary><${Markdown} text=${note.join("\n")} /></details>`}
     ${r.continuedBy && html`<p class="small">You replied to this. <a href="#/runs/${r.continuedBy.id}">${r.continuedBy.headline ?? "See what it did next"}</a></p>`}
     ${r.status === "waiting" && html`<div class="note">It's waiting for your answer in the <a href="#/inbox">inbox</a>.</div>`}
+    ${r.added?.map((n) => html`<details class="small" open><summary>A note that ${n.by} added while it waited</summary><${Markdown} text=${n.text} /></details>`)}
+    ${r.status === "queued" && r.wait && html`<div class="note">It ${waitWords(r.wait)}.</div>`}
     ${retrying(r) && html`<div class="note">${r.carryOn ? "It was cut off halfway and carries on where it was." : "It hasn't done anything yet, so it starts from the beginning."} ${!r.thread && html`<button onClick=${() => startRun(r.routineId)}>Try now</button>`}</div>`}
     ${r.error && html`<${Problems} list=${[r.error]} />`}
     ${r.summary && html`<div class="card"><${Markdown} text=${r.summary} /></div>`}

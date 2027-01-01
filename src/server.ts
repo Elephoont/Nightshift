@@ -210,6 +210,8 @@ export function createServer(d: ServerDeps): Hono {
       network: { on: d.outside.enabled, port: LAN_PORT, problem: d.outside.problem, code: d.outside.port ? `http://${hostname()}:${d.outside.port}/report#${d.servers.key}` : null, servers: d.servers.all().map((s) => ({ ...s, trouble: d.servers.trouble.get(s.name) ?? null, address: d.remotes.all().find((r) => r.name === s.name)?.address ?? null })), key: d.remotes.publicKey(), folder: path.join(APP_ROOT, "server-watch") },
       routines: d.routines.all().map(describeRoutine),
       runs: d.db.recentRuns(100).map(({ summary: _, ...run }) => run),
+      /** Runs that aren't at work yet or right now. Only some can be started early: not ones that only need room or your answer. */
+      waits: d.runner.active().flatMap(({ run, wait }) => (wait ? [{ id: run.id, routineId: run.routineId, routineName: run.routineName, ...wait, needsAnswer: run.status === "waiting", canTry: run.status === "queued" && !!run.notBefore && !run.thread && !d.runner.paused }] : [])),
       inbox: d.db.inbox().map((item) => ({ ...item, provider: item.runId ? d.db.run(item.runId)?.provider ?? null : null })),
     }),
   );
@@ -270,9 +272,9 @@ export function createServer(d: ServerDeps): Hono {
     if (d.runner.paused) throw new ValidationError(["Everything is paused. Resume first."]);
     const run = d.runner.queue(id, "manual");
     if (!run) throw new ValidationError(["It's already running or waiting to start."]);
-    return run;
+    return { id: run.id, wait: d.runner.waitOf(run) };
   };
-  app.post("/api/routines/:id/run", (c) => c.json({ id: runNow(c.req.param("id")).id }));
+  app.post("/api/routines/:id/run", (c) => c.json(runNow(c.req.param("id"))));
   app.post("/api/routines/:id/approve", (c) => {
     if (!d.routines.load(c.req.param("id"))) throw missing("routine");
     d.runner.approve(c.req.param("id"));
@@ -307,7 +309,7 @@ export function createServer(d: ServerDeps): Hono {
     const run = d.db.run(c.req.param("id"));
     if (!run) throw missing("run");
     const next = d.db.continuationOf(run.id);
-    return c.json({ ...run, events: d.db.events(run.id), routineExists: d.routines.load(run.routineId) !== null, continuedBy: next && { id: next.id, headline: next.headline } });
+    return c.json({ ...run, wait: d.runner.waitOf(run), added: JSON.parse(run.added ?? "[]"), events: d.db.events(run.id), routineExists: d.routines.load(run.routineId) !== null, continuedBy: next && { id: next.id, headline: next.headline } });
   });
   app.post("/api/runs/:id/reply", async (c) => {
     const { text } = await body(c);

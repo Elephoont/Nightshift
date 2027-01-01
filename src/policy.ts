@@ -326,6 +326,43 @@ function unquotedRule(match: string): string {
   return words.some((w) => w.quoted && /^\*+$/.test(w.text)) ? match : unquoted(words);
 }
 
+/** Git's options that go before its command. They don't change what the command is. */
+const GIT_FLAGS = new Set(["--no-pager", "-p", "--paginate", "-P", "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"]);
+/** The ones with a value, which is the next word. All but the first two can also have it after a "=". */
+const GIT_VALUES = ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"];
+/** Settings that can give a command another name. */
+const RENAMES = /^(alias|include|includeif)\./i;
+/** Git by its name, or by a full path to it. */
+const GIT = /^(?:[^\s*]*[\\/])?git(?:\.exe)?(?=\s|$)/i;
+
+/** A git command without the options before its command: git -C x push is git push. Null if it isn't certain what it runs. */
+function withoutGitOptions(words: Word[]): string | null {
+  // Windows PowerShell passes these on in a way that changes where the program's arguments begin and end.
+  const clear = (word: Word | undefined) => !!word?.text && !word.text.includes('"') && !/\s.*\\$/.test(word.text);
+  let at = 1;
+  while (at < words.length) {
+    const { text } = words[at];
+    if (text === "") { // it leaves these out
+      at++;
+      continue;
+    }
+    if (!clear(words[at])) return null;
+    if (!text.startsWith("-")) break;
+    if (GIT_FLAGS.has(text)) {
+      at++;
+      continue;
+    }
+    const name = GIT_VALUES.find((o) => text === o || (o.startsWith("--") && text.startsWith(`${o}=`)));
+    if (!name) return null;
+    const apart = text === name;
+    if (apart && at + 1 < words.length && !clear(words[at + 1])) return null;
+    const value = apart ? (words[at + 1]?.text ?? "") : text.slice(name.length + 1);
+    if ((name === "-c" || name === "--config-env") && RENAMES.test(value)) return null;
+    at += apart ? 2 : 1;
+  }
+  return `git ${unquoted(words.slice(at))}`;
+}
+
 /** Git's own commands that take their arguments literally. None of these runs text from its arguments as code. */
 const LITERAL_GIT = new Set(["add", "blame", "branch", "commit", "describe", "diff", "for-each-ref", "log", "ls-files", "merge-base", "rev-list", "rev-parse", "shortlog", "show", "stash", "status", "tag"]);
 /** They have no business in those commands. Git also takes the start of an option's name. */
@@ -371,8 +408,16 @@ function decideCommand(command: string, p: Permissions): Decision {
   // Quotes could hide one too: git "push" is git push. This only ever makes the answer stricter.
   if (!words) return asWritten.action === "allow" ? answer("ask", `Can't be sure what this runs, and you've restricted some commands: ${command}`) : asWritten;
   const bare = unquoted(words);
-  const hit = stricter.filter((r) => [r.match, unquotedRule(r.match)].some((match) => commandMatches(bare, { ...r, match })));
-  return strictest([...hit.map((r) => answer(r.answer, `Your rule "${r.match}"`)), asWritten]);
+  const isGit = GIT.test(words[0]?.text ?? "");
+  const short = isGit ? withoutGitOptions(words) : null;
+  const fits = (r: MatchRule) => {
+    const plainRule = unquotedRule(r.match);
+    return [r.match, plainRule].some((match) => commandMatches(bare, { ...r, match })) || (short !== null && commandMatches(short, { ...r, match: plainRule.trim().replace(GIT, "git") }));
+  };
+  const found = [...stricter.filter(fits).map((r) => answer(r.answer, `Your rule "${r.match}"`)), asWritten];
+  // An option it doesn't know or a new name for a command could hide one that you've restricted.
+  if (isGit && short === null && asWritten.action === "allow" && stricter.some((r) => /^(\*|git\b)/i.test(unquotedRule(r.match).trim().replace(GIT, "git")))) found.push(answer("ask", `Can't be sure which git command this runs, and you've restricted some: ${command}`));
+  return strictest(found);
 }
 
 function decideSite(address: string, p: Permissions): Decision {

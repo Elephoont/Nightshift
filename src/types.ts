@@ -215,6 +215,10 @@ export interface Run {
   notBefore: number | null;
   /** Provider whose quota deferred dispatch. Deliberate delays and outage backoffs leave this unset. */
   quotaWait?: Provider | null;
+  /** What notBefore is for, and whose: "limit:codex" or "offline:claude". Empty if it was asked to wait. */
+  waitFor?: string | null;
+  /** Notes that agents added while it waited, as JSON (see AddedNote). What you say yourself is a reply. */
+  added?: string | null;
   /** It had already begun when it was cut off, so next time it carries on instead of starting over. */
   carryOn: boolean;
   /** The copy it worked in, or null if it worked in the folder itself. A reply uses the same one. */
@@ -225,6 +229,25 @@ export interface Run {
   changes: ChangeState | null;
   /** It ended without ever having reached Claude, so its agent did nothing. */
   unreached: boolean;
+}
+
+export interface AddedNote {
+  /** The run that left it, or empty for a Claude app on this PC. */
+  runId: string;
+  by: string;
+  text: string;
+}
+
+/** Why a run isn't at work, in words that go after its name, and when it can start at the earliest, if that's known. */
+export interface Wait {
+  reason: string;
+  until: number | null;
+}
+
+/** A run that isn't over, and why it waits if it does. */
+export interface ActiveRun {
+  run: Run;
+  wait: Wait | null;
 }
 
 export type ChangeState =

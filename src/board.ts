@@ -6,7 +6,7 @@ import { nextRun } from "./scheduler.ts";
 import { currentPlan } from "./settings.ts";
 import type { Db } from "./store/db.ts";
 import type { LoadedRoutine } from "./store/routines.ts";
-import type { Provider, Run } from "./types.ts";
+import type { ActiveRun, Provider, Run, Wait } from "./types.ts";
 
 /** Few enough of each to fit in one message, however long the names are. */
 const MOST = { now: 5, waiting: 3, next: 3, last: 4 };
@@ -25,11 +25,14 @@ export function bar(used: number): string {
   return "▰".repeat(tenths) + "▱".repeat(10 - tenths);
 }
 
-export function boardText(db: Db, routines: LoadedRoutine[], paused: boolean): string {
+/** Why a run waits and until when, the way Discord shows times. */
+export const waitLine = ({ reason, until }: Wait): string => (until ? `${reason}, and can start ${at(until)}` : reason);
+
+export function boardText(db: Db, routines: LoadedRoutine[], paused: boolean, active: ActiveRun[]): string {
   const section = (title: string, lines: string[], most: number) => (lines.length ? `**${title}**\n${[...lines.slice(0, most), ...(lines.length > most ? [`- and ${lines.length - most} more`] : [])].join("\n")}` : "");
   const name = (r: Run) => `**${cut(r.routineName, 40)}**`;
 
-  const now = db.activeRuns().map((r) => `- ${name(r)}: ${r.status === "waiting" ? "waits for your answer" : r.status === "running" && r.startedAt ? `started ${at(r.startedAt)}` : r.notBefore ? `starts ${at(r.notBefore)}` : "about to start"}`);
+  const now = active.map(({ run, wait }) => `- ${name(run)}: ${wait ? waitLine(wait) : `started ${at(run.startedAt ?? run.createdAt)}`}`);
   const waiting = db.inbox(1_000).filter((i) => i.answer === "pending").map((i) => `- ${cut(i.title, 80)}`);
   const ok = routines.flatMap((r) => (r.ok ? [r.routine] : []));
   const stuck = ok.filter((r) => db.pauseOf(r.id)).map((r) => `- **${cut(r.name, 40)}** is paused after failures`);

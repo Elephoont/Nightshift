@@ -9,9 +9,9 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Changes](changelog.md) | What changed in recent versions |
 | [Antigravity quota](../openspec/specs/antigravity-quota/spec.md) | OpenSpec: how the quota report is shown and cleared |
 | [Automatic routing](../openspec/specs/automatic-routing/spec.md) | OpenSpec: how **Automatic** chooses by kind of work and what's left of each plan, when it can use the paid Gemini API, and when it waits |
-| [Command rules (draft for 1.18.40)](../openspec/changes/read-quoted-commands/specs/command-rules/spec.md) | OpenSpec: how quotes in a command count for the rules that allow, ask or refuse |
+| [Command rules](../openspec/specs/command-rules/spec.md) | OpenSpec: how quotes in a command count for the rules that allow, ask or refuse. [A draft for 1.18.41](../openspec/changes/start-waiting-runs-early/specs/command-rules/spec.md) adds git's own options |
 | [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests, and when a run that should fix a failed update is tried again |
-| [Run waits](../openspec/specs/run-waits/spec.md) | OpenSpec: what happens to open approvals and questions when a run ends, how answers and notes reach a run that carries on, and when an **Automatic** run that waits for a usage limit can start on another provider |
+| [Run waits](../openspec/specs/run-waits/spec.md) | OpenSpec: what happens to open approvals and questions when a run ends, how answers and notes reach a run that carries on, and when an **Automatic** run that waits for a usage limit can start on another provider. [A draft for 1.18.41](../openspec/changes/start-waiting-runs-early/specs/run-waits/spec.md) adds starting a waiting run early and telling why it waits |
 
 ## Find it in the README
 
@@ -20,6 +20,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - [Updating from inside Nightshift](../README.md#updating-from-inside-nightshift)
 - Who does the work: [Claude](../README.md#your-claude-plan), [Codex](../README.md#codex-next-to-claude), [Antigravity](../README.md#antigravity-on-your-google-plan) or [Gemini](../README.md#gemini-with-a-google-api-key)
 - [What starts a routine](../README.md#what-starts-a-routine)
+- [Runs that wait](../README.md#runs-that-wait)
 - [Let a routine manage a GitHub repository](../README.md#let-a-routine-manage-a-repository)
 - [Routines that start other routines](../README.md#routines-that-start-other-routines)
 - [Permissions](../README.md#permissions)

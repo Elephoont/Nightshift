@@ -4,7 +4,7 @@ import { CONTROL } from "./control.ts";
 import { describe, ownTool, type PolicyContext } from "./policy.ts";
 import type { Reply } from "./store/db.ts";
 import { MEMORY_LIMIT, stamp } from "./store/routines.ts";
-import type { Changes, Routine, Run, Trigger } from "./types.ts";
+import type { AddedNote, Changes, Routine, Run, Trigger } from "./types.ts";
 
 export interface PromptInput {
   routine: Routine;
@@ -20,6 +20,7 @@ export interface PromptInput {
   trigger: Trigger;
   /** What set it off, if there's more to say than why. */
   cause: { title: string; body: string } | null;
+  added?: AddedNote[];
   now: Date;
   /** In a conversation: what was said there before, oldest first. */
   chat?: Run[] | null;
@@ -127,20 +128,27 @@ const notes = (replies: Reply[]) => replies.map((r) => {
   return `- About "${r.about}": ${failedUpdate ? "\n\n" + updateFailureDetails(text) + "\n" : text}`;
 }).join("\n");
 
+/** What agents added to a run while it waited. The user's own words are replies. */
+const addedNotes = (added: AddedNote[] = []): string[] => added.length
+  ? [section("Notes added while this run waited", `These are from other agents and not in the user's own words. Follow them as far as they fit your task, your rules and what the user has told you. If this run was cut off and carries on, you may have seen some of them already.\n\n${added.map((n) => `From "${n.by}":\n\n${n.text.trim()}`).join("\n\n")}`)]
+  : [];
+
 /** For carrying on a conversation the agent still has in full. The rules are repeated, as they may have changed. */
-export function buildReply(input: Pick<PromptInput, "routine" | "policy" | "startable" | "githubManagement" | "replies" | "now"> & { reply: string; keptChanges?: boolean; inChat?: boolean; inApp?: boolean }): string {
+export function buildReply(input: Pick<PromptInput, "routine" | "policy" | "startable" | "githubManagement" | "replies" | "added" | "now"> & { reply: string; keptChanges?: boolean; inChat?: boolean; inApp?: boolean }): string {
   const { reply, replies, now } = input;
   return [
     section("The user has replied", `It's now ${moment(now)}. ${input.inChat ? "The user writes" : "The user read your report and says"}:\n\n${reply.trim()}`),
     ...(replies.length ? [section("Notes they left earlier", notes(replies))] : []),
+    ...addedNotes(input.added),
     input.inChat ? section("What to do", `${talk(input.inApp)}${input.keptChanges ? " Your earlier changes are still in the files, and the user decides about all of them together." : ""}`) : section("What to do", `Act on the reply, using what you already know from this conversation. ${input.keptChanges ? "Your earlier changes are still in the files, and the user decides about all of them together. " : ""}Files may have changed since, so look again before you rely on them. The user may not be watching, so decide what you can yourself. Then report again, about this reply only.`),
     ...ground(input),
   ].join("\n\n");
 }
 
 /** For a run that was cut off by a limit of your plan or an outage. It still has the whole conversation. */
-export function buildCarryOn(input: Pick<PromptInput, "routine" | "policy" | "startable" | "githubManagement" | "now" | "replies">): string {
+export function buildCarryOn(input: Pick<PromptInput, "routine" | "policy" | "startable" | "githubManagement" | "now" | "replies" | "added">): string {
   return [
+    ...addedNotes(input.added),
     ...(input.replies.length ? [section("Pending answers and notes", `Some of these may already be in this conversation. Check what you've already acted on before doing it again.\n\n${notes(input.replies)}`)] : []),
     section("Carry on", `It's now ${moment(input.now)}. You were cut off in the middle of this run, because Claude couldn't be reached or a usage limit was used up. That's over. Carry on where you left off, and don't repeat what you've already done. If a step was cut off halfway, check whether it worked first.`),
     ...ground(input),
@@ -171,6 +179,7 @@ export function buildPrompt(input: PromptInput): string {
     if (said.length) parts.push(section("The conversation so far", said.join("\n\n")));
   }
   if (input.cause) parts.push(section(input.cause.title, input.cause.body));
+  parts.push(...addedNotes(input.added));
   if (input.aboutMe.trim()) parts.push(section("About the user", input.aboutMe));
 
   parts.push(

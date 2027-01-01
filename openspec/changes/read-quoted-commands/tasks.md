@@ -4,4 +4,4 @@
 - [x] Accept special characters inside quotes for git commands that take their arguments literally.
 - [x] Test what must keep asking, each with an allow rule that would fit.
 - [x] Explain it in the run prompt and next to the command rules.
-- [ ] Verify the full preinstall and restart of 1.18.40, then archive this change.
+- [x] Verify the full preinstall and restart of 1.18.40, and merge this change into the main spec.

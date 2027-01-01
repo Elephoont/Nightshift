@@ -44,6 +44,8 @@ export interface Standing {
   plan: { windows: { name: string; used: number; resetsAt: number | null }[]; blockedUntil: number | null } | null;
   /** Why it isn't known how much is left, if there's more to say than that. */
   unknown?: string;
+  /** The start of a report that couldn't be read, so the log shows what it really looks like. */
+  report?: string;
 }
 
 /** The ones that work on a plan. The Gemini API is paid for separately, so it isn't compared with them. */
@@ -153,7 +155,7 @@ function describe(now: Standings, task: Task): string {
     return `${NAMES[provider]}: ${standing?.ready ? `${room(standing)}; ${fit}` : "can't be used right now"}`;
   });
   const { gemini } = now;
-  return [`${task.about}.`, ...lines, `Gemini API: ${!gemini?.ready ? "off for Automatic" : gemini.plan?.blockedUntil ? room(gemini) : "only if none of these can work, because it's paid for separately"}`].join("\n");
+  return [`${task.about}.`, ...lines, `Gemini API: ${!gemini?.ready ? "off for Automatic" : gemini.plan?.blockedUntil ? room(gemini) : "only if none of these can work, because it's paid for separately"}`, ...(now.antigravity?.ready && now.antigravity.report ? [`\nWhat Antigravity said about its limits:\n${now.antigravity.report}`] : [])].join("\n");
 }
 
 /** Who does a run right now, and why. */
@@ -201,7 +203,8 @@ export function goToOther(from: Provider, why: "limit" | "signin", now: Standing
 
 /** How old its report may be to go by. */
 export const AGY_REPORT_FRESH = 30 * 60_000;
-const SHARE = /(\d+(?:\.\d+)?)\s*%\s*(left|remaining|available|used)\b/gi;
+const REPORT_SHOWN = 500;
+const SHARE =/(\d+(?:\.\d+)?)\s*%\s*(left|remaining|available|used)\b/gi;
 const RESET = /\bresets? (?:in|after) (?=\d)(?:(\d+) ?d[a-z]*[ ,]*)?(?:(\d+) ?h[a-z]*[ ,]*)?(?:(\d+) ?m[a-z]*[ ,]*)?(?:(\d+) ?s[a-z]*)?/i;
 const FIVE_HOUR = /\b(5|five)[- ]?h(ou)?rs?\b/i;
 const WEEKLY = /\b(weekly|week|7[- ]?days?|seven[- ]days?)\b/i;
@@ -225,9 +228,10 @@ function resetAfter(text: string, from: number): number | null {
 }
 
 /** What its report says about the limits of the model that would run, or null for its own default. */
-export function agyStanding(report: string | null, checkedAt: number | null, model: string | null, now = Date.now()): Pick<Standing, "plan" | "unknown"> {
+export function agyStanding(report: string | null, checkedAt: number | null, model: string | null, now = Date.now()): Pick<Standing, "plan" | "unknown" | "report"> {
   const unknown = (why: string) => ({ plan: null, unknown: why });
   if (!report?.trim()) return unknown("it gave no report");
+  const unreadable = { ...unknown("its report couldn't be read"), report: report.trim().slice(0, REPORT_SHOWN) };
   if (checkedAt === null || !Number.isFinite(checkedAt) || checkedAt > now + 60_000) return unknown("its report has no usable time");
   if (now - checkedAt > AGY_REPORT_FRESH) return unknown("its report is too old");
 
@@ -245,7 +249,7 @@ export function agyStanding(report: string | null, checkedAt: number | null, mod
     for (const [i, share] of shares.entries()) {
       const label = line.slice(i ? shares[i - 1].index + shares[i - 1][0].length : 0, share.index);
       const number = Number(share[1]) / 100;
-      if (number > 1) return unknown("its report couldn't be read");
+      if (number > 1) return unreadable;
       const about = [label, heading].find((t) => FIVE_HOUR.test(t) || WEEKLY.test(t)) ?? "";
       limits.push({
         name: FIVE_HOUR.test(about) ? "five_hour" : WEEKLY.test(about) ? "seven_day" : "limit",
@@ -255,7 +259,7 @@ export function agyStanding(report: string | null, checkedAt: number | null, mod
       });
     }
   }
-  if (!limits.length) return unknown("its report couldn't be read");
+  if (!limits.length) return unreadable;
 
   // "Gemini models" is about gemini-3-pro too. Without a model, only what goes for all of Gemini is certain to count.
   const own = new Set(wordsOf(model ?? "gemini"));

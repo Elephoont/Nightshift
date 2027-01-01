@@ -2,11 +2,20 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.41
+
+The release file built during this update failed its smoke test. That doesn't affect the installed version.
+
+- **Waiting** at the top of the **Runs** page lists each run that can't start yet or needs your answer, with the reason, the time it can start if that's known, and **Try now** or **Answer** where that helps. A run's own page, Discord's `status`, the pinned overview and the tool `past_runs` give the same reason. `past_runs` now starts with what's running or waiting, without notes or prompts. See [Runs that wait](../README.md#runs-that-wait), [`src/runner.ts`](../src/runner.ts), [`ui/app.js`](../ui/app.js) and [the draft spec](../openspec/changes/start-waiting-runs-early/specs/run-waits/spec.md).
+- Discord's `run` can start a waiting run early. So can an agent in a run that you started or are talking to, with `run_routine`. It stays the same run and keeps its original note. A note from an agent is added under that agent's name, 10 at most. If something is still in the way, the answer says what. Before, both were refused while a run waited. Routines that started by themselves still can't do this. See [`src/control.ts`](../src/control.ts), [`src/discord.ts`](../src/discord.ts) and [the tests](../test/runner-waits.test.ts).
+- Git's own options no longer get a command past a rule that asks or refuses. Before, if you allowed `git *` and refused `git push *`, `git -C "C:\repo" push` was allowed. Those rules now also cover options before the git command, `git.exe` and a full path to git. If you've restricted a git command and it isn't certain which one runs, Nightshift asks. Rules that allow don't match anything more than before. See [Permissions](../README.md#permissions), [`src/policy.ts`](../src/policy.ts), [the permission tests](../test/policy.test.ts) and [the draft spec](../openspec/changes/start-waiting-runs-early/specs/command-rules/spec.md).
+- If **Automatic** can't read Antigravity's quota report, the details of its log line show the first 500 characters, after removing text that looks like keys, sign-in details or email addresses. What Antigravity has left still counts as unknown then. See [`src/providers.ts`](../src/providers.ts).
+
 ## 1.18.40
 
 The release file built during this update failed its smoke test. That doesn't affect the installed version.
 
-- Quotes no longer get a command past a rule that asks or refuses. Before, if you allowed `git *` and refused `git push *`, `git "push" origin` was allowed, although it runs `git push`. Rules that ask or refuse are now also compared with the command as PowerShell passes it on, and the strictest answer wins. If you have such a rule and Nightshift can't be sure what a command runs, it asks. See [Permissions](../README.md#permissions), [`src/policy.ts`](../src/policy.ts), [the permission tests](../test/policy.test.ts) and [the draft spec](../openspec/changes/read-quoted-commands/specs/command-rules/spec.md).
+- Quotes no longer get a command past a rule that asks or refuses. Before, if you allowed `git *` and refused `git push *`, `git "push" origin` was allowed, although it runs `git push`. Rules that ask or refuse are now also compared with the command as PowerShell passes it on, and the strictest answer wins. If you have such a rule and Nightshift can't be sure what a command runs, it asks. See [Permissions](../README.md#permissions), [`src/policy.ts`](../src/policy.ts), [the permission tests](../test/policy.test.ts) and [the command rules spec](../openspec/specs/command-rules/spec.md).
 - An allowed git command no longer asks because of characters that are plain text inside quotes, such as `git log --format="%an <%ae> | %s"`. This goes for 17 everyday git commands, which the README lists. Other git commands and other programs with such characters still don't match an **allow** rule, and neither do pipes, chains, redirects and variables. **Always allow** is offered for such a git command if the new rule would really allow it. The text next to the command rules and the instructions that a run gets explain this. See [`src/policy.ts`](../src/policy.ts) and [`ui/app.js`](../ui/app.js).
 
 ## 1.18.39

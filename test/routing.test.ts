@@ -111,6 +111,16 @@ test("Antigravity's report counts if it's clear and recent, and only for the mod
   }
 });
 
+test("a report that can't be read is in the log's details, so its real wording can be seen", () => {
+  const now = Date.now();
+  const detail = (report: string) => routeProvider("auto", { claude: used(0.5), codex: off, antigravity: { ready: true, ...agyStanding(report, now, null, now) } }).detail!;
+  assert.match(detail("\n  Quota: plenty\n  Ask again later  \n"), /because its report couldn't be read;[\s\S]*\n\nWhat Antigravity said about its limits:\nQuota: plenty\n  Ask again later$/);
+  assert.match(detail("5-hour limit 180% left"), /limits:\n5-hour limit 180% left$/);
+  const long = detail("x".repeat(600));
+  assert.ok(long.endsWith(`\n${"x".repeat(500)}`));
+  for (const fine of ["5-hour limit 80% left", ""]) assert.doesNotMatch(detail(fine), /What Antigravity said/);
+});
+
 /** A runner where Claude and Codex count as signed in, but whose programs aren't there, so a run that goes to them ends at once. */
 function fixture(t: TestContext, { codexReady = false, agy = false } = {}) {
   const exists = fs.existsSync;

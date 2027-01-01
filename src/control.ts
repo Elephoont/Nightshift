@@ -9,7 +9,7 @@ import path from "node:path";
 import type { Paths } from "./config.ts";
 import { fullRunLog } from "./history.ts";
 import type { Runner } from "./runner.ts";
-import { byRoutines, checkStarts, startCause, startTime, YOURS } from "./start.ts";
+import { byRoutines, checkStarts, startCause, startTime, waitText, YOURS } from "./start.ts";
 import type { Control, Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
 import { ValidationError } from "./store/validate.ts";
@@ -308,15 +308,25 @@ export class Controls {
     if (note.length > 4_000) throw new ValidationError(["The note is limited to 4,000 characters."]);
     if (runner.paused) throw new ValidationError(["The user has paused all routines, so nothing can be started."]);
     if (!approved) throw new ValidationError([`The user hasn't approved "${name}" yet.`]);
-    if (!YOURS.includes(by.run.trigger)) {
+    const yours = YOURS.includes(by.run.trigger);
+    if (!yours) {
       // Nobody asked for this right now, so it keeps to what goes for routines that start each other.
       if (!enabled || db.pauseOf(id)) throw new ValidationError([`"${name}" is off.`]);
       checkStarts(byRoutines(db.runsOf(id, 200), (run) => db.run(run)?.trigger, by.run.id));
       startTime(runner.planFor(this.#load(id)), false);
     }
-    if (!runner.queue(id, "agent", { cause: startCause(by.run.id, note) })) throw new ValidationError([`"${name}" is already running or about to, so it wasn't started again.`]);
-    if (by.run.id) db.addEvent(by.run.id, "note", `Started "${name}"`, note);
-    return `"${name}" starts ${runner.updater?.busy ? "after the update of Nightshift that's on its way" : "now, or as soon as there's room"}. You won't hear how it goes. The user gets its report.`;
+    // A run that waits only goes early if the user is behind this.
+    const woken = yours ? runner.wake(id, { runId: by.run.id, by: by.run.routineName, text: note }) : null;
+    const run = woken ?? runner.queue(id, "agent", { cause: startCause(by.run.id, note) });
+    if (!run) {
+      const wait = runner.active().find((a) => a.run.routineId === id && !a.run.thread)?.wait;
+      throw new ValidationError([`"${name}" is already running or about to, so it wasn't started again.${wait ? ` Its run ${waitText(wait)}.` : ""}`]);
+    }
+    const wait = runner.waitOf(run);
+    const how = woken ? "was waiting already, so your note was added to that run" : "is queued";
+    if (by.run.id) db.addEvent(by.run.id, "note", wait ? `"${name}" ${how}. It ${waitText(wait)}` : `Started "${name}"${woken ? ", which was waiting" : ""}`, note);
+    const what = wait ? `"${name}" ${how}. It hasn't started yet: it ${waitText(wait)}.` : woken ? `"${name}" was waiting, and that run starts now. It keeps what it was started for and gets your note too.` : `"${name}" starts now.`;
+    return `${what} You won't hear how it goes. The user gets its report.`;
   }
 
   /** Puts things back as they were before a change. If an agent asks for it, the same things need your yes as for any change. */
@@ -462,7 +472,7 @@ export function controlTools({ controls, asker }: { controls?: Controls | null; 
     },
     {
       name: "run_routine",
-      description: "Start a routine now, and hand it a task or a note for this run. It runs by itself, so you don't get its result.",
+      description: "Start a routine now, and hand it a task or a note for this run. It runs by itself, so you don't get its result. If the user asks for it and a run of it is waiting, such as for a usage limit, that run starts now and gets your note too.",
       inputSchema: { type: "object", properties: { routine, note: text("What it should do this time, and why you're starting it. It sees this and nothing else from you.") }, required: ["routine", "note"] },
       run: (args) => use((c, by) => c.start(by, required(args, "routine"), required(args, "note"))),
     },

@@ -201,6 +201,35 @@ test("quotes don't hide a command from a rule that asks or refuses", () => {
   for (const x of ['git "log"', "git lo''g", `git '"log"'`, `"git" log`]) is("refuse", run(x), ctx({ commands: allowing("git log *") }));
 });
 
+test("git's own options don't hide a command from a rule that asks or refuses", () => {
+  const hidden = [
+    'git -C "C:\\repo" push origin', "git -C C:\\repo push", "git --no-pager push", "git -c x.y=z push", "git -p push", "git -P push origin", "git --paginate push", "git --bare push",
+    "git --git-dir=C:\\r\\.git push", "git --git-dir C:\\r\\.git push", "git --work-tree=C:\\r push", 'git --work-tree "C:\\my repo" push', "git --namespace=n push", "git --namespace n push",
+    'git -C "C:\\my repo" --no-pager -c a.b=c "push" origin', "git --no-optional-locks push", "git --literal-pathspecs push", "git --config-env=a.b=C push", "git --config-env a.b=C push", "git -C push push",
+    "git.exe push", "GIT.EXE -C x push", "C:\\Git\\cmd\\git.exe push origin", "C:/Git/cmd/git -C x push",
+  ];
+  for (const expected of ["ask", "refuse"] as const) {
+    for (const match of ["git push *", "git.exe push *"]) {
+      const rule = { match, answer: expected };
+      for (const x of hidden) {
+        is(expected, run(x), ctx({ commands: [...allowing("*"), rule] }));
+        is(expected, run(x), ctx({ commands: [rule], otherCommands: "allow" }));
+      }
+    }
+  }
+  const c = ctx({ commands: [...allowing("git *"), { match: "git push *", answer: "refuse" }] });
+  for (const x of ['git -C "C:\\repo" log', "git --no-pager log --grep push", "git -c x.y=z status", "git -C push log", "git -C x", "git"]) is("allow", run(x), c);
+  // It can't be sure what these run.
+  for (const x of ["git --new-option push", "git --new-option log", "git -c alias.p=push p", "git -c Alias.p=push p", "git -c include.path=x p", "git -c includeIf.onbranch:x.path=y p", "git --config-env=alias.p=X p", "git --config-env alias.p=X p", "git --exec-path=x p", 'git -C "C:\\a b\\" log', `git -C 'a" push "b' log`, 'git -C "" push']) {
+    is("ask", run(x), c);
+    is("ask", run(x), ctx({ commands: [...allowing("git *"), { match: "*", answer: "ask" }] }));
+    is("allow", run(x), ctx({ commands: [...allowing("git *"), { match: "npm *", answer: "refuse" }] }));
+  }
+  // Leaving them out never makes an allow rule fit.
+  for (const x of ["git -C x log", "git --no-pager log", "git.exe log", "C:\\Git\\git.exe log"]) is("refuse", run(x), ctx({ commands: allowing("git log *") }));
+  assert.equal(alwaysAllow(run("git -C x push"), ctx({ commands: [{ match: "git push *", answer: "ask" }], otherCommands: "ask" })), null);
+});
+
 test("characters that are literal inside quotes don't make an allowed git command ask", () => {
   const c = ctx({ commands: allowing("git *"), otherCommands: "ask" });
   const fine = [

@@ -3,7 +3,7 @@
 import { FULL, windowOf } from "./spare.ts";
 import type { Db } from "./store/db.ts";
 import { ValidationError } from "./store/validate.ts";
-import type { Plan, Run, Trigger } from "./types.ts";
+import type { Plan, Run, Trigger, Wait } from "./types.ts";
 
 /** How often a day other routines may start the same one. */
 export const MAX_STARTS = 6;
@@ -65,6 +65,9 @@ export function planText(plan: (Windows & Pick<Plan, "at">) | null, now = Date.n
   const lines = known.map((w) => `- ${NAMES[w.name] ?? w.name}: ${Math.round(w.used * 100)}% used, starts again ${clock(w.resetsAt)}`);
   return [...lines, "", `As of ${clock(plan.at)}. It covers everything the user does with ${provider}. Routines can't start others from ${FULL.five_hour * 100}% of the 5-hour limit or ${FULL.seven_day * 100}% of the weekly one.`].join("\n");
 }
+
+/** Why a run waits and until when, for an agent. */
+export const waitText = ({ reason, until }: Wait): string => (until ? `${reason}, until ${clock(until)} at the earliest` : reason);
 
 /** Such a run remembers which run started it, and the note that one left. */
 export const startCause = (runId: string, note: string): string => `${runId}\n${note.trim()}`;

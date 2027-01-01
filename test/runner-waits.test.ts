@@ -3,13 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
+import { boardText, waitLine } from "../src/board.ts";
 import { ClaudeTrouble, type AgentEvents } from "../src/claude.ts";
 import { CodexAccount } from "../src/codex.ts";
+import { Controls } from "../src/control.ts";
+import { pastRuns } from "../src/history.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { markBlocked } from "../src/settings.ts";
+import { startCause, waitText } from "../src/start.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
 import type { RunTools } from "../src/tools.ts";
+import type { Trigger } from "../src/types.ts";
 import { Updater } from "../src/updates.ts";
 import { permissions, tempPaths } from "./helpers.ts";
 
@@ -223,6 +228,157 @@ test("a carry-on with no pending replies keeps its ordinary prompt", async (t) =
   const attempt = await resume();
   assert.match(attempt.prompt, /^# Carry on\b/);
   assert.doesNotMatch(attempt.prompt, /Pending answers and notes/);
+});
+
+const HOUR = 60 * 60_000;
+
+/** The fixture with its first run done, and an agent that may control Nightshift. */
+async function startFixture(t: TestContext) {
+  const f = await fixture(t);
+  await f.complete();
+  const controls = new Controls({ paths: f.deps.paths, db: f.db, routines: f.deps.routines, runner: f.runner, settings: () => ({}) });
+  const { id: boss } = f.deps.routines.create({ name: "Boss", connections: ["control"] }, "Be in charge.");
+  const start = (trigger: Trigger, note: string) => {
+    const run = f.db.addRun({ routineId: boss, routineName: "Boss", trigger, model: "default" });
+    f.db.updateRun(run.id, { status: "succeeded", endedAt: Date.now() });
+    return controls.start({ run, confirm: async () => false }, f.routineId, note);
+  };
+  const waiting = () => f.runner.queue(f.routineId, "agent", { cause: startCause("gone", "The first note"), notBefore: Date.now() + HOUR })!;
+  const runs = () => f.db.runsOf(f.routineId, 50).length;
+  return { ...f, start, waiting, runs };
+}
+
+test("run_routine in a conversation starts a waiting run early, as the same run with both notes", async (t) => {
+  const f = await startFixture(t);
+  const run = f.waiting();
+  const count = f.runs();
+  for (const trigger of ["schedule", "agent", "after"] as const) assert.throws(() => f.start(trigger, "Sneaky"), /already running or about to, so it wasn't started again\. Its run waits for the 5-hour limit to start again, as it was asked to, until/);
+  assert.deepEqual([f.db.run(run.id)!.notBefore, f.db.run(run.id)!.added, f.attempts.length], [run.notBefore, null, 1]);
+
+  assert.match(f.start("discord", "The second note"), /^"Pending waits" was waiting, and that run starts now\./);
+  await setImmediate();
+  assert.deepEqual([f.runs(), f.attempts.length, f.db.run(run.id)!.status], [count, 2, "running"]);
+  const { prompt } = f.attempts[1];
+  assert.match(prompt, /The first note/);
+  assert.match(prompt, /# Notes added while this run waited\n\nThese are from other agents and not in the user's own words\.[\s\S]*From "Boss":\n\nThe second note/);
+  assert.doesNotMatch(prompt, /What the user has told you since|Sneaky/);
+
+  // At work or waiting for your answer, it isn't started again.
+  assert.throws(() => f.start("chat", "Once more"), /already running/);
+  void f.attempts[1].events.approve({ tool: "PowerShell", input: { command: "Get-Date" } });
+  assert.equal(f.db.run(run.id)!.status, "waiting");
+  assert.throws(() => f.start("chat", "Once more"), /Its run waits for an answer in the inbox/);
+  assert.deepEqual([f.runner.wake(f.routineId), f.runs(), f.attempts.length], [null, count, 2]);
+});
+
+test("a note also reaches a run that carries on halfway", async (t) => {
+  const f = await fixture(t);
+  await pauseForLimit(f);
+  f.db.addReply(f.routineId, "this run", "What the user said");
+  assert.equal(f.runner.wake(f.routineId, { runId: "", by: "Claude on this PC", text: "Mind the gap" })?.id, f.runId);
+  await setImmediate();
+  const { prompt, resume } = f.attempts[1];
+  assert.ok(resume);
+  assert.match(prompt, /^# Notes added while this run waited[\s\S]*From "Claude on this PC":\n\nMind the gap[\s\S]*# Carry on/);
+  assert.match(prompt, /# Pending answers and notes[\s\S]*What the user said/);
+});
+
+test("if something else is in its way, the answer says what, and nothing starts twice", async (t) => {
+  const f = await startFixture(t);
+  const run = f.waiting();
+  const count = f.runs();
+  const reset = Date.now() + 2 * HOUR;
+  markBlocked(f.db, "gemini", reset);
+  assert.match(f.start("chat", "One"), /was waiting already, so your note was added to that run\. It hasn't started yet: it waits for Gemini's usage limit to start again, until .+ at the earliest\./);
+  assert.deepEqual([f.db.run(run.id)!.status, f.db.run(run.id)!.notBefore], ["queued", reset]);
+
+  f.db.setSetting("plan:gemini", "null");
+  const updating = f.runner as unknown as { updater: { busy: boolean } | null };
+  updating.updater = { busy: true };
+  assert.match(f.start("chat", "Two"), /hasn't started yet: it waits for the update of Nightshift\./);
+  f.runner.setPaused(true);
+  assert.throws(() => f.start("chat", "Three"), /paused all routines/);
+  f.runner.setPaused(false);
+  await setImmediate();
+  assert.deepEqual([f.runs(), f.attempts.length], [count, 1]);
+
+  updating.updater = null;
+  f.runner.release();
+  await setImmediate();
+  assert.deepEqual([f.runs(), f.attempts.length, f.db.run(run.id)!.status], [count, 2, "running"]);
+  for (const note of ["The first note", "One", "Two"]) assert.ok(f.attempts[1].prompt.includes(note), note);
+});
+
+test("a run that waits only takes so many notes, and keeps waiting if one is too many", async (t) => {
+  const f = await startFixture(t);
+  f.runner.hold();
+  f.waiting();
+  for (let i = 0; i < 10; i++) f.start("chat", `Note ${i}`);
+  assert.throws(() => f.start("chat", "Note 10"), /10 notes have been added/);
+});
+
+test("every reason to wait is told the same way in the app, past_runs and Discord", async (t) => {
+  const f = await startFixture(t);
+  const { db, runner, routineId } = f;
+  const told = (id: string, reason: RegExp, until: number | null) => {
+    const active = runner.active();
+    const { run, wait } = active.find((a) => a.run.id === id)!;
+    assert.match(wait!.reason, reason);
+    assert.equal(wait!.until, until);
+    assert.ok(pastRuns(db, 7, Date.now(), active).includes(`- ${run.routineName}: ${waitText(wait!)} (run ${id})`));
+    // The overview only has room for the first few.
+    assert.ok(boardText(db, [], false, active.filter((a) => a.run.id === id)).includes(`- **${run.routineName}**: ${waitLine(wait!)}`));
+    // A restart doesn't change what it says.
+    if (until) assert.deepEqual(new Runner(f.deps).waitOf(db.run(id)!), wait);
+  };
+  const other = (name: string) => f.deps.routines.create({ name, provider: "gemini", changes: "direct", permissions: permissions() }, "Test.").id;
+
+  const asked = f.waiting();
+  told(asked.id, /^waits for the 5-hour limit to start again, as it was asked to$/, asked.notBefore);
+  assert.doesNotMatch(pastRuns(db, 7, Date.now(), runner.active()), /The first note|Be in charge/);
+  runner.setPaused(true);
+  told(asked.id, /^waits until everything is resumed$/, null);
+  runner.setPaused(false);
+  await runner.stop(asked.id);
+
+  const offline = runner.queue(routineId, "schedule")!;
+  assert.equal(runner.waitOf(offline), null);
+  await setImmediate();
+  f.attempts.at(-1)!.finished.reject(new ClaudeTrouble("offline", "No answer"));
+  await setImmediate();
+  told(offline.id, /^waits to try again, because Gemini couldn't be reached \(try 2 of 5 is next\)$/, db.run(offline.id)!.notBefore);
+
+  // The same run runs into a limit at its next try, which isn't an outage any more.
+  runner.queue(routineId, "manual");
+  await setImmediate();
+  const reset = Date.now() + HOUR;
+  f.attempts.at(-1)!.finished.reject(new ClaudeTrouble("limit", "Used up", reset));
+  await setImmediate();
+  told(offline.id, /^waits for Gemini's usage limit to start again$/, reset);
+  const parked = runner.queue(other("Parked"), "schedule")!;
+  told(parked.id, /^waits for Gemini's usage limit to start again$/, reset);
+  // Runs from before this was noted.
+  for (const [change, reason] of [[{ quotaWait: "codex" }, /Codex's usage limit/], [{ error: "Your plan's usage limit is used up." }, /Claude's usage limit/], [{ error: "No answer", tries: 2, provider: "codex" }, /Codex couldn't be reached \(try 3 of 5/]] as const) {
+    const old = db.addRun({ routineId, routineName: "Old", trigger: "schedule", model: "default" });
+    db.updateRun(old.id, { notBefore: reset, ...change });
+    told(old.id, reason, reset);
+    db.updateRun(old.id, { status: "stopped", endedAt: Date.now() });
+  }
+
+  runner.hold();
+  const held = runner.queue(other("Held"), "manual")!;
+  told(held.id, /^waits for the update of Nightshift$/, null);
+  runner.release();
+  const [one, two] = ["One", "Two"].map((name) => runner.queue(other(name), "manual")!);
+  assert.deepEqual([one.status, runner.waitOf(one)], ["running", null]);
+  told(two.id,/^waits for other runs to finish$/, null);
+
+  const [first, second] = ["a", "b"].map((cause) => runner.queue(routineId, "chat", { thread: "talk", cause })!);
+  assert.equal(runner.waitOf(db.run(first.id)!), null);
+  told(second.id, /^waits for an earlier message in its conversation$/, null);
+  db.updateRun(one.id, { status: "waiting" });
+  told(one.id, /^waits for an answer in the inbox$/, null);
+  assert.equal(runner.waitOf(db.run(f.runId)!), null, "one that's over doesn't wait");
 });
 
 async function fixFixture(t: TestContext) {

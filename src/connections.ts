@@ -12,6 +12,7 @@ import { checkPackages } from "./packages.ts";
 import type { PolicyContext } from "./policy.ts";
 import { pastSessions, sessionPlaces } from "./sessions.ts";
 import { optional, required, text, type Tool, whole } from "./tools.ts";
+import type { ActiveRun } from "./types.ts";
 
 export interface ConnectionContext extends ServerToolsContext {
   /** The routine's rules. A connection that reads files has to keep to them. */
@@ -20,6 +21,8 @@ export interface ConnectionContext extends ServerToolsContext {
   runSessions(): string[];
   /** The runs of every routine. */
   history: History;
+  /** The ones that aren't over, and why they wait. */
+  active?(): ActiveRun[];
   /** What Nightshift itself reports goes here. */
   logFile: string;
   /** What changes routines, and for whom. */
@@ -143,14 +146,14 @@ export const CONNECTIONS: Connection[] = [
   {
     id: "runs",
     label: "Nightshift's own run history",
-    hint: "For a routine that looks after the others: how every routine's runs went, with headlines, errors, and the files and commands that were refused or needed your approval. Full reports and what tools gave back aren't in it.",
+    hint: "For a routine that looks after the others: what runs or waits now and why, and how every routine's runs went, with headlines, errors, and the files and commands that were refused or needed your approval. Full reports and what tools gave back aren't in it.",
     prompt: (own) => `To see how Nightshift's runs went, of every routine, use \`${own("past_runs")}\` and \`${own("run_log")}\`.`,
-    tools: ({ history }) => [
+    tools: ({ history, active }) => [
       {
         name: "past_runs",
-        description: "How the runs of all routines went: status, time taken, tool calls, refusals, tokens, headline and error.",
+        description: "Which runs are running or waiting now, why they wait and until when, and how the runs of all routines went: status, time taken, tool calls, refusals, tokens, headline and error.",
         inputSchema: { type: "object", properties: { days: { type: "integer", description: "How many days to look back, up to 90. Leave out for 7." } } },
-        run: (args) => pastRuns(history, whole(args, "days", 7, 90)),
+        run: (args) => pastRuns(history, whole(args, "days", 7, 90), Date.now(), active?.()),
       },
       {
         name: "run_log",

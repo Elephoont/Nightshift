@@ -56,7 +56,7 @@ Runs count towards the same limits as everything else you do with Claude. **Sett
 - **You're offline, or Claude is overloaded:** a run that started by itself tries again after 2, 5, 15 and 30 minutes. If you started it yourself, it fails at once and says why.
 - **You're signed out:** the run fails and tells you once. Sign in under **Settings**.
 
-None of these pause a routine. Three other failures in a row do. A waiting run has a **Try now** button.
+None of these pause a routine. Three other failures in a row do. You can see what waits and try it sooner, see [Runs that wait](#runs-that-wait).
 
 To keep more of your plan for yourself, set **Tokens per day** or a cheaper **Model** under **Settings**. Each routine can have its own model and its own limit per run. These limits count everything Claude reads, also what comes from its cache, so the numbers get large quickly. A run that's nearly at one of its limits is told so once, so it can save its work and report before it's cut off.
 
@@ -96,7 +96,7 @@ Routines can also run with Google's Antigravity CLI, on your own Google plan and
 - **The same rules go for it.** Its own tools are refused by its permission rules and by a hook that runs before each call, and it gets Nightshift's tools, which ask first. Before a new version of it does any work, Nightshift runs it against a pretend Google on this PC to see whether that holds. If it doesn't, nothing is started with it. The same goes once a run was stopped because it got around the rules, until Antigravity is updated.
 - **Your plan only.** AI credits are switched off for these runs, and keys and cloud projects in your environment are left out. When your quota is used up, a run waits until the time that Antigravity gives, or else tries again every hour.
 - **Models.** Leave the model empty for Antigravity's own default. If your account doesn't offer the one you picked, a run uses that default too and says so in its log.
-- **Automatic** can choose it once you're signed in, also while Claude and Codex still have room. See [how it chooses](#codex-next-to-claude). It goes by the CLI's own quota report, counts only the limits of the model that would run, and asks for a new report if the last one is more than 10 minutes old. If the report can't be read or is more than 30 minutes old, it counts as not known how much is left. Antigravity doesn't need the permission for the paid Gemini API. It's passed over if the CLI isn't on this PC, if that copy once got around the rules, or if it failed the check since Nightshift last started. An updated copy gets its own check. If you picked **Antigravity** yourself, the run fails with the reason instead.
+- **Automatic** can choose it once you're signed in, also while Claude and Codex still have room. See [how it chooses](#codex-next-to-claude). It goes by the CLI's own quota report, counts only the limits of the model that would run, and asks for a new report if the last one is more than 10 minutes old. If the report can't be read or is more than 30 minutes old, it counts as not known how much is left. For a report that can't be read, the details of the log line about the choice show how it starts. Antigravity doesn't need the permission for the paid Gemini API. It's passed over if the CLI isn't on this PC, if that copy once got around the rules, or if it failed the check since Nightshift last started. An updated copy gets its own check. If you picked **Antigravity** yourself, the run fails with the reason instead.
 - **Plan left over** doesn't use it, because Google doesn't document how its CLI says what's left.
 - **Google plan quota** under **Settings** shows what the CLI says in its own words, with reset times if it gives them, and when Nightshift got that answer. Press **Look again** for a new one. If the CLI gives no usable answer or you're signed out, it says the quota is unavailable instead of showing an old one.
 - Your own Antigravity settings, hooks and tool servers don't count here and aren't changed.
@@ -130,6 +130,15 @@ You can combine these, or use none and start it by hand.
 
 **Turn off** on a routine's page stops all of them. You can still start it by hand.
 
+### Runs that wait
+
+If a run can't start yet or needs your answer, **Waiting** at the top of the **Runs** page shows why, and when it can start if that's known. The run's own page says so too. It can wait for a usage limit, a provider that couldn't be reached, an update of Nightshift, other runs, an earlier message in its chat, your answer, or until you resume everything.
+
+- **Start it sooner:** press **Try now**, say `run` and its name to the bot on [Discord](#discord), or ask the agent in a chat or a Claude app. **Try now** is only there for a run that waits until a set time.
+- **It stays the same run** and keeps the note it was started with. What you add on Discord counts as your words. A note from an agent is added under that agent's name.
+- **If something is still in the way,** such as a used-up limit, it goes on waiting and you're told why.
+- **Only you can hurry it.** A routine that started by itself can't start another one's waiting run early.
+
 ## Ready-made routines
 
 **New routine** offers three to start from. Pick a folder, change what you like and save.
@@ -149,7 +158,7 @@ What a routine can use besides files, commands and websites. Each is off until y
 - **Git history:** commits and their changes, and what isn't committed yet. Files the routine may not read are left out.
 - **Outdated and vulnerable npm packages:** runs `npm outdated` and `npm audit`, which contact the registry you've set up for npm. Other kinds of packages are named but not checked.
 - **Your past Claude Code sessions:** a summary of your sessions in the routine's folder: which commands failed, which files you changed most, what you asked for and what you corrected. It quotes what you typed. Things that look like keys or passwords are hidden, but that can miss some.
-- **Nightshift's own run history:** for a routine that looks after the others. It sees how the runs of every routine went: headlines, errors, and which files and commands were refused or needed your approval. Full reports, prompts and what tools gave back are left out, but a headline, error or command can still say something about another routine's work.
+- **Nightshift's own run history:** for a routine that looks after the others. It sees what's running or waiting now and why, and how the runs of every routine went: headlines, errors, and which files and commands were refused or needed your approval. Full reports, prompts and what tools gave back are left out, but a headline, error or command can still say something about another routine's work.
 - **Nightshift's complete logs:** all of that too, and what Nightshift itself reported. This can include parts of files the routine may not read. It can't change or delete logs.
 - **Control of Nightshift itself:** see below.
 - **Ideas board:** see [Ideas](#ideas).
@@ -250,7 +259,7 @@ A private bot of your own sends you what lands in your inbox, and takes orders. 
 2. Under **Bot**, press **Reset Token**, copy the token and save it in Nightshift. It needs no special intents. Turn off **Public Bot**, so nobody else can add it.
 3. In Nightshift, press **Add it to a server** and pick a server of yours. Discord only lets a bot write to people it shares a server with. Then press **Send a test**.
 
-Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/server`, `/board`, `/run`, `/report`, `/routines`, `/status`, `/inbox`, `/idea`, `/ideas`, `/limits`, `/stop`, `/pause`, `/resume` or `/help`. `/run`, `/report` and `/stop` suggest names while you type. The same words work without the slash, and then `run git summary: only today` adds a note. Discord's **Reply** on a report answers that report. Questions and changes come with buttons.
+Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/server`, `/board`, `/run`, `/report`, `/routines`, `/status`, `/inbox`, `/idea`, `/ideas`, `/limits`, `/stop`, `/pause`, `/resume` or `/help`. `/run`, `/report` and `/stop` suggest names while you type. The same words work without the slash, and then `run git summary: only today` adds a note. If that routine already has a [run that waits](#runs-that-wait), `run` starts that one. `status` shows what's running or waiting, and why. Discord's **Reply** on a report answers that report. Questions and changes come with buttons.
 
 **Ask Claude anything.** `/ask`, or just a whole sentence, gives Claude something to do that no routine is for. A routine called **Ask Claude** does it, which is made the first time. It can use the web and its own folder, and asks before it touches your files or runs a command. You can change its rules like any other's. Use **Reply** on an answer to go on about it.
 
@@ -265,7 +274,7 @@ Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/s
 
 **A log in your server.** Say `server` to the bot, or pick a server under **Settings**. It makes a channel called `nightshift-log` that only you and the bot can see, as long as nobody else is an administrator there. Every run and everything else from your inbox goes there. Your direct messages then only get what needs you, problems, messages from routines and answers to what you asked. If the bot may not make channels yet, it gives you a link that makes it an administrator of that server.
 
-**A live overview.** Say `board` to the bot, or turn it on under **Settings**. One message stays pinned in the log's channel and shows what's running, what waits for you, what comes next, the latest results and how much of your plan is used. Nightshift keeps it up to date by itself, within about 10 seconds, and it uses no tokens. If you delete it, it comes back. `board off` removes it.
+**A live overview.** Say `board` to the bot, or turn it on under **Settings**. One message stays pinned in the log's channel and shows what's running or waiting to start and why, what waits for you, what comes next, the latest results and how much of your plan is used. Nightshift keeps it up to date by itself, within about 10 seconds, and it uses no tokens. If you delete it, it comes back. `board off` removes it.
 
 **Files on your phone.** Ask Claude for a file from your PC, and it sends it to the thread you're in or to your direct messages, up to 10 MB. Any routine with **Your Discord server** turned on can do that, 10 times a run at most. It can only send what it may read, and asks you first where its rules say so.
 
@@ -442,6 +451,7 @@ Nightshift reads a command the way Windows PowerShell does:
 - **Pipes, chains, redirects, variables and line breaks** keep a command from matching an **allow** rule. It gets your answer for **Any other command**. If that's **allow** and you have a command rule that asks or refuses, Nightshift asks.
 - **Inside quotes,** characters such as `|`, `;`, `<` and `(` are plain text in everyday git commands, so a rule for `git log *` also allows `git log --format="%an <%ae> | %s"`. In double quotes, `$` and a backtick still count as variables. This goes for `add`, `blame`, `branch`, `commit`, `describe`, `diff`, `for-each-ref`, `log`, `ls-files`, `merge-base`, `rev-list`, `rev-parse`, `shortlog`, `show`, `stash`, `status` and `tag`. In other git commands and other programs these characters keep a command from matching, because some of them run such text as code.
 - **Quotes don't get around a rule that asks or refuses.** If you refuse `git push *`, that also goes for `git "push" origin`. If you have such a rule and Nightshift can't be sure what a command runs, it asks, even if another rule allows it.
+- **Git's own options don't either.** That rule also goes for `git -C "C:\repo" push`, `git --no-pager push`, `git.exe push` and a full path to git. If an option before the git command is unknown or could give a command another name, such as `-c alias.p=push`, Nightshift asks. Write such a rule without options, as `git push *`: one like `git -C "C:\repo" push *` can miss the same command with other options or the path written differently. Rules that **allow** don't look past these options, so `git log *` doesn't allow `git -C "C:\repo" log`.
 
 A few things are fixed:
 

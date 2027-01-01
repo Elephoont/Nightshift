@@ -30,7 +30,7 @@ import type { Routines } from "./store/routines.ts";
 import { ValidationError } from "./store/validate.ts";
 import { handleMcp, type RunTools } from "./tools.ts";
 import { answerText, questionText } from "./questions.ts";
-import { type FileChange, hasTrigger, type InboxKind, type Plan, type Provider, type ProviderChoice, type Question, type Routine, type Run, type RunStatus, type Trigger } from "./types.ts";
+import { type ActiveRun, type AddedNote, type FileChange, hasTrigger, type InboxKind, type Plan, type Provider, type ProviderChoice, type Question, type Routine, type Run, type RunStatus, type Trigger, type Wait } from "./types.ts";
 import { type Edit, Undo } from "./undo.ts";
 import type { Updater } from "./updates.ts";
 
@@ -41,6 +41,8 @@ const MESSAGES_PER_RUN = 3;
 /** Windows can report a run's own changes to files a moment after it has ended. */
 const AFTERMATH = 5_000;
 const FILES_IN_PROMPT = 40;
+/** How many notes agents can add to one run that waits. */
+const MOST_ADDED = 10;
 /** How long a run waits before each new try if Claude can't be reached. Long enough together for a short outage. */
 const RETRY_MINUTES = [2, 5, 15, 30];
 /** If your plan's limit is used up and nobody says until when. */
@@ -108,6 +110,8 @@ export const usesCopy = ({ changes, folder, permissions }: Routine): boolean => 
   const can = abilities(permissions);
   return changes !== "direct" && folder !== "sandbox" && (can.change || can.command);
 };
+
+const addedTo = (run: Run): AddedNote[] => JSON.parse(run.added ?? "[]");
 
 const plural = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 
@@ -247,19 +251,72 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (!loaded.ok) throw new ValidationError(loaded.problems);
     const { routine } = loaded;
     if (!routine.approved) throw new ValidationError(["An agent created this routine. Approve it first."]);
-    const busy = from.thread ? null : db.activeRuns().find((r) => r.routineId === routineId && !r.thread);
-    if (busy) {
-      if (trigger !== "manual" || !busy.notBefore) return null;
-      // It's only waiting to try again, so don't make you wait too.
-      db.updateRun(busy.id, { notBefore: null });
-      this.#agyCheckBackoff.delete(busy.id);
-      this.#pump();
-      return db.run(busy.id);
-    }
+    const busy = from.thread ? null : this.#inProgress(routineId);
+    // It's only waiting to try again, so don't make you wait too.
+    if (busy) return trigger === "manual" && busy.notBefore ? this.wake(routineId) : null;
     const run = db.addRun({ routineId, routineName: routine.name, trigger, ...from, model: this.#model(routine, this.#pick(routine, null)) ?? "default" });
     if (notBefore) db.updateRun(run.id, { notBefore });
     this.#pump();
     return db.run(run.id);
+  }
+
+  /** A routine's run that isn't over. Conversations have runs of their own. */
+  #inProgress(routineId: string): Run | null {
+    return this.#d.db.activeRuns().find((r) => r.routineId === routineId && !r.thread) ?? null;
+  }
+
+  /**
+   * Starts a routine's queued run now instead of later, with what an agent adds to it. It stays the same run, and
+   * what it was started for stays too. Something else may still be in its way, which waitOf tells. Null if no run is
+   * queued, so one that's at work isn't started twice.
+   */
+  wake(routineId: string, note?: AddedNote): Run | null {
+    const { db } = this.#d;
+    const run = this.#inProgress(routineId);
+    if (run?.status !== "queued" || this.#active.has(run.id) || this.#leaving.has(run.id)) return null;
+    const added = addedTo(run);
+    if (note && added.length >= MOST_ADDED) throw new ValidationError([`${MOST_ADDED} notes have been added to that run already, which is the limit. Nothing has changed.`]);
+    db.updateRun(run.id, { notBefore: null, waitFor: null, ...(note && { added: JSON.stringify([...added, note]) }) });
+    this.#agyCheckBackoff.delete(run.id);
+    this.#pump();
+    return db.run(run.id);
+  }
+
+  /** Every run that isn't over, oldest first, and why it waits if it does. */
+  active(now = Date.now()): ActiveRun[] {
+    return this.#d.db.activeRuns().map((run) => ({ run, wait: this.waitOf(run, now) }));
+  }
+
+  /** Why a run isn't at work, and until when. The app, Discord and agents all get it from here. Null if it's at work or over. */
+  waitOf(run: Run, now = Date.now()): Wait | null {
+    const wait = (reason: string, until: number | null = null): Wait => ({ reason, until });
+    if (run.status === "waiting") return wait("waits for an answer in the inbox");
+    if (run.status !== "queued") return null;
+    if (this.paused) return wait("waits until everything is resumed");
+    if (run.notBefore && run.notBefore > now) return wait(this.#waitsFor(run), run.notBefore);
+    if (this.#held || (run.trigger === "agent" && this.updater?.busy)) return wait("waits for the update of Nightshift");
+    if (run.thread) {
+      if (this.#d.db.activeRuns().find((r) => r.thread === run.thread)?.id !== run.id) return wait("waits for an earlier message in its conversation");
+    } else if (this.#isFull()) return wait("waits for other runs to finish");
+    return wait("is about to start");
+  }
+
+  #waitsFor(run: Run): string {
+    let [kind, provider] = (run.waitFor ?? "").split(":") as [string, Provider];
+    if (!kind) {
+      // Nobody noted it for a run that was asked to wait, or for one from before there was waitFor.
+      if (run.quotaWait || run.error === LEGACY_QUOTA_WAIT) kind = "limit";
+      else if (run.error) kind = run.tries ? "offline" : "limit";
+      else return run.trigger === "update" ? "waits before it tries to fix the update again" : "waits for the 5-hour limit to start again, as it was asked to";
+      provider = run.quotaWait ?? run.provider ?? "claude";
+    }
+    if (kind === "limit") return `waits for ${NAMES[provider]}'s usage limit to start again`;
+    return `waits to try again, because ${NAMES[provider]} couldn't be reached (try ${run.tries + 1} of ${RETRY_MINUTES.length + 1} is next)`;
+  }
+
+  /** Whether as many runs are at work as you allow at once. */
+  #isFull(): boolean {
+    return [...this.#active.values()].filter((a) => !a.waiting && !a.run.thread).length >= claudeSettings(this.#d.db).runsAtOnce;
   }
 
   /** The model a routine uses, going by the settings right now. Null leaves it to the program that runs it. */
@@ -309,7 +366,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
   }
 
   /** What's left of Antigravity's limits for this routine: what a run found out, or else what it says itself. */
-  #agyPlan(routine: Routine): Pick<Standing, "plan" | "unknown"> {
+  #agyPlan(routine: Routine): Pick<Standing, "plan" | "unknown" | "report"> {
     const plan = currentPlan(this.#d.db, Date.now(), "antigravity");
     if (plan?.blockedUntil) return { plan };
     const { usage = null, usageCheckedAt = null, models = [] } = this.#d.antigravity?.state ?? {};
@@ -411,7 +468,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
   #parkForQuota(run: Run, provider: Provider, until: number): void {
     this.#d.db.updateRun(run.id, {
-      status: "queued", startedAt: null, notBefore: until, quotaWait: provider,
+      status: "queued", startedAt: null, notBefore: until, quotaWait: provider, waitFor: `limit:${provider}`,
       error: `${NAMES[provider]}'s usage limit is used up.`,
     });
   }
@@ -935,7 +992,6 @@ export class Runner extends EventEmitter<{ change: [] }> {
     this.emit("change");
     if (this.#closing || this.#held || this.paused) return;
     const { db, routines } = this.#d;
-    const { runsAtOnce } = claudeSettings(db);
     const threads = new Set<string>();
     for (const run of db.activeRuns()) {
       if (this.#held) return; // ending a run below can be what an update was waiting for
@@ -944,8 +1000,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         if (threads.has(run.thread)) continue;
         threads.add(run.thread);
       }
-      const busy = [...this.#active.values()].filter((a) => !a.waiting && !a.run.thread);
-      if (run.status !== "queued" || this.#active.has(run.id) || this.#leaving.has(run.id) || (!run.thread && busy.length >= runsAtOnce)) continue;
+      if (run.status !== "queued" || this.#active.has(run.id) || this.#leaving.has(run.id) || (!run.thread && this.#isFull())) continue;
       const now = Date.now();
       if ((this.#agyCheckBackoff.get(run.id) ?? 0) > now) continue;
       this.#agyCheckBackoff.delete(run.id);
@@ -1008,7 +1063,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       },
     };
     this.#active.set(run.id, active);
-    db.updateRun(run.id, { status: "running", startedAt, error: null, notBefore: null, quotaWait: null, carryOn: false });
+    db.updateRun(run.id, { status: "running", startedAt, error: null, notBefore: null, quotaWait: null, waitFor: null, carryOn: false });
     // Let #pump finish its loop first. A run that failed at once would otherwise re-enter it.
     await Promise.resolve();
 
@@ -1141,7 +1196,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const previous = db.runsOf(run.routineId, RUNS_IN_PROMPT + 1).filter((r) => r.id !== run.id && r.endedAt).slice(0, RUNS_IN_PROMPT);
       const startable = this.#startable(routine).map((r) => r.name);
       const githubAccess = githubManagementAccess(db, routines, run.routineId, routine.githubManageRepo, this.#d.githubToken);
-      const about = { routine, policy: rules, startable, now: new Date(), keptChanges: goesOnWithChanges, githubManagement: !!githubAccess() };
+      const about = { routine, policy: rules, startable, added: addedTo(run), now: new Date(), keptChanges: goesOnWithChanges, githubManagement: !!githubAccess() };
       const prompt = cutOff
         ? buildCarryOn({ ...about, replies })
         : resume
@@ -1166,7 +1221,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       db.updateRun(run.id, { folder, model: model ?? "default" });
       const { connections } = routine;
-      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, rules: real, runSessions: () => db.sessionIds(), history: db, logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
+      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
         ...tool,
         // They look at your own folder, so a path in the copy means the same one there.
         run: (args) => tool.run(copy && tool.name !== "github_request" ? Object.fromEntries(Object.entries(args ?? {}).map(([k, v]) => [k, typeof v === "string" && path.isAbsolute(v) && isInside(v, folder) ? path.join(real.folder, path.relative(folder, path.resolve(v))) : v])) : args),
@@ -1409,7 +1464,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (trouble.kind === "signin") this.#accountOf(provider)?.refused(trouble.message);
       // Google's two don't report limits by themselves.
       if ((provider === "gemini" || provider === "antigravity") && trouble.kind === "limit") markBlocked(db, provider, trouble.until ?? Date.now() + LIMIT_WAIT);
-      const wait = this.#switch(trouble, run, routine, provider, begun) ?? this.#wait(trouble, run, begun);
+      const other = this.#switch(trouble, run, routine, provider, begun);
+      const wait = other ?? this.#wait(trouble, run, begun);
       if (wait) {
         log("error", error!);
         log("note", `${begun ? "It carries on where it was" : "It hasn't done anything yet, so it starts again"} ${wait.words}`);
@@ -1419,6 +1475,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         db.updateRun(run.id, {
           status: "queued", startedAt: null, error: quotaWait ? `${NAMES[provider]}: ${error}` : error,
           tries: run.tries + (trouble.kind === "offline" ? 1 : 0), notBefore: wait.until, quotaWait, carryOn: begun,
+          waitFor: other ? `limit:${other.to}` : `${trouble.kind}:${provider}`,
         });
         try {
           this.#undo.pause(run.id);
@@ -1515,14 +1572,14 @@ export class Runner extends EventEmitter<{ change: [] }> {
    * An Auto run can try another provider after a limit or sign-in refusal if it hasn't begun work.
    * Once work begins, it stays with the provider that has the conversation.
    */
-  #switch(trouble: ClaudeTrouble, run: Run, routine: Routine | null, provider: Provider, begun: boolean): { until: number; words: string } | null {
+  #switch(trouble: ClaudeTrouble, run: Run, routine: Routine | null, provider: Provider, begun: boolean): { to: Provider; until: number; words: string } | null {
     if (trouble.kind === "offline" || begun || !routine || run.trigger === "spare" || this.#choice(routine) !== "auto") return null;
     const now = Date.now();
     if (trouble.kind === "limit") markBlocked(this.#d.db, provider, trouble.until && trouble.until > now ? trouble.until : now + LIMIT_WAIT);
     const other = goToOther(provider, trouble.kind, this.#standing(routine), taskOf(routine));
     if (!other) return null;
     const on = `on ${NAMES[other.to]}`;
-    return other.until ? { until: other.until, words: `${on} at ${new Date(other.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, when its limit should be over` } : { until: now, words: `right away ${on}` };
+    return other.until ? { to: other.to, until: other.until, words: `${on} at ${new Date(other.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, when its limit should be over` } : { to: other.to, until: now, words: `right away ${on}` };
   }
 
   /** When a run that couldn't go on tries again, or null if it doesn't. */

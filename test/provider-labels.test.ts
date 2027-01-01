@@ -110,6 +110,18 @@ test("run details only show a model with its recorded provider", () => {
   assert.doesNotMatch(view({}), /claude-model/);
 });
 
+test("the Runs page lists what waits, why and until when, and what can start early", () => {
+  const waits = component("Waits", { when: (ms: number | null) => (ms ? "Today 17:43" : ""), startRun: () => {} });
+  const wait = { id: "run-1", routineId: "r", routineName: "Backup", reason: "waits for Claude's usage limit to start again", until: 5, needsAnswer: false, canTry: true };
+  const shown = waits({ waits: [wait] });
+  for (const part of ['href="#/runs/run-1">Backup<', "It waits for Claude's usage limit to start again", "Today 17:43", "Try now"]) assert.ok(shown.includes(part), part);
+  const answer = waits({ waits: [{ ...wait, until: null, needsAnswer: true, canTry: false }] });
+  assert.ok(answer.includes('href="#/inbox">Answer') && !answer.includes("Try now"));
+  assert.equal(waits({ waits: [] }), null);
+  const runs = component("Runs", { Waits: "Waits", RunTable: "RunTable" });
+  assert.match(runs({ state: { runs: [], waits: [wait] } }), /<Waits waits=/);
+});
+
 test("web chat uses neutral composer copy and attributes each recorded turn", () => {
   const chatBox = component("ChatBox", { sessionStorage: { getItem: () => null } });
   assert.match(chatBox({}), /aria-label="Message"/);

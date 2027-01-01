@@ -6,7 +6,7 @@
 // routines that may do so can change that server (see guild.ts).
 import { createHash } from "node:crypto";
 import { askRoutine } from "./ask.ts";
-import { bar, boardOn, boardText } from "./board.ts";
+import { bar, boardOn, boardText, waitLine } from "./board.ts";
 import { type ChatChannel, chatChannel, chatText, inApp, splitAnswer, threadName } from "./chat.ts";
 import { accessOf, checkCall, isAdministrator, type SentFile, type ServerAccess, type ServerCall } from "./guild.ts";
 import { IDEAS, readIdea, saveIdea } from "./ideas.ts";
@@ -540,7 +540,7 @@ export class Discord implements ServerAccess {
     const { server } = this;
     if (!boardOn(db) || !server || this.state.status !== "online" || this.state.logProblem) return;
     const turn = this.#turn;
-    const text = boardText(db, routines.all(), runner.paused);
+    const text = boardText(db, routines.all(), runner.paused, runner.active());
     const save = (id: string) => db.setSetting("discordBoardAt", JSON.stringify({ channel: server.channel, id, text }));
     const shown = shownBoard(db);
     if (shown?.channel === server.channel) {
@@ -1029,10 +1029,14 @@ export class Discord implements ServerAccess {
   #run(id: string, note: string): Post {
     const { db, runner } = this.#d;
     if (runner.paused) throw new ValidationError(["Everything is paused. Say resume first."]);
-    const run = runner.queue(id, "discord");
-    if (!run) throw new ValidationError(["It's already running or waiting to start."]);
+    // A run that waits goes now, with your note, instead of a second one.
+    const woken = runner.wake(id);
+    const run = woken ?? runner.queue(id, "discord");
+    if (!run) throw new ValidationError(["It's already running."]);
     if (note) db.addReply(id, "this run", note.slice(0, 10_000));
-    return { text: `Started **${run.routineName}**. You'll hear how it went.` };
+    const wait = runner.waitOf(run);
+    if (wait) return { text: `**${run.routineName}** hasn't started yet. It ${waitLine(wait)}.${note ? " It gets your note then." : ""}` };
+    return { text: `Started **${run.routineName}**${woken ? ", which was waiting" : ""}. You'll hear how it went.` };
   }
 
   /** Something for Claude that isn't a routine's work. */
@@ -1078,7 +1082,7 @@ export class Discord implements ServerAccess {
 
   #status(): string {
     const { db, runner } = this.#d;
-    const active = db.activeRuns().map((r) => `- **${r.routineName}**: ${r.status === "waiting" ? "waiting for your answer" : r.status === "running" ? `running since ${new Date(r.startedAt!).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "waiting to start"}`);
+    const active = runner.active().map(({ run, wait }) => `- **${run.routineName}**: ${wait ? waitLine(wait) : `running since ${new Date(run.startedAt ?? run.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}`);
     const last = db.recentRuns(20).filter((r) => r.endedAt).slice(0, 3).map((r) => `- **${r.routineName}**: ${r.status === "succeeded" ? (r.headline ?? "finished") : (r.error ?? r.status)}`);
     const waiting = db.inbox().filter((i) => i.answer === "pending").length;
     return [runner.paused && "Everything is paused.", active.length ? `Now:\n${active.join("\n")}` : "Nothing is running.", last.length && `Last:\n${last.join("\n")}`, waiting && `${plural(waiting, "thing")} waiting for your answer. Say **inbox** to see ${waiting === 1 ? "it" : "them"}.`].filter(Boolean).join("\n\n");

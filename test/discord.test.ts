@@ -412,6 +412,41 @@ describe("Discord", { skip, timeout: 420_000 }, () => {
     assert.deepEqual([board().length, (await state()).board], [0, false], "it goes with the log");
   });
 
+  test("starts a run that waits for the usage limit, with both notes, and never mixes it up with what you ask Claude", async () => {
+    api.trouble = "limit";
+    api.resetsAt = Math.round(Date.now() / 1_000) * 1_000 + 3_600_000;
+    const id = await create("Limited one", `[[trouble:0]] ${report("Went early")}`);
+    const runs = async () => (await app.api("GET", `/routines/${id}`)).runs;
+    discord.say("run limited one: the first note");
+    await until("it to wait", async () => (await runs())[0]?.notBefore);
+    const [waiting] = await runs();
+    discord.say("status");
+    await message("why it waits", (m) => m.content.includes(`- **Limited one**: waits for Claude's usage limit to start again, and can start <t:${api.resetsAt / 1_000}:R>`));
+    const { waits } = await app.api("GET", "/state");
+    assert.deepEqual(waits, [{ id: waiting.id, routineId: id, routineName: "Limited one", reason: "waits for Claude's usage limit to start again", until: api.resetsAt, needsAnswer: false, canTry: true }]);
+
+    // What you ask Claude waits too. Asking something else doesn't start that, and isn't taken for a note.
+    discord.say(`ask what's the first thing [[trouble:0]] ${report("First answer")}`);
+    const asked = async () => (await app.api("GET", "/state")).waits.find((w: any) => w.routineName === "Ask Claude");
+    await until("the question to wait", async () => (await asked())?.until);
+    discord.say("ask what's the second thing");
+    await message("that it's busy", (m) => m.content.startsWith("Claude is still busy with what you asked before"));
+    assert.equal((await asked()).until, api.resetsAt);
+
+    api.trouble = null;
+    discord.say("run limited one: the second note");
+    await message("that it starts", (m) => m.content.startsWith("Started **Limited one**, which was waiting."));
+    await message("the result", (m) => m.content.startsWith("**Went early**"));
+    const after = await runs();
+    assert.deepEqual([after.length, after[0].id, after[0].status], [1, waiting.id, "succeeded"]);
+    const { userText } = api.requests.findLast((r) => r.userText.includes("# Routine: Limited one\n"))!;
+    for (const note of ["the first note", "the second note"]) assert.ok(userText.includes(note), note);
+
+    discord.say("run ask claude");
+    await message("the first answer", (m) => m.content.startsWith("**First answer**"));
+    await until("everything to be done", async () => !(await app.api("GET", "/state")).runs.some((r: any) => !r.endedAt));
+  });
+
   test("only tells you things if you've turned the rest off", async () => {
     await app.api("PUT", "/discord", { when: "all", control: false });
     const runs = (await app.api("GET", "/state")).runs.length;

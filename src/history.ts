@@ -2,9 +2,10 @@
 // leaves out prompts, reports, what agents said, and what tools were given or gave back. Those can hold
 // the contents of files that this routine may not read. The "logs" connection has all of it.
 import fs from "node:fs";
+import { waitText } from "./start.ts";
 import type { Db } from "./store/db.ts";
 import { ValidationError } from "./store/validate.ts";
-import type { Run, RunEventKind } from "./types.ts";
+import type { ActiveRun, Run, RunEventKind } from "./types.ts";
 
 export type History = Pick<Db, "run" | "runsEndedSince" | "events">;
 
@@ -25,9 +26,13 @@ function took(run: Run): string {
   return seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
 }
 
-export function pastRuns(history: History, days: number, now = Date.now()): string {
+/** Runs that aren't over. Without what they were started for, because a note can hold anything. */
+const nowLines = (active: ActiveRun[]) => active.map(({ run, wait }) => `- ${run.routineName}: ${wait ? waitText(wait) : `running since ${when(run.startedAt ?? run.createdAt)}`} (run ${run.id})`);
+
+export function pastRuns(history: History, days: number, now = Date.now(), active: ActiveRun[] = []): string {
   const runs = history.runsEndedSince(now - days * DAY);
-  if (!runs.length) return `No runs ended in the last ${days} days.`;
+  const before = active.length ? ["Running or waiting now:", ...nowLines(active), ""] : [];
+  if (!runs.length) return [...before, `No runs ended in the last ${days} days.`].join("\n");
 
   const routines = new Map<string, Run[]>();
   for (const run of runs) routines.set(run.routineId, [...(routines.get(run.routineId) ?? []), run]);
@@ -44,7 +49,7 @@ export function pastRuns(history: History, days: number, now = Date.now()): stri
     ].filter(Boolean).join("\n"),
   );
   const more = runs.length - each.length;
-  return ["By routine:", ...totals, "", "Newest first. The time includes waiting for approval:", ...each, ...(more ? [`${more} older runs not shown.`] : [])].join("\n");
+  return [...before, "By routine:", ...totals, "", "Newest first. The time includes waiting for approval:", ...each, ...(more ? [`${more} older runs not shown.`] : [])].join("\n");
 }
 
 const PAGE = 30_000;
