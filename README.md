@@ -2,7 +2,7 @@
 
 Runs Claude on a schedule, on your own PC and your own Claude plan. Each routine has its own instructions, folder, permissions and memory. The design and what's next are in [PLAN.md](PLAN.md). In the source folder, [docs/index.md](docs/index.md) lists the other documents and recent changes.
 
-It's the personal sibling of the work version in `..\nightshift`. That one runs Cline or Claude with API keys. This one uses the Claude CLI, and Codex if you like, with their own sign-ins, so there are no keys to set up. They share no data and can run side by side.
+It uses the Claude CLI, and Codex if you like, with their own sign-ins, so there are no keys to set up.
 
 The automated tests use pretend providers, so they don't show whether your own sign-in works. Start a small routine by hand to check that.
 
@@ -395,7 +395,7 @@ Environment variables: `NIGHTSHIFT_PORT` (4848), `NIGHTSHIFT_LAN_PORT` (4849), `
 
 ## Develop
 
-The Node in `runtime\node` runs everything, because the one installed on this PC is too old for it. TypeScript runs directly, with no build step.
+The Node in `runtime\node` runs everything, so it doesn't matter which version is installed on your PC. TypeScript runs directly, with no build step.
 
 ```powershell
 .\runtime\node\node.exe --test "test/*.test.ts"
