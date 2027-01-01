@@ -55,8 +55,10 @@ describe("what gives a routine more access", () => {
   test("everything else, and new routines", () => {
     const was = placed({ changes: "ask", createRoutines: "ask", connections: ["git", "runs"] });
     none(was, placed({ changes: "never", createRoutines: "refuse", connections: ["runs"], schedule: "0 9 * * 1", model: "haiku", limits: { minutes: 90 } }));
-    const more = wider(was, placed({ changes: "direct", createRoutines: "allow", connections: ["git", "control"], updates: "ask", starts: ["other"], web: true }));
-    assert.equal(more.length, 6, more.join("\n"));
+    const more = wider(was, placed({ changes: "direct", createRoutines: "allow", connections: ["git", "control"], updates: "ask", starts: ["other"], web: true, cliTools: true }));
+    assert.equal(more.length, 7, more.join("\n"));
+    assert.match(more.join("\n"), /Grep, Glob.*WebSearch/);
+    none(placed({ cliTools: true }), placed({ cliTools: false }));
 
     // One in a private folder of its own opens nothing, whatever its maker may do with its own files.
     const maker = { routine: parseRoutine("maker", { name: "Maker", permissions: permissions({ ownFolder: only("allow") }) }, "x", data), folder: path.join(data, "maker") };
@@ -288,5 +290,18 @@ describe("controlling the running app", { skip, concurrency: 3, timeout: 600_000
     assert.ok(of("Worker")[0].userText.includes("Only sweep the attic"));
     await app.run((await routine("Plain")).id);
     assert.ok(!of("Plain")[0].tools.some((t) => /edit_routine|delete_routine/.test(t.name)), "only with the connection");
+  });
+
+  test("turning on cliTools through control needs your yes", async () => {
+    await create("SearchTarget", "Look around");
+    const edit = tool("edit_routine", { routine: "SearchTarget", changes: { cliTools: true } });
+    const make = tool("make_routine", { name: "SearchNew", instructions: "Look", settings: { cliTools: true } });
+    const { id: runId } = await app.api("POST", `/routines/${await boss("Boss cli", [edit, make])}/run`);
+    assert.match(await answer('Boss cli wants to give "SearchTarget" more access', false), /Grep, Glob.*WebSearch/);
+    assert.equal((await routine("SearchTarget")).cliTools, false);
+    assert.match(await answer('Boss cli wants to create the routine "SearchNew"', true), /Grep, Glob.*WebSearch/);
+    const ended = await app.ended(runId);
+    assert.deepEqual([ended.status, ended.blocked], ["succeeded", 1], JSON.stringify(ended));
+    assert.equal((await routine("SearchNew")).cliTools, true);
   });
 });

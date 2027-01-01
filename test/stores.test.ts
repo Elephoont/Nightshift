@@ -130,12 +130,12 @@ test("a routine named like a deleted one starts from nothing", () => {
 
 test("a created routine copies its creator, or asks for less", () => {
   const paths = tempPaths();
-  const creator = parseRoutine("maker", { name: "Maker", createRoutines: "ask", connections: ["sessions", "git", "github-manage"], githubManageRepo: "Owner/Repo", limits: { tokens: 1234 }, permissions: permissions({ ...EDIT, commands: allowing("npm test") }) }, "x", paths.data);
+  const creator = parseRoutine("maker", { name: "Maker", createRoutines: "ask", cliTools: true, connections: ["sessions", "git", "github-manage"], githubManageRepo: "Owner/Repo", limits: { tokens: 1234 }, permissions: permissions({ ...EDIT, commands: allowing("npm test") }) }, "x", paths.data);
   const wanted = { name: "Child", instructions: "y", why: "z", schedule: "0 9 * * *", readOnly: false, model: null };
   const child = childOf(creator, wanted);
   assert.deepEqual(child.permissions, creator.permissions);
   assert.deepEqual(child.connections, ["git", "sessions"]);
-  assert.deepEqual([child.folder, child.limits, child.createdBy, child.approved, child.createRoutines], [creator.folder, creator.limits, "maker", false, "refuse"]);
+  assert.deepEqual([child.folder, child.limits, child.createdBy, child.approved, child.createRoutines, child.cliTools], [creator.folder, creator.limits, "maker", false, "refuse", false]);
   assert.equal(childOf({ ...creator, createRoutines: "allow" }, wanted).approved, true);
   assert.equal(childOf(creator, { ...wanted, model: "haiku" }).model, "haiku");
   assert.match(problems(() => childOf(creator, { ...wanted, model: "huge" })), /Choose from: fable, opus/);
@@ -146,6 +146,26 @@ test("a created routine copies its creator, or asks for less", () => {
   assert.equal(readOnlyChild.githubManageRepo, null);
   for (const often of ["*/5 * * * *", "0,30 9 * * *", "* 3 1 1 *"]) assert.match(problems(() => checkPace(often)), /once an hour/, often);
   for (const fine of [null, "0 * * * *", "0 9 * * MON", "0 9,10 * * *"]) checkPace(fine);
+});
+
+test("cliTools defaults off, is omitted from routine.yaml when false, and survives reload when true", () => {
+  const paths = tempPaths();
+  const store = new Routines(paths);
+  const off = store.create({ name: "Off" }, "x");
+  assert.equal(off.cliTools, false);
+  const yamlOff = fs.readFileSync(path.join(paths.routines, off.id, "routine.yaml"), "utf8");
+  assert.doesNotMatch(yamlOff, /cliTools/);
+  const on = store.create({ name: "On", cliTools: true }, "x");
+  assert.equal(on.cliTools, true);
+  const yamlOn = fs.readFileSync(path.join(paths.routines, on.id, "routine.yaml"), "utf8");
+  assert.match(yamlOn, /cliTools: true/);
+  const reloaded = new Routines(paths);
+  assert.equal((reloaded.load(on.id) as any).routine.cliTools, true);
+  assert.equal((reloaded.load(off.id) as any).routine.cliTools, false);
+  // Turning it back off removes it from routine.yaml again
+  reloaded.change(on.id, { cliTools: false });
+  assert.doesNotMatch(fs.readFileSync(path.join(paths.routines, on.id, "routine.yaml"), "utf8"), /cliTools/);
+  assert.match(problems(() => parseRoutine("r", { name: "R", cliTools: "yes" }, "x", paths.data)), /true or false/);
 });
 
 test("morning brief: when it's due", () => {

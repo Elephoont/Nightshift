@@ -32,6 +32,8 @@ export interface PolicyContext {
   original?: string;
   /** Whether this run may hand parts of its work to subagents. Only Claude's do that, and only after a check. */
   subagents?: boolean;
+  /** Whether Claude runs and their subagents may also use Grep, Glob and WebSearch. */
+  cliTools?: boolean;
 }
 
 export const MCP_SERVER = "nightshift";
@@ -108,6 +110,13 @@ export function isOddPath(p: string): boolean {
   return WINDOWS && /:/.test(p.replace(/^[a-z]:(?=[\\/])/i, ""));
 }
 
+const MAX_SEARCH_SCAN = 25_000;
+const SEARCH_SCAN_MS = 500;
+const isEscapingPattern = (pattern: string) =>
+  isOddPath(pattern) || path.isAbsolute(pattern) || /^[\\/]|^[a-z]:/i.test(pattern) || /(?:^|[\\/{,])\.\.(?:[\\/},]|$)/.test(pattern);
+const SEARCH_HINT = `Use \`${ownTool("search_files")}\` instead, which leaves those out.`;
+const isDomainList = (value: unknown): value is string[] => Array.isArray(value) && value.every((d) => typeof d === "string");
+const isOptional = (value: unknown, kind: "string" | "number" | "boolean") => value === undefined || typeof value === kind;
 const isRemote = (p: string) => WINDOWS && /^[\\/]{2}/.test(p);
 /** Windows ignores trailing dots and spaces, so ".git." is ".git". */
 const segmentsOf = (p: string) => p.split(/[\\/]/).filter(Boolean).map((s) => s.toLowerCase().replace(/[. ]+$/, ""));
@@ -169,7 +178,7 @@ export class FilePolicy {
     const at = fold(real);
     const inSandbox = this.#sandboxed && within(at, this.#own);
     if (!inSandbox) {
-      if (this.#forbidden.some((f) => within(at, f))) return answer("refuse", `${shown} is off limits, because it holds Nightshift's data or your Claude sign-in`);
+      if (this.#forbidden.some((f) => within(at, f))) return answer("refuse", `${shown} is off limits, because it holds Nightshift's data or a saved sign-in`);
       if (verb === "change" && this.#locked.some((f) => within(at, f))) return answer("refuse", `${shown} is code that Nightshift runs`);
     }
 
@@ -198,6 +207,99 @@ export class FilePolicy {
     const at = fold(realFolder);
     const deeper = this.#roots.some((r) => r.at !== at && within(r.at, at));
     return !deeper && this.checkReal(realFolder, "read").action === "refuse";
+  }
+
+  /** Refuses if this folder holds anything protected or unreadable, because native search tools can't filter them out. */
+  #subtreeProblem(real: string, shown: string): Decision | null {
+    const at = fold(real);
+    for (const f of this.#forbidden) {
+      if (this.#sandboxed && within(this.#own, f)) continue;
+      if (within(f, at)) return answer("refuse", `${shown} contains Nightshift's data or a saved sign-in. ${SEARCH_HINT}`);
+    }
+    if (this.#original && within(this.#original, at)) return answer("refuse", `${shown} contains the original folder. Use your copy, ${this.#ctx.folder}, instead, or ${ownTool("search_files")}.`);
+    if (this.#roots.some((r) => r.read !== "allow" && r.at !== at && within(r.at, at))) {
+      return answer("refuse", `${shown} contains a folder or file your rules don't let you read. ${SEARCH_HINT}`);
+    }
+    return null;
+  }
+
+  /** True if a file or folder below a searched folder matches a name rule that isn't allowed. */
+  #blockedByName(real: string, rootAt: string): boolean {
+    const at = fold(real);
+    if (!this.#names.some((n) => n.read !== "allow")) return false;
+    const matching = this.#roots.filter((r) => within(at, r.at));
+    const closest = Math.max(...matching.map((r) => r.at.length), rootAt.length);
+    const below = segmentsOf(at.slice(closest));
+    return this.#names.some((n) => n.read !== "allow" && below.some((s) => n.pattern.test(s)));
+  }
+
+  /** Checks a Grep or Glob target folder (or single file) against read rules, protected places, name rules and links. */
+  checkSearch(target: string): Decision {
+    const bad = this.precheck(target);
+    if (bad) return bad;
+    const real = realPath(path.resolve(this.#ctx.folder, target));
+    const staticTop = this.#subtreeProblem(real, target);
+    if (staticTop) return staticTop;
+    const direct = this.checkReal(real, "read", target);
+    if (direct.action === "refuse") return direct;
+    const stat = fs.statSync(real, { throwIfNoEntry: false });
+    if (!stat?.isDirectory()) return direct;
+
+    const rootAt = fold(real);
+    const askOk = direct.action === "ask";
+    const childOk = (child: string) => {
+      const check = this.checkReal(child, "read", target).action;
+      if (check === "refuse") return false;
+      if (check === "ask" && (!askOk || this.#blockedByName(child, rootAt))) return false;
+      return true;
+    };
+    const deadline = Date.now() + SEARCH_SCAN_MS;
+    const visited = new Set<string>([rootAt]);
+    const stack = [real];
+    let seen = 0;
+    while (stack.length) {
+      if (Date.now() > deadline) return answer("refuse", `${target} is too large to check every file against your rules. Search a smaller folder or ${SEARCH_HINT}`);
+      const dir = stack.pop()!;
+      const problem = dir === real ? null : this.#subtreeProblem(dir, target);
+      if (problem) return problem;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return answer("refuse", `Couldn't check everything inside ${target} against your rules. ${SEARCH_HINT}`);
+      }
+      for (const entry of entries) {
+        if (++seen > MAX_SEARCH_SCAN || Date.now() > deadline) {
+          return answer("refuse", `${target} is too large to check every file against your rules. Search a smaller folder or ${SEARCH_HINT}`);
+        }
+        const child = path.join(dir, entry.name);
+        if (entry.isSymbolicLink()) {
+          if (!childOk(child)) {
+            return answer("refuse", `${target} contains a link your rules don't let you read. ${SEARCH_HINT}`);
+          }
+          const dest = realPath(child);
+          if (this.checkReal(dest, "read", target).action !== "allow") {
+            return answer("refuse", `${target} contains a link to something your rules don't let you read. ${SEARCH_HINT}`);
+          }
+          const destProblem = this.#subtreeProblem(dest, target);
+          if (destProblem) return destProblem;
+          const destStat = fs.statSync(dest, { throwIfNoEntry: false });
+          if (destStat?.isDirectory() && !visited.has(fold(dest))) {
+            visited.add(fold(dest));
+            stack.push(dest);
+          }
+          continue;
+        }
+        if (!childOk(child)) {
+          return answer("refuse", `${target} contains a file or folder your rules don't let you read. ${SEARCH_HINT}`);
+        }
+        if (entry.isDirectory() && !visited.has(fold(child))) {
+          visited.add(fold(child));
+          stack.push(child);
+        }
+      }
+    }
+    return direct;
   }
 }
 
@@ -232,7 +334,7 @@ function field(input: unknown, key: string, others: string[]): string[] | null {
 
 /** What a call would do. "targets" is null if its input isn't in a shape we know. */
 export interface Meaning {
-  does: "read" | "change" | "command" | "site";
+  does: "read" | "change" | "command" | "site" | "search";
   targets: string[] | null;
 }
 
@@ -249,6 +351,38 @@ export function meaning({ tool, input }: ToolCall): Meaning | null {
       return { does: "command", targets: field(input, "command", ["description", "timeout"]) };
     case "WebFetch":
       return { does: "site", targets: field(input, "url", ["prompt", "offset"]) };
+    case "Glob":
+      return {
+        does: "read",
+        targets: hasOnly(input, ["pattern", "path"]) && typeof input.pattern === "string" && isOptional(input.path, "string")
+          ? [typeof input.path === "string" && input.path ? input.path : "."]
+          : null,
+      };
+    case "Grep":
+      return {
+        does: "read",
+        targets: hasOnly(input, ["pattern", "path", "glob", "output_mode", "-B", "-A", "-C", "context", "-n", "-i", "-o", "type", "head_limit", "offset", "multiline"]) &&
+          typeof input.pattern === "string" &&
+          isOptional(input.path, "string") &&
+          isOptional(input.glob, "string") &&
+          isOptional(input.output_mode, "string") &&
+          isOptional(input.type, "string") &&
+          ["-B", "-A", "-C", "context", "head_limit", "offset"].every((k) => isOptional(input[k], "number")) &&
+          ["-n", "-i", "-o", "multiline"].every((k) => isOptional(input[k], "boolean"))
+          ? [typeof input.path === "string" && input.path ? input.path : "."]
+          : null,
+      };
+    case "WebSearch":
+      return {
+        does: "search",
+        targets: hasOnly(input, ["query", "allowed_domains", "blocked_domains"]) &&
+          typeof input.query === "string" &&
+          !!input.query.trim() &&
+          (input.allowed_domains === undefined || isDomainList(input.allowed_domains)) &&
+          (input.blocked_domains === undefined || isDomainList(input.blocked_domains))
+          ? [input.query.trim()]
+          : null,
+      };
     default:
       return null;
   }
@@ -462,6 +596,22 @@ function decideSubagent(input: unknown): Decision {
   return input.subagent_type === SUBAGENT ? answer("allow", "A subagent, which has the same rules") : answer("refuse", `The only subagent_type here is ${SUBAGENT}`);
 }
 
+function decideWebSearch(input: unknown, p: Permissions): Decision {
+  const { allowed_domains: allowed, blocked_domains: blocked } = input as { allowed_domains?: string[]; blocked_domains?: string[] };
+  if (allowed?.length && blocked?.length) return answer("refuse", "WebSearch can't use both allowed_domains and blocked_domains at once");
+  if (allowed?.length) {
+    const checks: Decision[] = [];
+    for (const domain of allowed) {
+      if (!domain || /[\s\\@?*#]|^[.]|[.]$|:\/\//.test(domain)) return answer("refuse", `${domain || "(empty)"} isn't a plain domain name`);
+      checks.push(decideSite(`https://${domain}`, p));
+    }
+    return strictest(checks);
+  }
+  if (p.otherSites === "allow") return answer("allow", "Other websites are allowed");
+  if (p.otherSites === "ask") return answer("ask", "Web search isn't limited to sites your rules allow, and other websites need your approval");
+  return answer("refuse", p.sites.length ? "Web search isn't limited to sites your rules allow. Pass allowed_domains matching your website rules, or allow other websites" : "Other websites are refused");
+}
+
 /** "bySubagent" is for a call that a subagent makes and not the run itself. */
 export function decide(call: ToolCall, ctx: PolicyContext, bySubagent = false): Decision {
   const p = ctx.permissions;
@@ -469,13 +619,23 @@ export function decide(call: ToolCall, ctx: PolicyContext, bySubagent = false): 
   if (bySubagent && (own ? !SUBAGENT_TOOLS.includes(call.tool.slice(MCP_SERVER.length + 2)) : call.tool === AGENT_TOOL)) return answer("refuse", `${call.tool} isn't for subagents`);
   if (own && call.tool !== `${MCP_SERVER}__${APPROVE_TOOL}`) return answer("allow", "Nightshift's own tool");
   if (call.tool === AGENT_TOOL && ctx.subagents) return decideSubagent(call.input);
+  if ((call.tool === "Grep" || call.tool === "Glob" || call.tool === "WebSearch") && !ctx.cliTools) return answer("refuse", `${call.tool} isn't available to routines`);
 
   const what = meaning(call);
   if (!what) return answer("refuse", `${call.tool} isn't available to routines`);
   const { does, targets } = what;
   if (does === "command") return targets ? strictest(targets.map((c) => decideCommand(c, p))) : unsure(p.otherCommands, "Couldn't read the command");
   if (does === "site") return targets ? strictest(targets.map((u) => decideSite(u, p))) : unsure(p.otherSites, "Couldn't read the web address");
+  if (does === "search") return targets ? decideWebSearch(call.input, p) : unsure(p.otherSites, "Couldn't read the web search request");
   if (!targets) return unsure(p.elsewhere[does], `Couldn't tell which files it wants to ${does}`);
+  if (call.tool === "Grep" || call.tool === "Glob") {
+    const pattern = call.tool === "Glob" ? (call.input as { pattern: string }).pattern : (call.input as { glob?: string }).glob;
+    if (pattern && isEscapingPattern(pattern)) {
+      return answer("refuse", `Put the folder in path and a relative pattern in ${call.tool === "Glob" ? "pattern" : "glob"}, or use ${ownTool("search_files")}`);
+    }
+    const policy = new FilePolicy(ctx);
+    return strictest(targets.map((f) => policy.checkSearch(f)));
+  }
   const policy = new FilePolicy(ctx);
   return strictest(targets.map((f) => policy.check(f, does)));
 }
@@ -485,6 +645,7 @@ export function decide(call: ToolCall, ctx: PolicyContext, bySubagent = false): 
  * "Always allow" button. Null if there isn't one, such as for a chained command.
  */
 export function alwaysAllow(call: ToolCall, ctx: PolicyContext): { permissions: Permissions; label: string } | null {
+  if (call.tool === "Grep" || call.tool === "Glob" || call.tool === "WebSearch") return null;
   const p = structuredClone(ctx.permissions);
   const added: string[] = [];
   const allowMatch = (rules: MatchRule[], match: string) => {
@@ -540,13 +701,19 @@ export function readOnly(p: Permissions): Permissions {
 }
 
 /** The same rules in plain words, for the prompt. Knowing them up front saves the model wasted calls. */
-export function describe(ctx: Pick<PolicyContext, "permissions" | "folder">): string {
+export function describe(ctx: Pick<PolicyContext, "permissions" | "folder" | "cliTools">): string {
   const { permissions: p, folder } = ctx;
+  const can = abilities(p);
   const words: Record<Answer, string> = { allow: "allowed", ask: "needs the user's approval", refuse: "refused" };
   const both = (a: FileAnswers) => (a.read === a.change ? `reading and changing ${words[a.read]}` : `reading ${words[a.read]}, changing ${words[a.change]}`);
   const list = (title: string, rules: MatchRule[], other: string, otherwise: Answer) =>
     rules.length ? [`- ${title}:`, ...rules.map((r) => `  - \`${r.match}\`: ${words[r.answer]}`), `  - ${other}: ${words[otherwise]}`] : [`- ${title}: ${words[otherwise]}`];
   const asks = JSON.stringify(p).includes('"ask"');
+  const searchLine = !ctx.cliTools
+    ? `- To see what files there are, use \`${ownTool("list_files")}\`. To search inside them, use \`${ownTool("search_files")}\`.`
+    : can.site
+      ? `- You may also use \`Grep\`, \`Glob\` and \`WebSearch\`, besides \`${ownTool("list_files")}\` and \`${ownTool("search_files")}\`. \`Grep\` and \`Glob\` are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let you read, or a link to one; use \`${ownTool("search_files")}\` there. \`WebSearch\` sends your search words to Anthropic and follows your website rules (\`allowed_domains\` or Any other website).`
+      : `- You may also use \`Grep\` and \`Glob\`, besides \`${ownTool("list_files")}\` and \`${ownTool("search_files")}\`. They are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let you read, or a link to one; use \`${ownTool("search_files")}\` there. \`WebSearch\` isn't available because your website rules refuse every site.`;
   return [
     "- Files (the closest folder rule wins, and a file name rule applies everywhere):",
     `  - \`${folder}\`, your working folder: ${both(p.ownFolder)}`,
@@ -555,7 +722,7 @@ export function describe(ctx: Pick<PolicyContext, "permissions" | "folder">): st
     ...list("Shell commands (* is a wildcard)", p.commands, "Any other command", p.otherCommands),
     ...list("Websites", p.sites, "Any other site", p.otherSites),
     "- Run one plain command at a time. Pipes, redirects, chaining and variables don't match the rules above. Characters such as ; | & < > ( ) { } are fine inside quotes, but only in everyday git commands such as log, show, diff, branch, tag, add and commit. In double quotes, $ and backticks still count as variables. Line breaks and double quotes inside an argument never match.",
-    `- To see what files there are, use \`${ownTool("list_files")}\`. To search inside them, use \`${ownTool("search_files")}\`.`,
+    searchLine,
     "- If a call is refused, don't retry it or look for a way around it. Carry on and mention it in your report.",
     ...(asks ? ["- Anything that needs approval pauses the run, possibly for a long time, so only do it if the task needs it."] : []),
   ].join("\n");

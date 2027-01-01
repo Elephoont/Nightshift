@@ -28,6 +28,8 @@ export interface AgentRequest {
   env?: Record<string, string>;
   /** What a subagent is told besides its task. Without this there are none. Only for the Claude CLI. */
   subagents?: string | null;
+  /** Also offer Claude Code's built-in Grep, Glob and (when website rules allow) WebSearch. Only for the Claude CLI. */
+  cliTools?: boolean;
 }
 
 export type Tokens = Pick<Run, "tokensIn" | "tokensOut" | "tokensCached">;
@@ -176,10 +178,16 @@ const clip = (text: string) => (text.length > 20_000 ? `${text.slice(0, 20_000)}
 const plainName = (tool: string) => (tool.startsWith("mcp__") ? tool.slice(5) : tool);
 
 /**
- * The only built-in tools it gets. Its own Glob and Grep can't be held to file name rules, so we
- * offer our own search. PowerShell rather than Bash, because the command rules are written for it.
+ * The built-in tools it gets. Grep, Glob and WebSearch are only added when the routine opts in; every call
+ * still goes through the permission gate. PowerShell rather than Bash, because the command rules are written for it.
  */
-const offeredTools = (can: Abilities) => ["Read", ...(can.change ? ["Edit", "Write"] : []), ...(can.command ? ["PowerShell"] : []), ...(can.site ? ["WebFetch"] : [])];
+const offeredTools = (can: Abilities, cliTools = false) => [
+  "Read",
+  ...(can.change ? ["Edit", "Write"] : []),
+  ...(can.command ? ["PowerShell"] : []),
+  ...(can.site ? ["WebFetch"] : []),
+  ...(cliTools ? ["Grep", "Glob", ...(can.site ? ["WebSearch"] : [])] : []),
+];
 
 function writeSettings(request: AgentRequest): { settings: string; mcp: string; agents: string | null } {
   fs.mkdirSync(request.home, { recursive: true });
@@ -206,7 +214,7 @@ function writeSettings(request: AgentRequest): { settings: string; mcp: string; 
           [SUBAGENT]: {
             description: "Does one separate piece of the work and returns what it found or did. It sees only the prompt you give it.",
             prompt: request.subagents,
-            tools: [...offeredTools(request.can), ...SUBAGENT_TOOLS.map(ownTool)],
+            tools: [...offeredTools(request.can, request.cliTools), ...SUBAGENT_TOOLS.map(ownTool)],
             model: "inherit",
           },
         })
@@ -253,7 +261,7 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
       "-p", "--output-format", "stream-json", "--verbose",
       ...(request.model ? ["--model", request.model] : []),
       ...(request.resume ? ["--resume", sessionId] : ["--session-id", sessionId]),
-      "--tools", [...offeredTools(request.can), ...(files.agents ? [AGENT_TOOL] : [])].join(","),
+      "--tools", [...offeredTools(request.can, request.cliTools), ...(files.agents ? [AGENT_TOOL] : [])].join(","),
       ...(files.agents ? ["--agents", files.agents] : []),
       "--permission-mode", "default", "--permission-prompt-tool", ownTool(APPROVE_TOOL),
       // None of your own or the project's settings. They could add hooks, or allow things your rules don't.

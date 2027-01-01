@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { Account } from "./account.ts";
 import { AGY_MISSING, type AgyAccount, AgyUnsafe, agyCliKey, canResumeAgy, findAgy, runAgy } from "./agy.ts";
@@ -96,7 +97,7 @@ interface Active {
   tools: RunTools;
 }
 
-const ASKS: Record<Meaning["does"], string> = { command: "run a command", read: "read a file", change: "change a file", site: "read a web page" };
+const ASKS: Record<Meaning["does"], string> = { command: "run a command", read: "read a file", change: "change a file", site: "read a web page", search: "search the web" };
 
 /** A tool's input as you'd want to read it before approving. Every field is shown, so nothing can hide. */
 function readable(input: unknown): string {
@@ -1204,7 +1205,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
 
       /** Its rules for your own folder, which is also what its connections look at. */
-      const real: PolicyContext = { permissions: routine.permissions, folder: realPath(routines.workingFolder(routine)), forbidden: [paths.data, ...signInFiles(), ...codexSignIn()], locked: [PROGRAM] };
+      const real: PolicyContext = { permissions: routine.permissions, folder: realPath(routines.workingFolder(routine)), forbidden: [paths.data, ...signInFiles(), ...codexSignIn(), path.join(homedir(), ".gemini")], locked: [PROGRAM] };
       /** What was said in this conversation before, newest first. */
       const earlier = run.thread ? db.runsInThread(run.thread).filter((r) => r.id !== run.id && r.endedAt) : [];
       // Only now is it known which run was the last one there.
@@ -1225,7 +1226,12 @@ export class Runner extends EventEmitter<{ change: [] }> {
         const folder = this.#copies.folder(key, project);
         rules = { ...real, permissions: moveRules(real.permissions, project, folder), folder, original: project };
       }
-      if (provider === "claude") rules.subagents = await this.#canDelegate(exe, log);
+      if (provider === "claude") {
+        rules.subagents = await this.#canDelegate(exe, log);
+        rules.cliTools = routine.cliTools;
+      } else if (routine.cliTools) {
+        log("note", `The Claude CLI's own search tools are turned on for this routine, but this run uses ${NAMES[provider]}, so it uses Nightshift's own tools instead`);
+      }
       if (active.ending) throw new Error("Stopped.");
       const { folder } = rules;
       policy = rules;
@@ -1408,7 +1414,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const launch = (request: AgentRequest, events: AgentEvents) => {
         if (provider === "gemini") return (this.#d.runGemini ?? runGemini)(request, events, active.tools, paths.homes, this.#d.geminiKey?.() ?? null, !!cutOff);
         if (provider === "codex") return runCodex({ ...request, codexHome: paths.codex }, events);
-        if (provider !== "antigravity") return runClaude({ ...request, subagents: rules.subagents ? buildSubagent(rules) : null }, events);
+        if (provider !== "antigravity") return runClaude({ ...request, subagents: rules.subagents ? buildSubagent(rules) : null, cliTools: rules.cliTools }, events);
         return runAgy({
           ...request, profile: paths.antigravity, before: this.#d.antigravity?.before,
           checkLaunch: (key) => {

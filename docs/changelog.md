@@ -2,6 +2,16 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.45
+
+This is the first version whose release file passed its smoke test during the update.
+
+- You can let a routine's runs on Claude use Claude Code's own `Grep`, `Glob` and `WebSearch`, next to Nightshift's file list and search. Turn on **Let Claude runs use Grep, Glob and WebSearch** in the routine's settings. It's off by default, also for routines you already have. Subagents get these tools too. If a run goes to another provider, it works as before and its log says so. The tests use the real Claude CLI with a pretend model, and don't do a real web search. See [Permissions](../README.md#permissions), [`src/claude.ts`](../src/claude.ts), [the tests](../test/claude.test.ts) and [the native CLI tools spec](../openspec/specs/native-cli-tools/spec.md).
+- Each of these calls is decided by the routine's rules and logged. `Grep` and `Glob` can't leave out single files, so a search is refused if the folder contains Nightshift's data, a saved sign-in, anything the routine may not read, or a link to one. It's also refused if the folder can't be checked completely, for example because it has more than 25,000 files and folders or the check takes longer than half a second. The agent is then pointed to Nightshift's own search, which leaves such files out. See [`src/policy.ts`](../src/policy.ts) and [the permission tests](../test/policy.test.ts).
+- `WebSearch` sends the search words to Anthropic. A search that's limited to certain sites follows your rules for those sites, and any other search follows **Any other website**. If your rules refuse every site, runs don't get this tool.
+- **Always allow** isn't offered for these three tools. If an agent wants to turn them on for a routine, Nightshift asks you first. A routine that another routine creates with `create_routine` starts without them. See [`src/widen.ts`](../src/widen.ts) and [`src/create.ts`](../src/create.ts).
+- The folder `.gemini` in your user folder is now off limits for every routine, like the sign-ins of Claude and Codex. See [`src/runner.ts`](../src/runner.ts).
+
 ## 1.18.44
 
 No release has been published with it yet. The tests use a pretend GitHub. The release file built during this update failed its smoke test, because 1.18.43 built it and left out `src/github-management.ts`. That doesn't affect the installed version.

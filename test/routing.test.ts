@@ -172,7 +172,7 @@ function fixture(t: TestContext, { codexReady = false, agy = false } = {}) {
     else process.env.NIGHTSHIFT_AGY = before;
   });
   const plan = (provider: Provider, share: number, reset = 2 * HOUR) => savePlan(db, { at: Date.now(), status: "allowed", type: null, resetsAt: null, windows: [{ name: "five_hour", used: share, resetsAt: Date.now() + reset }] }, provider);
-  const create = (provider: Routine["provider"] = "auto") => routines.create({ name: `Routine ${Math.random()}`, provider, permissions: permissions(), notify: "never" }, "Say hi").id;
+  const create = (provider: Routine["provider"] = "auto", more: object = {}) => routines.create({ name: `Routine ${Math.random()}`, provider, permissions: permissions(), notify: "never", ...more }, "Say hi").id;
   const ended = async (run: Run | null) => {
     const done = await until("the run to end", () => (db.run(run!.id)!.endedAt ? db.run(run!.id)! : null));
     const notes = db.events(done.id).filter((e) => e.text.startsWith("Runs on "));
@@ -204,6 +204,15 @@ describe("Automatic in real runs", { skip: process.platform !== "win32" && "need
     const run = await f.ended(f.runner.queue(f.create(), "manual"));
     assert.equal(run.provider, "codex");
     assert.match(run.note!, /Room left: Claude 5%, Codex 50%$/);
+  });
+
+  test("logs a note when cliTools is on but Automatic picks another provider", async (t) => {
+    const f = fixture(t, { agy: true });
+    f.plan("claude", 0.95);
+    const run = await f.ended(f.runner.queue(f.create("auto", { cliTools: true }), "schedule"));
+    assert.deepEqual([run.status, run.provider], ["succeeded", "antigravity"], run.error ?? "");
+    const notes = f.db.events(run.id).map((e) => e.text).join("\n");
+    assert.match(notes, /Claude CLI's own search tools.*Antigravity.*Nightshift's own tools instead/);
   });
 
   test("an old report is asked for again at most once, and what stays unknown is called that", async (t) => {

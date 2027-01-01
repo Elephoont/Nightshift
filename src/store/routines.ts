@@ -76,7 +76,7 @@ function parseGitHub(r: Reader): GitHubTrigger {
 export function parseRoutine(id: string, raw: unknown, instructions: string, dataDir: string): Routine {
   const r = new Reader(raw).known(
     "name", "schedule", "after", "afterWhen", "watch", "spare", "pc", "github", "web", "enabled", "ifMissed", "provider", "model", "folder", "changes", "permissions", "connections",
-    "githubManageRepo", "createRoutines", "updates", "starts", "limits", "notify", "createdBy", "approved",
+    "githubManageRepo", "createRoutines", "updates", "starts", "cliTools", "limits", "notify", "createdBy", "approved",
   );
   const connections = CONNECTIONS.map((c) => c.id);
   const wrong = r.list("connections").filter((s) => !connections.includes(s));
@@ -110,6 +110,7 @@ export function parseRoutine(id: string, raw: unknown, instructions: string, dat
     createRoutines: r.oneOf("createRoutines", ANSWERS, "refuse"),
     updates: r.oneOf("updates", ANSWERS, "refuse"),
     starts: r.list("starts"),
+    cliTools: r.bool("cliTools", false),
     limits: {
       minutes: l.number("minutes", 20, 1, 1440),
       toolCalls: l.number("toolCalls", 150, 1, 10_000),
@@ -219,8 +220,8 @@ export class Routines {
     const { id: _, instructions: __, ...settings } = parseRoutine(id, raw, instructions, this.#paths.data);
     writeFile(this.#at(id, "instructions.md"), instructions.trim() + "\n");
     // Only there if it's set, because versions from before this setting can't read a file that has it.
-    const { provider, githubManageRepo, ...others } = settings;
-    writeFile(this.#at(id, "routine.yaml"), stringify({ ...others, ...(provider && { provider }), ...(githubManageRepo && { githubManageRepo }) }));
+    const { provider, githubManageRepo, cliTools, ...others } = settings;
+    writeFile(this.#at(id, "routine.yaml"), stringify({ ...others, ...(provider && { provider }), ...(githubManageRepo && { githubManageRepo }), ...(cliTools && { cliTools }) }));
     return { id, instructions: instructions.trim(), ...settings };
   }
 

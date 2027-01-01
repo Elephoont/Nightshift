@@ -580,6 +580,7 @@ const RulesSummary = ({ r, r: { permissions: p } }) => html`<div class="card">
   <${MatchRules} title="Websites" other="Any other website" rules=${p.sites} otherwise=${p.otherSites} />
   ${r.connections.length ? html`<p class="small">Can also use: ${connections.filter((c) => r.connections.includes(c.id)).map((c) => c.label.replace(/^[A-Z]/, (l) => l.toLowerCase())).join(", ")}.</p>` : null}
   ${r.connections.includes("github-manage") && r.githubManageRepo ? html`<p class="small">GitHub repository <code>${r.githubManageRepo}</code></p>` : null}
+  ${r.cliTools ? html`<p class="small">Claude's own search tools: on (Grep, Glob, and WebSearch where website rules allow). Only counts on Claude.</p>` : null}
   ${r.folder !== "sandbox" && canChange(p) ? html`<p class="small">Its changes: ${CHANGES[r.changes][0].replace(/^[A-Z]/, (l) => l.toLowerCase())}.</p>` : null}
   <p class="small">Can create other routines: ${CREATING[r.createRoutines].toLowerCase().replace(" i ", " you ")}.</p>
   ${r.updates !== "refuse" ? html`<p class="small">Can update Nightshift itself: ${{ ask: "yes, but you approve each update", allow: "yes, without asking you" }[r.updates]}.</p>` : null}
@@ -657,7 +658,7 @@ const Copy = ({ text, label }) => html`<div class="copy"><span class="small soft
 
 const BLANK = {
   name: "", instructions: "", schedule: null, after: null, afterWhen: "finished", watch: null, spare: null, pc: null, github: null, web: false, enabled: true, ifMissed: "run-once", provider: null, model: null, folder: "sandbox", changes: "ask",
-  permissions: { ...STARTS[0][1], files: [], commands: [], sites: [] }, connections: [], githubManageRepo: null, createRoutines: "ask", updates: "refuse", starts: [],
+  permissions: { ...STARTS[0][1], files: [], commands: [], sites: [] }, connections: [], githubManageRepo: null, createRoutines: "ask", updates: "refuse", starts: [], cliTools: false,
   limits: { minutes: 20, toolCalls: 150, tokens: 2000000, approvalMinutes: 60 }, notify: "only-if-needed",
 };
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -716,7 +717,7 @@ function RoutineForm({ id, initial, state, draft }) {
       pc: f.onPc ? { ...f.pc, program: ["close", "crash"].includes(f.pc.event) ? f.pc.program.trim() || null : null } : null, github: f.onGitHub ? f.github : null, spare: f.onSpare ? f.spare : null, web: f.web,
       watch: f.watching ? { folder: f.watch.folder.trim() || null, files: f.watch.files.trim() || null, gapMinutes: f.watch.gapMinutes } : null, ifMissed: f.ifMissed,
       provider: f.provider || null, model: f.model || null, folder: f.own ? f.path : "sandbox", changes: f.changes, notify: f.notify, limits: f.limits,
-      connections: f.connections, githubManageRepo: f.connections.includes("github-manage") ? f.githubManageRepo?.trim() || null : null, createRoutines: f.createRoutines, updates: f.updates, starts: f.starts.filter((s) => others.some((r) => r.id === s)),
+      connections: f.connections, githubManageRepo: f.connections.includes("github-manage") ? f.githubManageRepo?.trim() || null : null, createRoutines: f.createRoutines, updates: f.updates, starts: f.starts.filter((s) => others.some((r) => r.id === s)), cliTools: f.cliTools,
       permissions: { ...f.permissions, files: f.permissions.files.filter((r) => r.path.trim()), commands: f.permissions.commands.filter((r) => r.match.trim()), sites: f.permissions.sites.filter((r) => r.match.trim()) },
     };
     const missing = [f.when.kind === "custom" && !body.schedule && "Enter a cron expression, or pick another schedule.", f.own && !f.path.trim() && "Enter the folder it should work in."].filter(Boolean);
@@ -789,6 +790,8 @@ function RoutineForm({ id, initial, state, draft }) {
         <p style=${{ margin: "18px 0 4px" }}>What else can it use?</p>
         ${state.connections.map(({ id: key, label, hint }) => html`<${Check} checked=${f.connections.includes(key)} set=${(on) => set({ connections: on ? [...f.connections, key] : f.connections.filter((s) => s !== key) })} label=${label} hint=${hint} />`)}
         ${f.connections.includes("github-manage") && html`<${Field} label="GitHub repository" hint="Enter owner/repository. This connection also needs GitHub repository management enabled in Settings."><input ...${text("githubManageRepo")} placeholder="owner/repository" /><//>`}
+        <p style=${{ margin: "18px 0 4px" }}>The CLI's own tools</p>
+        <${Check} checked=${f.cliTools} set=${(cliTools) => set({ cliTools })} label="Let Claude runs use Grep, Glob and WebSearch" hint=${html`Adds Claude Code's built-in search alongside Nightshift's own, still checked by your rules and logged. Searches are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let it read, or a link to one.<br />WebSearch sends search words to Anthropic, counts toward your Claude plan, and follows your website rules (Any other website must be allowed or ask me, or pass matching allowed_domains).<br />Only counts on Claude for now. Automatic runs that go to another provider use Nightshift's own tools instead and say so in the log.`} />
         <div style=${{ marginTop: "18px" }}><${Field} label="Can it create other routines?" hint="They work in the same folder and never get more access than this one has."><select value=${f.createRoutines} onChange=${(e) => set({ createRoutines: e.target.value })}>${Object.entries(CREATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//></div>
         <${Field} label="Can it update Nightshift itself?" hint="It installs what's in Nightshift's source folder, so give it a rule that lets it change files there. Routines it creates can't do this."><select value=${f.updates} onChange=${(e) => set({ updates: e.target.value })}>${Object.entries(UPDATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
         ${f.updates === "allow" && html`<div class="note">This gives it full control. New code runs with everything your Windows account can do, and it can change Nightshift's own rules, also the ones on this page. Nightshift runs the tests first and goes back if the new version doesn't start, but it can't notice every mistake.</div>`}
@@ -896,7 +899,7 @@ function LogEntry({ e }) {
     let hint = "";
     if (e.kind === "tool") {
       const input = JSON.parse(e.detail) ?? {};
-      hint = [input.commands, input.command, input.file_path, input.url, input.name, input.files?.map?.((f) => f.path), input.path, input.requests?.map?.((q) => q.url), input.text, input.folder, input.pattern, input.note, input.headline, e.text === "Agent" && input.description].flat().filter(Boolean).join(", ");
+      hint = [input.commands, input.command, input.file_path, input.url, input.query, input.name, input.files?.map?.((f) => f.path), input.path, input.requests?.map?.((q) => q.url), input.text, input.folder, input.pattern, input.note, input.headline, e.text === "Agent" && input.description].flat().filter(Boolean).join(", ");
     }
     body = html`<details><summary class="is-${e.kind}">${e.text}${hint && html` <span class="soft">${hint.slice(0, 160)}</span>`}</summary><pre>${e.detail}</pre></details>`;
   } else body = html`<span class="is-${e.kind}">${e.text}</span>`;

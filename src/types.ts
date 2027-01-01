@@ -148,6 +148,8 @@ export interface Routine {
   updates: Answer;
   /** Ids of the routines its agent may start whenever it wants. */
   starts: string[];
+  /** Whether Claude runs and their subagents may also use Grep, Glob and WebSearch. Off unless turned on. */
+  cliTools: boolean;
   limits: Limits;
   notify: Notify;
   /** The routine whose agent created this one, or null if you did. */

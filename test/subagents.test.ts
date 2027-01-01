@@ -192,6 +192,10 @@ test("only a run that has them is told about subagents", () => {
   const told = buildSubagent(ctx({ original: "C:\\original" }));
   assert.ok(told.includes(work) && told.includes("C:\\original"));
   assert.doesNotMatch(told, /finish_run|add_memory|ask_user/);
+  assert.doesNotMatch(told, /`Grep`|`Glob`|`WebSearch`/);
+  const native = buildSubagent(ctx({ cliTools: true, permissions: permissions({ otherSites: "allow" }) }));
+  assert.match(native, /`Grep`, `Glob` and `WebSearch`/);
+  assert.match(buildSubagent(ctx({ cliTools: true, permissions: permissions() })), /WebSearch.*refuse every site/);
 });
 
 test("the log says who did what, and the overview for other routines leaves out the names", () => {

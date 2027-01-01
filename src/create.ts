@@ -53,6 +53,7 @@ export function childOf(creator: Routine, wanted: Wanted): Omit<Routine, "id" | 
     createRoutines: "refuse", // so they can't multiply
     updates: "refuse", // you give that to one routine, not to whatever it makes
     starts: [], // and the same goes for this
+    cliTools: false, // turning on the CLI's own tools is wider access
     createdBy: id,
     approved: creator.createRoutines === "allow",
   };

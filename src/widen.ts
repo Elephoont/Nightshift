@@ -83,6 +83,7 @@ export function wider(was: Placed, now: Placed): string[] {
   if (looser(b.createRoutines, a.createRoutines)) found.push(`It may create other routines, ${HOW[b.createRoutines]}`);
   if (looser(b.updates, a.updates)) found.push(`It may update Nightshift itself, ${HOW[b.updates]}`);
   for (const id of b.starts) if (!a.starts.includes(id)) found.push(`It may start the routine "${id}"`);
+  if (b.cliTools && !a.cliTools) found.push("It may use the Claude CLI's own search (Grep, Glob) and web search (WebSearch)");
   if (b.web && !a.web) found.push("Other programs can start it through a web address");
   if (b.github?.from === "anyone" && a.github?.from !== "anyone") found.push("It reads what strangers write in a GitHub repository");
   return found;

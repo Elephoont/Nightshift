@@ -482,11 +482,11 @@ Nightshift reads a command the way Windows PowerShell does:
 
 A few things are fixed:
 
-- Nightshift's own data and the code that's running can't be changed by a routine, and the data can't be read either. The only ways around that are the ones you turn on: the connections for history and logs, and [updating](#updating-from-inside-nightshift). Neither can the file with your Claude sign-in.
+- Nightshift's own data and the code that's running can't be changed by a routine, and the data can't be read either. The only ways around that are the ones you turn on: the connections for history and logs, and [updating](#updating-from-inside-nightshift). Neither can your Claude, Codex or Antigravity sign-ins.
 - Changing files in `.git`, `.vscode`, `.claude` and similar folders needs a rule that names that folder, because those files can make other programs run code.
 - The same goes for `.npmrc`, because it decides where npm connects.
 - Network shares need a rule that names them.
-- Claude's own search and web search are switched off, because neither can be held to these rules. Routines get a file list and search that follow your rules instead.
+- Claude's own search (`Grep`, `Glob`) and web search (`WebSearch`) are off by default. Routines get Nightshift's own file list and search that follow your rules instead. If you turn on **Let Claude runs use Grep, Glob and WebSearch** under a routine's settings, Claude runs and their subagents get those too, still checked by your rules and logged. Searches are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let the routine read (including file name rules), or a link to one. `WebSearch` sends search words to Anthropic, counts toward your Claude plan, and follows your website rules (`allowed_domains` or **Any other website**). It only counts on Claude for now; Automatic runs that go to another provider use Nightshift's own tools instead and say so in the log.
 
 ### What they don't cover
 

@@ -403,3 +403,82 @@ test("file name patterns", () => {
   for (const [glob, name] of [["*.ts", "a.ts"], ["src/**/*.ts", "src/x/y/a.ts"], ["src/**/*.ts", "src/a.ts"], ["*.{ts,js}", "a.js"], ["{a*,b?}.txt", "abc.txt"], ["{a}.txt", "{a}.txt"], ["a+(b).txt", "a+(b).txt"]]) assert.ok(fits(glob, name), `${glob} ${name}`);
   for (const [glob, name] of [["*.ts", "a.tsx"], ["*.ts", "x/a.ts"], ["*.{ts,js}", "a.css"], ["{a*,b?}.txt", "b.txt"], ["a.txt", "axtxt"]]) assert.ok(!fits(glob, name), `${glob} ${name}`);
 });
+
+test("native Claude search tools respect read rules, protected places, links, name rules and website rules", () => {
+  const clean = path.join(root, "clean-search");
+  const cleanSub = path.join(clean, "sub");
+  const withEnv = path.join(root, "env-search");
+  const withLink = path.join(root, "link-search");
+  const allowedLink = path.join(root, "allowed-link-search");
+  const linkedTarget = path.join(root, "linked-target");
+  for (const d of [cleanSub, withEnv, withLink, allowedLink, linkedTarget]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(cleanSub, "ok.ts"), "hello");
+  fs.writeFileSync(path.join(withEnv, "ok.txt"), "hi");
+  fs.writeFileSync(path.join(withEnv, ".env"), "SECRET");
+  fs.writeFileSync(path.join(withLink, "ok.txt"), "hi");
+  fs.symlinkSync(other, path.join(withLink, "escape"), "junction");
+  fs.writeFileSync(path.join(linkedTarget, ".env"), "SECRET");
+  fs.symlinkSync(linkedTarget, path.join(allowedLink, "inside"), "junction");
+  const fakeSignIn = path.join(root, "home", ".gemini");
+  fs.mkdirSync(fakeSignIn, { recursive: true });
+
+  const c = ctx(
+    { files: files([clean, "allow"], [withEnv, "allow"], [withLink, "allow"], [allowedLink, "allow"], [linkedTarget, "allow"], [".env*", "refuse"], ["secrets", "refuse"]), sites: allowing("docs.example.com"), otherSites: "refuse" },
+    { cliTools: true, forbidden: [data, fakeSignIn] },
+  );
+  // Allowed folder and single file with no hidden entries
+  is("allow", { tool: "Glob", input: { pattern: "**/*.ts", path: clean } }, c);
+  is("allow", { tool: "Grep", input: { pattern: "hello", path: cleanSub, glob: "*.ts", output_mode: "content", "-n": true, "-i": true, "-o": true, head_limit: 10 } }, c);
+  is("allow", { tool: "Grep", input: { pattern: "hello", path: path.join(cleanSub, "ok.ts") } }, c);
+  // Refused folder, parent of protected data/sign-in, original copy parent, link, name rule, escaping pattern, and hidden subfolder
+  for (const bad of [
+    { tool: "Grep", input: { pattern: "x", path: other } },
+    { tool: "Glob", input: { pattern: "*", path: path.dirname(fakeSignIn) } },
+    { tool: "Grep", input: { pattern: "x", path: root } },
+    { tool: "Glob", input: { pattern: "*", path: path.join(folder, "link") } },
+    { tool: "Grep", input: { pattern: "x", path: withLink } },
+    { tool: "Grep", input: { pattern: "x", path: allowedLink } },
+    { tool: "Grep", input: { pattern: "x", path: withEnv } },
+    { tool: "Glob", input: { pattern: "*", path: folder } },
+    { tool: "Glob", input: { pattern: "../other/*.txt", path: clean } },
+    { tool: "Glob", input: { pattern: path.join(clean, "*.ts") } },
+    { tool: "Glob", input: { pattern: "{../other,sub}/*.ts", path: clean } },
+    { tool: "Grep", input: { pattern: "x", path: clean, glob: "../other/*.txt" } },
+    { tool: "Grep", input: { pattern: "x", path: withEnv } },
+  ]) is("refuse", bad, c);
+  const envReason = decide({ tool: "Grep", input: { pattern: "x", path: withEnv } }, c).reason;
+  assert.match(envReason, /search_files/);
+  assert.doesNotMatch(envReason, /\.env|SECRET/);
+  // Protected parent stays refused even when elsewhere.read is ask or allow
+  is("refuse", { tool: "Grep", input: { pattern: "x", path: path.dirname(fakeSignIn) } }, ctx(ANYTHING, { cliTools: true, forbidden: [data, fakeSignIn] }));
+  is("refuse", { tool: "Grep", input: { pattern: "x", path: path.dirname(fakeSignIn) } }, ctx(ASK, { cliTools: true, forbidden: [data, fakeSignIn] }));
+  // Copy original folder is also protected
+  is("refuse", { tool: "Grep", input: { pattern: "x", path: root } }, ctx({ ...ANYTHING }, { cliTools: true, original: other }));
+  // Single file with full-path exception works even when name rule exists
+  const withException = ctx({ files: files([withEnv, "allow"], [".env*", "refuse"], [path.join(withEnv, ".env"), "allow"]) }, { cliTools: true });
+  is("allow", { tool: "Grep", input: { pattern: "SECRET", path: withEnv } }, withException);
+  // Ask rule on a clean folder asks; subfolder ask rule refuses above and asks directly; name rule inside ask folder refuses
+  const askClean = ctx({ files: files([clean, "ask"], [cleanSub, "ask"]) }, { cliTools: true });
+  is("ask", { tool: "Glob", input: { pattern: "*", path: cleanSub } }, askClean);
+  is("refuse", { tool: "Grep", input: { pattern: "x", path: folder } }, ctx({ files: files(["sub", "ask"]) }, { cliTools: true }));
+  is("refuse", { tool: "Grep", input: { pattern: "x", path: withEnv } }, ctx({ files: files([withEnv, "ask"], [".env*", "ask"]) }, { cliTools: true }));
+  // Unknown input field fails closed
+  is("ask", { tool: "Grep", input: { pattern: "x", path: clean, unknown_opt: true } }, ctx(ANYTHING, { cliTools: true }));
+  is("ask", { tool: "Glob", input: { pattern: "*", path: clean, follow: true } }, ctx(ANYTHING, { cliTools: true }));
+  // WebSearch follows website rules
+  is("refuse", { tool: "WebSearch", input: { query: "test" } }, c);
+  is("allow", { tool: "WebSearch", input: { query: "test", allowed_domains: ["docs.example.com"] } }, c);
+  is("refuse", { tool: "WebSearch", input: { query: "test", allowed_domains: ["evil.example"] } }, c);
+  is("refuse", { tool: "WebSearch", input: { query: "test", allowed_domains: ["docs.example.com"], blocked_domains: ["evil.example"] } }, c);
+  is("refuse", { tool: "WebSearch", input: { query: "test", allowed_domains: ["https://docs.example.com"] } }, c);
+  is("ask", { tool: "WebSearch", input: { query: "test" } }, ctx({ otherSites: "ask" }, { cliTools: true }));
+  is("allow", { tool: "WebSearch", input: { query: "test" } }, ctx({ otherSites: "allow" }, { cliTools: true }));
+  // Off by default
+  is("refuse", { tool: "Grep", input: { pattern: "x", path: clean } }, ctx(ANYTHING));
+  is("refuse", { tool: "Glob", input: { pattern: "*", path: clean } }, ctx(ANYTHING));
+  is("refuse", { tool: "WebSearch", input: { query: "test" } }, ctx(ANYTHING));
+  // Always allow isn't offered for native search tools
+  assert.equal(alwaysAllow({ tool: "Grep", input: { pattern: "x", path: cleanSub } }, askClean), null);
+  assert.equal(alwaysAllow({ tool: "Glob", input: { pattern: "*", path: cleanSub } }, askClean), null);
+  assert.equal(alwaysAllow({ tool: "WebSearch", input: { query: "test" } }, ctx({ otherSites: "ask" }, { cliTools: true })), null);
+});

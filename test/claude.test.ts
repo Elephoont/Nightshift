@@ -231,3 +231,101 @@ test("one waiting for you doesn't hold up the next, and the daily limit stops th
   assert.deepEqual([over.status, over.error, mine("Over").length], ["limit", "Your routines have reached your limit of 100 tokens for today.", 0]);
   assert.ok(!/error/i.test(app.output()), app.output());
 });
+
+test("cliTools enables Claude's Grep, Glob and WebSearch under Nightshift's rules, ask inbox and subagents", { skip, timeout: 300_000 }, async () => {
+  await app.api("PUT", "/claude", { model: "big-model", runsAtOnce: 5, dailyTokens: 0 });
+  const clean = path.join(root, "cli-clean");
+  const cleanSub = path.join(clean, "sub");
+  const dirty = path.join(root, "cli-dirty");
+  const asked = path.join(root, "cli-asked");
+  for (const d of [cleanSub, dirty, asked]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(cleanSub, "match.txt"), "CLI-NEEDLE");
+  fs.writeFileSync(path.join(dirty, "ok.txt"), "hi");
+  fs.writeFileSync(path.join(dirty, ".env"), "HIDDEN-ENV");
+  fs.writeFileSync(path.join(asked, "ask.txt"), "ASK-NEEDLE");
+  const linked = path.join(root, "cli-linked");
+  fs.mkdirSync(linked, { recursive: true });
+  fs.symlinkSync(data, path.join(linked, "escape"), "junction");
+
+  const rules = permissions({
+    ownFolder: { read: "allow", change: "refuse" },
+    files: [
+      { path: ".env*", read: "refuse", change: "refuse" },
+      { path: dirty, read: "allow", change: "refuse" },
+      { path: linked, read: "allow", change: "refuse" },
+      { path: asked, read: "ask", change: "refuse" },
+    ],
+    otherSites: "ask",
+  });
+  const sub = (name: string, input: object) => `<<tool:${name} ${JSON.stringify(input)}>>`;
+  const steps = [
+    tool("Glob", { pattern: "**/*.txt", path: clean }),
+    tool("Grep", { pattern: "CLI-NEEDLE", path: clean, output_mode: "content" }),
+    tool("Grep", { pattern: "HIDDEN", path: dirty }),
+    tool("Grep", { pattern: "x", path: root }),
+    tool("Glob", { pattern: "*", path: linked }),
+    tool("Grep", { pattern: "ASK-NEEDLE", path: asked, output_mode: "content" }),
+    tool("WebSearch", { query: "nightshift test" }),
+    tool("Agent", { description: "Helper", subagent_type: "helper", prompt: `MARK-CLI-SUB ${sub("Grep", { pattern: "CLI-NEEDLE", path: cleanSub, output_mode: "content" })} ${sub("Grep", { pattern: "x", path: root })} <<say:SUB-DONE>>` }),
+    "[[say:all done]]",
+  ];
+  const id = await create("Native", steps.join(" "), { folder: clean, cliTools: true, permissions: rules });
+  const { id: runId } = await app.api("POST", `/routines/${id}/run`);
+  const waitAsk = (what: string, match: (i: any) => boolean) =>
+    until(what, async () => {
+      const s = await app.api("GET", "/state");
+      const found = s.inbox.find((i: any) => i.runId === runId && i.answer === "pending" && match(i));
+      if (found) return found;
+      const done = s.runs.find((r: any) => r.id === runId && r.endedAt);
+      if (done) {
+        const full = await app.api("GET", `/runs/${runId}`);
+        throw new Error(`Run ended before ${what}: ${JSON.stringify({ status: full.status, error: full.error, events: full.events.map((e: any) => [e.kind, e.text, e.agent]), inbox: s.inbox.filter((i: any) => i.runId === runId) })}`);
+      }
+      return null;
+    });
+  const grepAsk = await waitAsk("Grep ask", (i) => i.title.includes("read a file"));
+  assert.equal(grepAsk.always, null);
+  await app.api("POST", `/inbox/${grepAsk.id}/answer`, { allow: true });
+  const webAsk = await waitAsk("WebSearch ask", (i) => i.title.includes("search the web"));
+  assert.equal(webAsk.always, null);
+  assert.match(webAsk.body, /nightshift test/);
+  await app.api("POST", `/inbox/${webAsk.id}/answer`, { allow: false });
+
+  const run = await app.ended(runId);
+  assert.equal(run.status, "succeeded", JSON.stringify(run));
+  const offered = mine("Native")[0].tools.map((t) => t.name).filter((n) => !n.startsWith("mcp__nightshift__")).sort();
+  assert.deepEqual(offered, ["Agent", "Glob", "Grep", "Read", "WebFetch", "WebSearch"]);
+  const subReq = api.requests.find((r) => !r.userText.includes("Routine: ") && r.userText.includes("MARK-CLI-SUB"));
+  assert.ok(subReq, "subagent ran");
+  assert.deepEqual(subReq.tools.map((t) => t.name).sort(), ["Glob", "Grep", "Read", "WebFetch", "WebSearch", "mcp__nightshift__list_files", "mcp__nightshift__search_files"]);
+  // Verify the live schemas sent by Claude Code match policy.ts keys (fails if CLI adds an unexpected parameter)
+  const expectedKeys: Record<string, string[]> = {
+    Glob: ["pattern", "path"],
+    Grep: ["pattern", "path", "glob", "output_mode", "-B", "-A", "-C", "context", "-n", "-i", "-o", "type", "head_limit", "offset", "multiline"],
+    WebSearch: ["query", "allowed_domains", "blocked_domains"],
+  };
+  for (const [name, known] of Object.entries(expectedKeys)) {
+    const schema = mine("Native")[0].tools.find((t) => t.name === name)?.schema as { properties?: Record<string, unknown> } | undefined;
+    assert.ok(schema?.properties, `${name} schema present`);
+    const extra = Object.keys(schema.properties).filter((k) => !known.includes(k));
+    assert.deepEqual(extra, [], `${name} has keys policy.ts doesn't know: ${extra.join(", ")}`);
+  }
+  const out = results("Native");
+  assert.match(out, /CLI-NEEDLE/);
+  assert.match(out, /ASK-NEEDLE/);
+  assert.match(out, /match\.txt/);
+  assert.match(out, /search_files/);
+  assert.ok(!/HIDDEN-ENV/.test(JSON.stringify(api.requests)));
+  assert.ok(run.events.some((e: any) => e.kind === "tool" && e.text === "Grep" && !e.agent));
+  assert.ok(run.events.some((e: any) => e.kind === "tool" && e.text === "Glob" && !e.agent));
+  assert.ok(run.events.some((e: any) => e.kind === "tool" && e.text === "Grep" && e.agent === "Helper"));
+  assert.ok(run.events.some((e: any) => e.kind === "blocked" && e.agent === "Helper" && /Grep/.test(e.text)));
+  assert.ok(run.blocked >= 5, `expected blocked refusals, got ${run.blocked}`);
+
+  // When website rules refuse every site, WebSearch is omitted from offered tools and prompt
+  const offline = await app.run(await create("NativeOffline", `${tool("Glob", { pattern: "*.txt", path: cleanSub })} [[say:ok]]`, { folder: clean, cliTools: true, permissions: permissions() }));
+  assert.equal(offline.status, "succeeded", JSON.stringify(offline));
+  assert.deepEqual(mine("NativeOffline")[0].tools.map((t) => t.name).filter((n) => !n.startsWith("mcp__nightshift__")).sort(), ["Agent", "Glob", "Grep", "Read"]);
+  assert.doesNotMatch(mine("NativeOffline")[0].userText, /You may also use `Grep`, `Glob` and `WebSearch`/);
+  assert.match(mine("NativeOffline")[0].userText, /WebSearch.*refuse every site/);
+});
