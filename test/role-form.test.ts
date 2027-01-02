@@ -18,7 +18,7 @@ test("an installation that hasn't chosen yet says so, and saves what you choose"
   db.close();
   const app = await startApp(data);
   t.after(() => void app.child.kill());
-  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings`);
+  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings/updates`);
   const has = (what: string, expression: string) => until(what, () => page.look(expression).catch(() => null), 30_000);
   const label = (words: string) => `[...document.querySelectorAll("label")].find((l) => l.textContent.startsWith(${JSON.stringify(words)}))`;
   const change = (at: string, event: string, value: string) => page.look(`(() => { const i = ${at}; i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event(${JSON.stringify(event)}, { bubbles: true })); })()`);
@@ -82,7 +82,7 @@ test("the pull requests in line are shown with the reason, and can be taken out"
   db.close();
   const app = await startApp(data);
   t.after(() => void app.child.kill());
-  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings`);
+  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings/updates`);
   const text = "document.body.innerText";
   await until("the line", () => page.look(`${text}.includes("Pull requests in line")`).catch(() => null), 30_000);
   const all = await page.look(text) as string;
@@ -112,7 +112,7 @@ test("own changes, a release that waits for them and an older source folder are 
   db.close();
   const app = await startApp(data);
   t.after(() => void app.child.kill());
-  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings`);
+  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings/updates`);
   const button = (words: string) => `[...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(words)})`;
   const replace = button("Replace my changes with the release");
   await until("the release", () => page.look(`!!${replace} && document.body.textContent.includes("changes of your own in 1 file, merged")`).catch(() => null), 30_000);
@@ -159,7 +159,7 @@ test("a contributor from before there were forks is asked for it", { skip: exe ?
   db.close();
   const app = await startApp(data);
   t.after(() => void app.child.kill());
-  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings`);
+  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings/updates`);
   await until("the question", () => page.look(`document.body.textContent.includes("Your fork isn't saved yet")`).catch(() => null), 30_000);
   assert.deepEqual((await app.api("GET", "/update")).standing.role, "contributor");
 });

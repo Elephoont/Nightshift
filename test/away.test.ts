@@ -392,7 +392,7 @@ test("Settings has the switch and the minutes, and says whether you count as awa
     await mock.close();
   });
   await app.api("PUT", "/discord/token", { token: mock.token });
-  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings`);
+  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings/connections`);
   const has = (what: string, expression: string) => until(what, () => page.look(expression).catch(() => null), 30_000);
   const says = (text: string) => has(`it to say "${text}"`, `document.body.textContent.includes(${JSON.stringify(text)})`);
   const label = (words: string) => `[...document.querySelectorAll("label")].find((l) => l.querySelector("span")?.textContent === ${JSON.stringify(words)})`;

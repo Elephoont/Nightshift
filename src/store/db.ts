@@ -193,6 +193,22 @@ export class Db {
     return this.#all("SELECT * FROM runs ORDER BY createdAt DESC, rowid DESC LIMIT ?", limit).map(toRun);
   }
 
+  /** A page of the runs that fit, newest first, and how many fit in all. */
+  findRuns(f: { routineId?: string; statuses?: readonly string[]; provider?: string; from?: number; to?: number }, limit: number, offset: number): { runs: Run[]; total: number } {
+    const rules: [string, SQLInputValue[]][] = [];
+    if (f.routineId) rules.push(["routineId = ?", [f.routineId]]);
+    if (f.statuses) rules.push([`status IN (${f.statuses.map(() => "?").join(",")})`, [...f.statuses]]);
+    if (f.provider) rules.push(["provider = ?", [f.provider]]);
+    if (f.from !== undefined) rules.push(["createdAt >= ?", [f.from]]);
+    if (f.to !== undefined) rules.push(["createdAt < ?", [f.to]]);
+    const where = rules.length ? ` WHERE ${rules.map(([sql]) => sql).join(" AND ")}` : "";
+    const values = rules.flatMap(([, v]) => v);
+    return {
+      runs: this.#all(`SELECT * FROM runs${where} ORDER BY createdAt DESC, rowid DESC LIMIT ? OFFSET ?`, ...values, limit, offset).map(toRun),
+      total: this.#get<{ n: number }>(`SELECT COUNT(*) n FROM runs${where}`, ...values)!.n,
+    };
+  }
+
   activeRuns(): Run[] {
     return this.#all("SELECT * FROM runs WHERE status IN ('queued','running','waiting') ORDER BY createdAt, rowid").map(toRun);
   }

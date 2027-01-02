@@ -58,9 +58,14 @@ export async function openPage(t: TestContext, url: string) {
   const key = async (name: string) => {
     for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: name, code: name, windowsVirtualKeyCode: { Escape: 27, Enter: 13 }[name], ...(type === "keyDown" && name === "Enter" && { text: "\r" }) });
   };
+  /** A real click in the middle of something, which opens lists too. */
+  const click = async (selector: string) => {
+    const [x, y] = await look(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.scrollIntoViewIfNeeded(); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, ...(type !== "mouseMoved" && { button: "left", clickCount: 1 }) });
+  };
   /** A PNG of what's in view. */
   const picture = async (): Promise<Buffer> => Buffer.from((await send("Page.captureScreenshot")).data, "base64");
   await size(1280, 900);
   await send("Page.navigate", { url });
-  return { look, size, key, picture, child, close: bye };
+  return { look, size, key, click, picture, child, close: bye };
 }

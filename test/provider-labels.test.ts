@@ -48,7 +48,7 @@ test("routine form evaluates provider labels for new, edit and copy", () => {
     useRef: () => ({}),
     parseSchedule: () => ({ kind: "manual" }),
     modelsFor: () => [],
-    Field: "", Problems: "", Check: "", Choice: "", RulesEditor: "", ModelField: "",
+    Head: "", Field: "", Problems: "", Check: "", Choice: "", RulesEditor: "", ModelField: "",
     CREATING: {}, UPDATING: {},
     providerChoiceLabel, providerChoices,
   });
@@ -90,7 +90,10 @@ function component(name: string, bindings: Record<string, unknown>) {
     // No pictures here. What the page does with them is in pictures-page.
     usePictures: () => ({ list: [], ids: [], adding: false }), isOnlyPictures: () => false, bothWays: runInNewContext(bothWays![1]),
     Pictures: "Pictures", Previews: "Previews", AddPictures: "AddPictures",
-    ProviderLabel: "ProviderLabel", ...bindings,
+    ProviderLabel: "ProviderLabel",
+    // Shared pieces from kit.js and their neighbours. What they do on the page is in layout.
+    Head: "Head", Icon: "Icon", Tabs: "Tabs", Pager: "Pager", Folded: "Folded", Modal: "Modal", Finder: "Finder", RunLog: "RunLog", Problems: "Problems", Missing: "Missing",
+    useKept: (_key: string, start: string) => [start, () => {}], active: () => false, ...bindings,
   });
 }
 
@@ -156,8 +159,8 @@ test("the Runs page lists what waits, why and until when, and what can start ear
   const answer = waits({ waits: [{ ...wait, until: null, needsAnswer: true, canTry: false }] });
   assert.ok(answer.includes('href="#/inbox">Answer') && !answer.includes("Try now"));
   assert.equal(waits({ waits: [] }), null);
-  const runs = component("Runs", { Waits: "Waits", RunTable: "RunTable" });
-  assert.match(runs({ state: { runs: [], waits: [wait] } }), /<Waits waits=/);
+  const runs = component("Runs", { Waits: "Waits", RunTable: "RunTable", useData: () => [null], URLSearchParams, RUN_KINDS: [], PAGE: 50, providerChoices, providerInfo });
+  assert.match(runs({ state: { runs: [], routines: [], waits: [wait] } }), /<Waits waits=/);
 });
 
 test("web chat uses neutral composer copy and attributes each recorded turn", () => {

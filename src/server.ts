@@ -317,6 +317,20 @@ export function createServer(d: ServerDeps): Hono {
   });
 
   // Runs
+  /** What the Runs page can filter by. */
+  const RUN_KINDS: Record<string, string[]> = { working: ["queued", "running", "waiting"], finished: ["succeeded"], trouble: ["failed", "limit", "interrupted"], stopped: ["stopped"] };
+  app.get("/api/runs", (c) => {
+    const { routine, kind, provider, from, to, offset } = c.req.query();
+    const number = (name: string, text: string | undefined) => {
+      if (text === undefined) return undefined;
+      const n = Number(text);
+      if (!Number.isSafeInteger(n) || n < 0) throw new ValidationError([`"${name}" has to be a whole number.`]);
+      return n;
+    };
+    if (kind && !Object.hasOwn(RUN_KINDS, kind)) throw new ValidationError(["That isn't one of the results to filter by."]);
+    const found = d.db.findRuns({ routineId: routine, statuses: kind ? RUN_KINDS[kind] : undefined, provider, from: number("from", from), to: number("to", to) }, 50, number("offset", offset) ?? 0);
+    return c.json({ total: found.total, runs: found.runs.map(({ summary: _, ...run }) => run) });
+  });
   app.get("/api/runs/:id", (c) => {
     const run = d.db.run(c.req.param("id"));
     if (!run) throw missing("run");
@@ -483,6 +497,12 @@ export function createServer(d: ServerDeps): Hono {
   });
   app.post("/api/update/releases/retry", (c) => {
     d.updater.retryRelease();
+    return ok(c);
+  });
+  app.post("/api/update/releases/check", async (c) => {
+    const { install } = await body(c);
+    if (install !== undefined && typeof install !== "string") throw new ValidationError(["Say which version to install."]);
+    await d.updater.lookNow(install);
     return ok(c);
   });
   app.put("/api/update/development-handoff", async (c) => {
@@ -733,6 +753,7 @@ export function createServer(d: ServerDeps): Hono {
     "/schedule.js": "ui/schedule.js",
     "/chart.js": "ui/chart.js",
     "/providers.js": "ui/providers.js",
+    "/kit.js": "ui/kit.js",
     "/style.css": "ui/style.css",
     "/icon.svg": "ui/icon.svg",
     "/preact.js": "node_modules/htm/preact/standalone.module.js",

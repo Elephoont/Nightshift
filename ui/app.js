@@ -1,6 +1,7 @@
 import { html, render, useEffect, useRef, useState } from "/preact.js";
 import { Markdown } from "/markdown.js";
 import { DaysChart } from "/chart.js";
+import { dayName, Folded, grouped, hasUnsaved, Head, Hint, Icon, matches, Modal, Pager, SaveBar, Tabs, useKept, usePages, useUnsaved } from "/kit.js";
 import { AddPictures, isOnlyPictures, Pictures, Previews, usePictures } from "/pictures.js";
 import { providerChoiceLabel, providerChoices, providerInfo, runProvider } from "/providers.js";
 import { DAYS, describeStart, parseSchedule, toCron } from "/schedule.js";
@@ -219,14 +220,16 @@ function UpdateFiles({ id }) {
 
 const KINDS = { message: ["Message", ""], question: ["Question", ""], update: ["Update", ""], report: ["Report", ""], brief: ["Brief", ""], problem: ["Problem", "failed"], approval: ["Permission", ""], proposal: ["New routine", ""], changes: ["Changes to review", ""], server: ["Another PC", ""], idea: ["Idea", ""] };
 
-function InboxItem({ item, exists, provider = item.provider }) {
-  const [open, setOpen] = useState(item.answer === "pending");
+/** With "full" it's open beside the list, and with "picked" you chose it there, so it counts as read. */
+function InboxItem({ item, exists, full, picked, provider = item.provider }) {
+  const [open, setOpen] = useState(full || item.answer === "pending");
   const [busy, setBusy] = useState(false);
   const pending = item.answer === "pending";
   const toggle = () => {
     setOpen(!open);
     if (!open && !item.readAt && !pending) act("POST", `/inbox/${item.id}/read`);
   };
+  useEffect(() => void (picked && !item.readAt && !pending && act("POST", `/inbox/${item.id}/read`)), [pending, picked]);
   const answer = async (allow, always = false) => {
     setBusy(true);
     await act("POST", `/inbox/${item.id}/answer`, { allow, always });
@@ -250,10 +253,10 @@ function InboxItem({ item, exists, provider = item.provider }) {
     ? { allowed: "You approved this", denied: "You turned this down" }[item.answer]
     : { allowed: "You allowed this", denied: "You refused this", expired: "Not answered in time, so it was refused" }[item.answer];
   const [label, tone] = KINDS[item.kind];
-  return html`<article class="card ${pending ? "approval" : ""} ${item.readAt || pending ? "" : "unread"}">
+  return html`<article class="card ${pending ? "approval" : ""} ${item.readAt || pending || full ? "" : "unread"}">
     <div class="item">
       <div>
-        <button class="title" aria-expanded=${open} onClick=${toggle}>${item.title}</button>
+        ${full ? html`<h2 class="title">${item.title}</h2>` : html`<button class="title" aria-expanded=${open} onClick=${toggle}>${item.title}</button>`}
         <div class="small soft">${["report", "message"].includes(item.kind) || changes ? `${item.routineName}, ` : ""}${when(item.at)}${item.runId && html` · <${ProviderLabel} provider=${provider} />`}${past ? `. ${past}.` : ""}</div>
       </div>
       <span class="status ${pending ? "waiting" : tone}">${label}</span>
@@ -271,7 +274,7 @@ function InboxItem({ item, exists, provider = item.provider }) {
         <div class="row"><button class="main" disabled=${busy} onClick=${() => answer(true)}>Approve</button><button disabled=${busy} onClick=${() => answer(false)}>Turn down</button></div>`}
       ${pending && item.kind === "approval" && html`<div class="row"><button class="main" disabled=${busy} onClick=${() => answer(true)}>Allow once</button>${item.always && html`<button disabled=${busy} onClick=${() => answer(true, true)}>Always allow</button>`}<button disabled=${busy} onClick=${() => answer(false)}>Refuse</button></div>
         ${item.always && html`<small class="hint">Always allow adds a rule to this routine for: <code>${item.always}</code></small>`}`}
-      ${item.runId && html`<p class="small"><a href="#/runs/${item.runId}">See the full run</a></p>`}
+      ${item.runId && !full && html`<p class="small"><a href="#/runs/${item.runId}">See the full run</a></p>`}
       ${exists && ["report", "problem", "changes", "message"].includes(item.kind) && html`<${ReplyBox} routineId=${item.routineId} runId=${item.runId} about=${item.title} />`}
     </div>`}
   </article>`;
@@ -280,7 +283,7 @@ function InboxItem({ item, exists, provider = item.provider }) {
 /** Shown until a first run has happened. */
 function FirstSteps({ state }) {
   const steps = [
-    [state.claude.account.signedIn === true, "Sign in to Claude", "Your routines run on your own Claude plan, through the Claude CLI.", "#/settings"],
+    [state.claude.account.signedIn === true, "Sign in to Claude", "Your routines run on your own Claude plan, through the Claude CLI.", "#/settings/providers"],
     [state.routines.length > 0, "Create a routine", "Start from a ready-made one that only reads, or write your own.", "#/routines/new"],
     [state.runs.length > 0, "Run it once", "Press Run now on its page and watch what it does.", state.routines.length ? `#/routines/${state.routines[0].id}` : "#/routines"],
   ];
@@ -290,13 +293,76 @@ function FirstSteps({ state }) {
     <p class="small soft">Routines only run while Nightshift does. Under <a href="#/settings">Settings</a> you can have it start when you sign in to Windows.</p>`;
 }
 
-function Inbox({ state }) {
-  const unread = state.inbox.some((i) => !i.readAt && i.answer !== "pending");
-  return html`<div class="head"><h1>Inbox</h1>${unread && html`<button onClick=${() => act("POST", "/inbox/read-all")}>Mark all as read</button>`}</div>
-    ${state.inbox.length
-      ? state.inbox.map((i) => html`<${InboxItem} key=${i.id} item=${i} exists=${state.routines.some((r) => r.id === i.routineId)} />`)
-      : html`<div class="empty"><p>Nothing here yet. Reports, problems and permission requests from your routines show up here.</p></div>`}
+const INBOX_TABS = [
+  ["all", "All", () => true],
+  ["needs", "Needs you", (i) => i.answer === "pending"],
+  ["unread", "Unread", (i) => !i.readAt && i.answer !== "pending"],
+  ["reports", "Reports", (i) => ["report", "brief", "message"].includes(i.kind)],
+  ["problems", "Problems", (i) => i.kind === "problem"],
+];
+
+/** The start of a message as plain words, to go under its title in the list. */
+const preview = (body) => body.slice(0, 400).replace(/```|[#*`>|]|^\s*[-+] /gm, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim().slice(0, 200);
+
+/** What goes with a message: a reply, the run it came from and its routine. Beside it if there's room, and under it otherwise. */
+function InboxSide({ item, state }) {
+  const [run] = useData(item.runId ? `/runs/${item.runId}` : "/runs?offset=0");
+  const [edits] = useData(item.runId ? `/runs/${item.runId}/edits` : "/runs?offset=0");
+  const r = item.runId ? run : null;
+  const files = item.runId ? (edits?.files ?? []) : [];
+  const routine = state.routines.find((x) => x.id === item.routineId);
+  const earlier = state.inbox.filter((i) => i.routineId && i.routineId === item.routineId && i !== item).slice(0, 6);
+  return html`<aside class="beside" aria-label="About this message">
+    ${routine && ["report", "problem", "changes", "message"].includes(item.kind) && html`<section class="card"><h3>Reply</h3><${ReplyBox} routineId=${item.routineId} runId=${item.runId} about=${item.title} /></section>`}
+    ${r && html`<section class="card"><div class="head"><h3>The run</h3><${Status} run=${r} /></div><dl>
+      <dt>Why it ran</dt><dd>${TRIGGER[r.trigger]}</dd>
+      <dt>Started</dt><dd>${when(r.createdAt)}</dd>
+      <dt>Took</dt><dd>${took(r)}</dd>
+      <dt>Tokens</dt><dd>${spent(r)}</dd>
+      <dt>Tool calls</dt><dd>${r.toolCalls}${r.blocked ? `, ${r.blocked} refused` : ""}</dd></dl>
+      ${files.length > 0 && html`<h3>Files it changed</h3>${files.slice(0, 8).map((f) => html`<div class="small" key=${f.path}><code>${f.path}</code> <span class="soft">${MADE[f.kind]}</span></div>`)}${files.length > 8 && html`<p class="small soft">And ${files.length - 8} more.</p>`}`}
+      <p class="small"><a href="#/runs/${r.id}">See the full run</a></p></section>`}
+    ${routine && html`<section class="card"><div class="head"><h3><a href="#/routines/${routine.id}">${routine.name}</a></h3>${routine.approved && !routine.problems.length && !(routine.lastRun && active(routine.lastRun)) && html`<button onClick=${() => startRun(routine.id)}>Run now</button>`}</div>
+      <p class="small soft">${routine.problems.length ? "Its settings need fixing." : html`${describeStart(routine)}${routine.nextRun && !routine.paused ? `. Next: ${when(routine.nextRun)}` : ""}`}</p>
+      ${earlier.length > 0 && html`<h3>More from this routine</h3>${earlier.map((i) => html`<a key=${i.id} class="line ${i.readAt || i.answer === "pending" ? "" : "new"}" href="#/inbox/${i.id}"><span class="title">${i.title}</span><span class="small soft">${when(i.at)}</span></a>`)}`}</section>`}
+  </aside>`;
+}
+
+/** A list, what you picked from it, and what goes with that. On a narrow page it's the list or the rest, by the address. */
+function Inbox({ state, id }) {
+  const [tab, setTab] = useState("all");
+  const [find, setFind] = useState("");
+  const [by, setBy] = useKept("inbox by", "date");
+  const shown = state.inbox.filter((i) => INBOX_TABS.find(([t]) => t === tab)[2](i) && matches(find, i.title, i.routineName, i.body));
+  const [page, pager] = usePages(shown, 25, `${tab} ${find}`);
+  const item = id ? state.inbox.find((i) => String(i.id) === id) : shown.find((i) => i.answer === "pending") ?? shown[0]; // the newest one is there to read, but only counts as read once you pick it
+  const row = (i) => {
+    const pending = i.answer === "pending";
+    return html`<a key=${i.id} class="line ${pending ? "pending" : i.readAt ? "" : "new"}" href="#/inbox/${i.id}" aria-current=${i === item ? "true" : undefined}>
+      <span class="title">${i.title}</span><span class="status ${pending ? "waiting" : KINDS[i.kind][1]}">${pending ? "Needs you" : KINDS[i.kind][0]}</span>
+      <span class="small soft">${i.routineName ? `${i.routineName}, ` : ""}${when(i.at)}</span>
+      <span class="small soft preview">${preview(i.body)}</span></a>`;
+  };
+  const unread = state.inbox.some(INBOX_TABS[2][2]);
+  if (!state.inbox.length) return html`<${Head} title="Inbox" />
+    <div class="empty"><p>Nothing here yet. Reports, problems and permission requests from your routines show up here.</p></div>
     ${!state.runs.length && html`<${FirstSteps} state=${state} />`}`;
+  return html`<${Head} title="Inbox">${unread && html`<button onClick=${() => act("POST", "/inbox/read-all")}>Mark all as read</button>`}<//>
+  <div class="split mail ${id ? "picked" : ""}">
+    <div class="list">
+      <${Tabs} label="Show" now=${tab} set=${setTab} tabs=${INBOX_TABS.map(([t, name, is]) => [t, name, t === "needs" || t === "unread" ? state.inbox.filter(is).length : 0])} />
+      <div class="find"><input type="search" aria-label="Find in your inbox" placeholder="Find in your inbox" value=${find} onInput=${(e) => setFind(e.target.value)} />
+        <select aria-label="Group by" value=${by} onChange=${(e) => setBy(e.target.value)}><option value="date">By date</option><option value="routine">By routine</option></select></div>
+      ${page.length ? grouped(page, (i) => (by === "routine" ? i.routineName || "Nightshift" : dayName(i.at))).map(([name, items]) => html`<section key=${name}><h3>${name}</h3>${items.map(row)}</section>`) : html`<p class="soft">Nothing here.</p>`}
+      ${pager}
+    </div>
+    <div class="reading" key=${item?.id}><div class="detail">
+      <a class="back narrow" href="#/inbox">Inbox</a>
+      ${item ? html`<${InboxItem} key=${item.id} item=${item} full picked=${!!id} exists=${false} />` : html`<div class="empty"><p>${id ? "This isn't in your inbox any more." : "Pick something from the list to read it here."}</p></div>`}
+      ${!state.runs.length && html`<${FirstSteps} state=${state} />`}
+    </div>
+    ${item && html`<${InboxSide} key=${`beside ${item.id}`} item=${item} state=${state} />`}</div>
+  </div>`;
 }
 
 // Chat
@@ -361,15 +427,22 @@ function Turn({ t, state }) {
 
 function Conversation({ id, state }) {
   const [c, error] = useData(`/chats/${id}`);
+  const [details, setDetails] = useKept("chat details", "yes");
   const atEnd = useRef(true);
+  const talk = useRef(null);
+  // On a wide page the conversation scrolls by itself, and on a narrow one the whole page does.
+  const scroller = () => (talk.current && getComputedStyle(talk.current).overflowY === "auto" ? talk.current : document.documentElement);
   useEffect(() => {
-    const onScroll = () => (atEnd.current = innerHeight + scrollY > document.documentElement.scrollHeight - 200);
-    window.addEventListener("scroll", onScroll);
-    return () => window.removeEventListener("scroll", onScroll);
+    const onScroll = () => {
+      const s = scroller();
+      atEnd.current = s.clientHeight + s.scrollTop > s.scrollHeight - 200;
+    };
+    window.addEventListener("scroll", onScroll, true);
+    return () => window.removeEventListener("scroll", onScroll, true);
   }, []);
   // Follows what's new, unless you've scrolled up to read something.
   useEffect(() => {
-    if (c && atEnd.current) scrollTo(0, document.documentElement.scrollHeight);
+    if (c && atEnd.current) scroller().scrollTo(0, scroller().scrollHeight);
   }, [c]);
   useEffect(() => {
     if (!c?.unread) return;
@@ -378,29 +451,68 @@ function Conversation({ id, state }) {
     document.addEventListener("visibilitychange", see);
     return () => document.removeEventListener("visibilitychange", see);
   }, [c]);
-  if (!c) return html`<a class="back" href="#/chat">All chats</a><${Missing} error=${error} />`;
-  return html`<a class="back" href="#/chat">All chats</a>
-    <div class="head"><h1>${c.title}</h1></div>
-    ${c.turns.map((t) => html`<section class="turn" key=${t.id}><${Turn} t=${t} state=${state} /></section>`)}
-    <${ChatBox} id=${id} busy=${c.turns.some(active)} />`;
+  const back = html`<a class="back narrow" href="#/chat">All chats</a>`;
+  if (!c) return html`<div class="talk">${back}<${Missing} error=${error} /></div>`;
+  return html`<div class="talk" ref=${talk}>${back}
+      <div class="head"><h2>${c.title}</h2><button class="wide" aria-pressed=${details === "yes"} onClick=${() => setDetails(details === "yes" ? "no" : "yes")}>Details</button></div>
+      ${c.turns.map((t) => html`<section class="turn" key=${t.id}><${Turn} t=${t} state=${state} /></section>`)}
+      <${ChatBox} id=${id} busy=${c.turns.some(active)} />
+    </div>
+    ${details === "yes" && html`<${ChatDetails} turns=${c.turns} />`}`;
+}
+
+/** What a chat did so far, beside it if there's room. */
+function ChatDetails({ turns }) {
+  const ended = turns.filter((t) => !active(t)).slice(-10).map((t) => t.id).join(" ");
+  const [files, setFiles] = useState([]);
+  useEffect(() => {
+    let live = true;
+    void Promise.all(ended.split(" ").filter(Boolean).map((id) => api("GET", `/runs/${id}/edits`).then((e) => e.files.map((f) => ({ ...f, id })), () => []))).then((all) => live && setFiles(all.flat()));
+    return () => void (live = false);
+  }, [ended]);
+  const busy = turns.find(active);
+  const pictures = turns.flatMap((t) => t.pictures ?? []).length;
+  return html`<aside class="facts" aria-label="Details">
+    <h3>Now</h3>${busy ? html`<p class="small"><${Status} run=${busy} /> <a href="#/runs/${busy.id}">See everything it does</a></p>` : html`<p class="small soft">Waiting for you.</p>`}
+    <h3>This chat</h3><dl>
+      <dt>Messages</dt><dd>${turns.length}</dd>
+      <dt>Tokens</dt><dd>${count(turns.reduce((n, t) => n + t.tokensIn + t.tokensOut, 0))}</dd>
+      ${pictures > 0 && html`<dt>Pictures</dt><dd>${pictures}</dd>`}
+    </dl>
+    <h3>Files it changed</h3>
+    ${files.length ? files.map((f) => html`<div class="small" key=${f.id + f.path}><a href="#/runs/${f.id}">${f.path.split(/[\\/]/).at(-1)}</a> <span class="soft">${MADE[f.kind]}</span></div>`) : html`<p class="small soft">None that Nightshift saw. Files that a command changed aren't listed.</p>`}
+  </aside>`;
 }
 
 function Chats() {
-  const [c, error] = useData("/chats");
-  return html`<div class="head"><h1>Chat</h1></div>
+  return html`<div class="talk"><div class="head"><h2>New chat</h2></div>
     <p class="soft">The agent can look things up, work with your files, run commands and manage your routines. It asks you first where the rules of the <b>Ask Claude</b> routine say so.</p>
-    <${ChatBox} />
-    ${!c ? html`<${Missing} error=${error} />` : c.chats.length > 0 && html`<h2>Earlier chats</h2>${c.chats.map((x) => html`<div class="card item ${x.unread ? "unread" : ""}" key=${x.id}>
-      <div><div class="title"><a href="#/chat/${x.id}">${x.title}</a></div><div class="small soft">${when(x.at)}${x.headline ? `. ${x.headline}` : ""}</div></div>
-      ${x.status !== "succeeded" && html`<${Status} run=${x} />`}
-    </div>`)}`}`;
+    <${ChatBox} /></div>`;
+}
+
+/** Your chats beside the one you're in, so you can go from one to the other. */
+function ChatPage({ id, state }) {
+  const [c, error] = useData("/chats");
+  const [find, setFind] = useState("");
+  const shown = (c?.chats ?? []).filter((x) => matches(find, x.title, x.headline));
+  const [page, pager] = usePages(shown, 30, find);
+  return html`<${Head} title="Chat"><a class="button main" href="#/chat">New chat</a><//>
+  <div class="split chats ${id ? "picked" : ""}">
+    <div class="list">
+      ${c?.chats.length > 0 && html`<div class="find"><input type="search" aria-label="Find a chat" placeholder="Find a chat" value=${find} onInput=${(e) => setFind(e.target.value)} /></div>`}
+      ${!c ? html`<${Missing} error=${error} />` : !shown.length ? html`<p class="soft">${find ? "No chat has that." : "No chats yet."}</p>` : grouped(page, (x) => dayName(x.at)).map(([name, chats]) => html`<section key=${name}><h3>${name}</h3>${chats.map((x) => html`<a key=${x.id} class="line ${x.unread ? "new" : ""}" href="#/chat/${x.id}" aria-current=${x.id === id ? "true" : undefined}>
+        <span class="title">${x.title}</span>${x.status !== "succeeded" && html`<${Status} run=${x} />`}<span class="small soft">${when(x.at)}</span></a>`)}</section>`)}
+      ${pager}
+    </div>
+    <div class="detail">${id ? html`<${Conversation} key=${id} id=${id} state=${state} />` : html`<${Chats} />`}</div>
+  </div>`;
 }
 
 // Ideas
 
 const IDEA = { suggested: ["Needs your approval", "waiting"], open: ["Open", ""], taken: ["Taken", "running"], done: ["Done", "succeeded"], dropped: ["Dropped", ""] };
-/** Under these headings, in this order. The last two are folded in. */
-const BOARD = [["suggested", "Waiting for your approval"], ["taken", "Taken"], ["open", "Open"], ["done", "Done"], ["dropped", "Dropped"]];
+/** The columns, in this order. The last one only shows if you ask for it. */
+const BOARD = [["suggested", "Waiting for your approval"], ["open", "Open"], ["taken", "Taken"], ["done", "Done"], ["dropped", "Dropped"]];
 const seesBoard = (r) => !!r.connections?.includes("ideas");
 
 const DIFFICULTIES = { small: "Small", medium: "Medium", large: "Large" };
@@ -436,6 +548,7 @@ function IdeaForm({ idea, routines, close }) {
     if (idea) return close();
     setF(blank);
     toast("Added to your board.");
+    close();
   };
   const choices = routines.filter((r) => r.approved);
   return html`<form onSubmit=${save}>
@@ -511,8 +624,8 @@ function IdeaCard({ idea, routines, first, last }) {
       ${work && html`<${IdeaWork} idea=${idea} blind=${blind} />`}
       <${Difficulty} rating=${idea.rating} />
     </div><span class="status ${tone}">${label}</span></div>
-    ${idea.about && html`<${Markdown} text=${idea.about} />`}
-    ${idea.note && html`<h4>${idea.status === "done" ? "What it did" : "What the last routine that had it wrote"}</h4><${Markdown} text=${idea.note} />`}
+    ${idea.about && html`<${Folded} long=${idea.about.length > 260}><${Markdown} text=${idea.about} /><//>`}
+    ${idea.note && html`<h4>${idea.status === "done" ? "What it did" : "What the last routine that had it wrote"}</h4><${Folded} long=${idea.note.length > 260}><${Markdown} text=${idea.note} /><//>`}
     ${blind && html`<div class="note">${doer.name} doesn't see this board, so it can't start on this. Turn on <b>Ideas board</b> under <a href="#/routines/${doer.id}/edit">its settings</a>.</div>`}
     <div class="row" style=${{ marginTop: "12px" }}>
       ${work?.can === "start" && html`<button class="main" disabled=${busy} title="Now, whatever is left of your plan" onClick=${() => until(start(false))}>Start</button>`}
@@ -555,19 +668,34 @@ function Ideas({ state: { routines } }) {
     moved = null;
     if (button && document.activeElement !== button) button.focus();
   }, [b]);
-  const cards = (ideas) => ideas.map((i, n) => html`<${IdeaCard} key=${i.id} idea=${i} routines=${routines} first=${n === 0} last=${n === ideas.length - 1} />`);
-  return html`<div class="head"><h1>Ideas</h1></div>
+  const [adding, setAdding] = useState(false);
+  const [dropped, setDropped] = useState(false);
+  const [all, setAll] = useState({});
+  const [find, setFind] = useState("");
+  const [routine, setRoutine] = useState("");
+  const [level, setLevel] = useState("");
+  const shown = (b?.ideas ?? []).filter((i) => matches(find, i.title, i.about) && (!routine || i.routineId === routine) && (!level || (i.rating ? JSON.parse(i.rating).level : "none") === level));
+  const gone = (b?.ideas ?? []).filter((i) => i.status === "dropped").length;
+  return html`<${Head} title="Ideas"><button class="main" onClick=${() => setAdding(true)}>New idea</button><//>
     <p class="soft">Things that a routine could do some day. A routine that sees this board can take an idea that fits its task, and no two can take the same one. What routines suggest waits for your approval first.</p>
     <p class="soft"><b>Start</b> has an idea done now. <b>Queue</b> has it start by itself once its routine is free. Open ideas are in your order, and queued ones start in that order too.</p>
     ${!routines.some(seesBoard) && html`<div class="note">No routine sees this board yet. Edit a routine and turn on <b>Ideas board</b> to let it take ideas.</div>`}
-    <${IdeaForm} routines=${routines} />
+    ${adding && html`<${Modal} title="New idea" close=${() => setAdding(false)}><${IdeaForm} routines=${routines} close=${() => setAdding(false)} /><//>`}
     ${b?.others && html`<${OthersWork} others=${b.others} />`}
-    ${!b ? html`<${Missing} error=${error} />` : BOARD.map(([status, title]) => {
-      const ideas = b.ideas.filter((i) => i.status === status);
-      if (!ideas.length) return null;
-      if (status === "done" || status === "dropped") return html`<details class="advanced" key=${status}><summary>${title} (${ideas.length})</summary>${cards(ideas)}</details>`;
-      return html`<section key=${status}><h2>${title}</h2>${cards(ideas)}</section>`;
-    })}`;
+    ${!b ? html`<${Missing} error=${error} />` : html`<div class="find">
+      <input type="search" aria-label="Find an idea" placeholder="Find an idea" value=${find} onInput=${(e) => setFind(e.target.value)} />
+      <select aria-label="Routine" value=${routine} onChange=${(e) => setRoutine(e.target.value)}><option value="">For any routine</option>${routines.map((r) => html`<option key=${r.id} value=${r.id}>Only for ${r.name}</option>`)}</select>
+      <select aria-label="Difficulty" value=${level} onChange=${(e) => setLevel(e.target.value)}><option value="">Any difficulty</option>${Object.entries(DIFFICULTIES).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}<option value="none">Not rated</option></select>
+      ${gone > 0 && html`<label class="small"><input type="checkbox" checked=${dropped} onChange=${(e) => setDropped(e.target.checked)} /> Show dropped (${gone})</label>`}</div>
+    <div class="board">${BOARD.filter(([status]) => status !== "dropped" || dropped).map(([status, title]) => {
+      const ideas = shown.filter((i) => i.status === status);
+      const some = all[status] ? ideas : ideas.slice(0, 10);
+      const part = !!(find || routine || level); // moving past ideas that aren't shown would look as if nothing happened
+      return html`<section class="column" key=${status}><h2>${title} <span class="n">${ideas.length}</span></h2>
+        ${some.map((i) => html`<${IdeaCard} key=${i.id} idea=${i} routines=${routines} first=${part || i === ideas[0]} last=${part || i === ideas.at(-1)} />`)}
+        ${!ideas.length && html`<p class="small soft">Nothing here.</p>`}
+        ${some.length < ideas.length && html`<button onClick=${() => setAll({ ...all, [status]: true })}>Show all ${ideas.length}</button>`}</section>`;
+    })}</div>`}`;
 }
 
 // Routines
@@ -578,10 +706,11 @@ const MADE_BY_AGENT = { created: "Created", changed: "Changed", deleted: "Delete
 
 /** What agents that control Nightshift did to routines, with a button to put it back. */
 function Controls() {
-  const [c] = useData("/controls");
-  const [all, setAll] = useState(false);
+  const [c, error] = useData("/controls");
   const [busy, setBusy] = useState(false);
-  if (!c?.changes.length) return null;
+  const [page, pager] = usePages(c?.changes ?? [], 20, "");
+  if (!c) return html`<${Missing} error=${error} />`;
+  if (!c.changes.length) return html`<div class="empty"><p>Nothing yet. When an agent creates or changes a routine, it's listed here, and you can undo it.</p></div>`;
   const undo = async (change) => {
     if (!confirm(change.kind === "created" ? `Delete "${change.routineName}" again? It moves to Nightshift's trash folder.` : `Undo this change to "${change.routineName}"?`)) return;
     setBusy(true);
@@ -589,8 +718,7 @@ function Controls() {
     setBusy(false);
     if (done) toast(done.said);
   };
-  return html`<h2>What agents changed</h2>
-    ${(all ? c.changes : c.changes.slice(0, 5)).map((x) => html`<div class="card item" key=${x.id}>
+  return html`${page.map((x) => html`<div class="card item" key=${x.id}>
       <div>
         <div class="title">${MADE_BY_AGENT[x.kind]} ${x.routineName}</div>
         <div class="small soft">${when(x.at)}, by ${x.runId ? html`<a href="#/runs/${x.runId}">${x.byName}</a>` : x.byName}</div>
@@ -598,37 +726,49 @@ function Controls() {
       </div>
       ${x.undoneAt ? html`<span class="status">Undone</span>` : html`<button disabled=${busy} onClick=${() => undo(x)}>Undo</button>`}
     </div>`)}
-    ${!all && c.changes.length > 5 && html`<button onClick=${() => setAll(true)}>Show all ${c.changes.length}</button>`}`;
+    ${pager}`;
 }
 
+const ROUTINE_SORTS = {
+  name: (r) => r.name.toLowerCase(),
+  next: (r) => (r.enabled && !r.paused && r.nextRun) || Infinity,
+  last: (r) => -(r.lastRun?.createdAt ?? 0),
+};
+
 function Routines({ state }) {
+  const [tab, setTab] = useState("routines");
   const [find, setFind] = useState("");
-  const shown = state.routines.filter((r) => r.name.toLowerCase().includes(find.trim().toLowerCase()));
-  const last = (run) => {
-    if (!run || active(run)) return "";
-    if (run.status !== "succeeded") return html`. Last run: <${Status} run=${run} />`;
-    return run.headline ? `. Last: ${run.headline}` : "";
-  };
-  const line = (r) => {
+  const [only, setOnly] = useState("");
+  const [by, setBy] = useKept("routines by", "name");
+  const attention = (r) => r.problems.length > 0 || !r.approved || !!r.paused || ["failed", "limit", "interrupted"].includes(r.lastRun?.status);
+  const is = { "": () => true, on: (r) => r.enabled && !r.paused && startsItself(r), hand: (r) => !r.enabled || !startsItself(r), attention }[only];
+  const key = ROUTINE_SORTS[by] ?? ROUTINE_SORTS.name;
+  const shown = state.routines.filter((r) => matches(find, r.name) && is(r)).sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : a.name.localeCompare(b.name)));
+  const [page, pager] = usePages(shown, 25, `${find} ${only} ${by}`);
+  const next = (r) => {
     if (r.problems.length) return html`<span class="status failed">Settings need fixing</span>`;
     if (!r.approved) return html`<span class="status waiting">Needs your approval</span>`;
     if (r.paused) return html`<span class="status paused">Paused</span>`;
     if (r.lastRun && active(r.lastRun)) return html`<${Status} run=${r.lastRun} />`;
-    return html`<span class="status">${!r.enabled ? "Off" : r.nextRun ? `Next: ${when(r.nextRun)}` : startsItself(r) ? "Starts by itself" : "By hand"}</span>`;
+    return html`<span class="soft">${!r.enabled ? "Off" : r.nextRun ? when(r.nextRun) : startsItself(r) ? "Starts by itself" : "By hand"}</span>`;
   };
-  return html`<div class="head"><h1>Routines</h1><a class="button main" href="#/routines/new">New routine</a></div>
-    ${state.routines.length > 6 && html`<div class="find"><input type="search" aria-label="Find a routine" placeholder="Find a routine" value=${find} onInput=${(e) => setFind(e.target.value)} /></div>`}
-    ${state.routines.length > 0 && !shown.length && html`<p class="soft">No routine is called that.</p>`}
-    ${state.routines.length
-      ? shown.map((r) => html`<div class="card item" key=${r.id}>
-          <div>
-            <div class="title"><a href="#/routines/${r.id}">${r.name}</a></div>
-            <div class="small soft">${r.problems.length ? r.problems[0] : html`${describeStart(r)} · <${ProviderLabel} provider=${r.provider ?? state.codex.provider} />`}${r.createdBy ? `. Created by ${r.creatorName ?? "a deleted routine"}` : ""}${last(r.lastRun)}</div>
-          </div>
-          ${line(r)}
-        </div>`)
-      : html`<div class="empty"><p>A routine is a set of instructions that an agent follows on a schedule. It remembers what it learned between runs.</p><a class="button main" href="#/routines/new">Create your first routine</a></div>`}
-    <${Controls} />`;
+  const sort = (id, label) => html`<th aria-sort=${by === id ? (id === "last" ? "descending" : "ascending") : undefined}><button class="sort" onClick=${() => setBy(id)}>${label}${by === id ? (id === "last" ? " ↓" : " ↑") : ""}</button></th>`;
+  return html`<${Head} title="Routines"><a class="button main" href="#/routines/new">New routine</a><//>
+    <${Tabs} label="Show" now=${tab} set=${setTab} tabs=${[["routines", "Your routines"], ["changes", "What agents changed"]]} />
+    ${tab === "changes" ? html`<${Controls} />` : !state.routines.length
+      ? html`<div class="empty"><p>A routine is a set of instructions that an agent follows on a schedule. It remembers what it learned between runs.</p><a class="button main" href="#/routines/new">Create your first routine</a></div>`
+      : html`<div class="find"><input type="search" aria-label="Find a routine" placeholder="Find a routine" value=${find} onInput=${(e) => setFind(e.target.value)} />
+        <select aria-label="Which" value=${only} onChange=${(e) => setOnly(e.target.value)}><option value="">All routines</option><option value="on">Start by themselves</option><option value="hand">Only by hand</option><option value="attention">Need a look</option></select></div>
+      ${!shown.length ? html`<p class="soft">No routine fits that.</p>` : html`<div class="scroll"><table class="rows">
+        <thead><tr>${sort("name", "Routine")}<th>Starts</th>${sort("next", "Next run")}${sort("last", "Last run")}<th>Provider</th><th><span class="unseen">Actions</span></th></tr></thead>
+        <tbody>${page.map((r) => html`<tr key=${r.id}>
+          <td><a class="title" href="#/routines/${r.id}">${r.name}</a>${r.createdBy ? html`<div class="small soft">Created by ${r.creatorName ?? "a deleted routine"}</div>` : null}</td>
+          <td data-label="Starts" class="small">${r.problems.length ? r.problems[0] : describeStart(r)}</td>
+          <td data-label="Next run">${next(r)}</td>
+          <td data-label="Last run">${r.lastRun && !active(r.lastRun) ? html`<a class="plain" href="#/runs/${r.lastRun.id}"><${Status} run=${r.lastRun} /> <span class="small soft">${when(r.lastRun.createdAt)}</span>${r.lastRun.headline && html`<div class="small soft clip">${r.lastRun.headline}</div>`}</a>` : html`<span class="soft">${r.lastRun ? "" : "Never"}</span>`}</td>
+          <td data-label="Provider">${!r.problems.length && html`<${ProviderLabel} provider=${r.provider ?? state.codex.provider} />`}</td>
+          <td class="end">${!r.problems.length && r.approved && html`<div class="row">${startsItself(r) && html`<button aria-label=${`${r.enabled ? "Turn off" : "Turn on"} ${r.name}`} onClick=${() => act("PUT", `/routines/${r.id}/enabled`, { enabled: !r.enabled })}>${r.enabled ? "Turn off" : "Turn on"}</button>`}${r.lastRun && active(r.lastRun) ? html`<a class="button" href="#/runs/${r.lastRun.id}">See it</a>` : html`<button aria-label=${`Run ${r.name} now`} onClick=${() => startRun(r.id)}>Run now</button>`}</div>`}</td>
+        </tr>`)}</tbody></table></div>`}${pager}`}`;
 }
 
 const ANSWERS = [["allow", "Allow"], ["ask", "Ask me"], ["refuse", "Refuse"]];
@@ -727,7 +867,9 @@ function Memory({ id, memory }) {
     <div class="row" style=${{ marginTop: "8px" }}><button class="main" onClick=${save}>Save memory</button><button onClick=${() => setDraft(null)}>Cancel</button></div>`;
 }
 
-function RoutineView({ id, state }) {
+const ROUTINE_TABS = [["overview", "Overview"], ["instructions", "Instructions"], ["permissions", "Permissions"], ["memory", "Memory"], ["runs", "Runs"]];
+
+function RoutineView({ id, tab, state }) {
   const [r, error] = useData(`/routines/${id}`);
   if (!r) return html`<${Missing} error=${error} />`;
   const running = r.runs.find(active);
@@ -736,32 +878,42 @@ function RoutineView({ id, state }) {
     if (await act("DELETE", `/routines/${id}`)) go("/routines");
   };
   if (r.problems.length) {
-    return html`<a class="back" href="#/routines">Routines</a><div class="head"><h1>${r.name}</h1><button class="danger" onClick=${remove}>Delete</button></div>
+    return html`<${Head} title=${r.name} back=${["#/routines", "Routines"]}><button class="danger" onClick=${remove}>Delete</button><//>
       <${Problems} list=${r.problems} /><p>It won't run until this is fixed. Edit <code>routines\\${id}\\routine.yaml</code> in Nightshift's data folder.</p>`;
   }
-  return html`<a class="back" href="#/routines">Routines</a>
-    <div class="head"><h1>${r.name}</h1><div class="row">
+  const tabs = ROUTINE_TABS.filter(([t]) => r.approved || !["memory", "runs"].includes(t));
+  const now = tabs.some(([t]) => t === tab) ? tab : "overview";
+  const overview = () => html`<div class="two">
+    <div><div class="card"><dl>
+        <dt>Starts</dt><dd>${describeStart(r)}${r.enabled ? "" : " (turned off, so only when you start it)"}</dd>
+        ${r.nextRun && !r.paused && html`<dt>Next run</dt><dd>${when(r.nextRun)}</dd>`}
+        ${r.followers.length > 0 && html`<dt>Then starts</dt><dd>${r.followers.map((f, i) => html`${i ? ", " : ""}<a href="#/routines/${f.id}">${f.name}</a>`)}</dd>`}
+        <dt>Provider</dt><dd><${ProviderLabel} provider=${r.provider ?? state.codex.provider} />${r.model ? `, ${r.model}` : ""}</dd>
+        <dt>Works in</dt><dd><code>${r.folderPath}</code></dd>
+        ${r.approved && r.createdBy && html`<dt>Created by</dt><dd>${r.creatorName ?? "a routine you've deleted"}</dd>`}
+        ${r.usage?.perRun && html`<dt>Usage</dt><dd>One run usually takes about ${count(r.usage.perRun)} tokens. This month it used ${spent(r.usage)}${r.usage.expected ? `, and probably ${count(r.usage.used + r.usage.expected)} by the end of it` : ""}. <a href="#/usage">See all usage</a></dd>`}
+      </dl></div>
+      ${r.address && html`<div class="card"><b>Its address for other programs</b><p class="small">Opening it starts the routine. Anyone who has it can do that, so treat it like a password. You can add <code>&text=</code> with something to pass on, or send text to it with POST.</p>
+        <${Copy} text=${r.address.here} label="On this PC" />${r.address.network ? html`<${Copy} text=${r.address.network} label="From other devices on your network" />` : html`<p class="small soft">Other devices can't reach it. You can change that under <a href="#/settings/devices">Settings</a>.</p>`}</div>`}
+      ${r.approved && html`<div class="card"><b>Leave it a note</b><${ReplyBox} routineId=${id} about="A note from you" /></div>`}</div>
+    ${r.approved && html`<div><div class="head"><h2>Latest runs</h2>${r.runs.length > 5 && html`<a href="#/routines/${id}/runs">See all</a>`}</div><${RunTable} runs=${r.runs.slice(0, 5)} state=${state} /></div>`}
+    ${!r.approved && html`<div><h2>Instructions</h2><div class="card"><${Markdown} text=${r.instructions} /></div><h2>What it may do</h2><${RulesSummary} r=${r} /></div>`}</div>`;
+  return html`<${Head} title=${r.name} back=${["#/routines", "Routines"]}>
       ${running ? html`<a class="button main" href="#/runs/${running.id}">See it running</a>` : r.approved && html`<button class="main" onClick=${() => startRun(id)}>Run now</button>`}
       <a class="button" href="#/routines/${id}/edit">Edit</a>
       <a class="button" href="#/routines/new/copy/${id}">Duplicate</a>
       ${r.approved && startsItself(r) && html`<button onClick=${() => act("PUT", `/routines/${id}/enabled`, { enabled: !r.enabled })}>${r.enabled ? "Turn off" : "Turn on"}</button>`}
       <button class="danger" onClick=${remove}>Delete</button>
-    </div></div>
-    ${!r.approved && html`<div class="note item"><span>${r.creatorName ?? "Another routine"} suggested this. It can't run until you approve it.</span><button class="main" onClick=${() => act("POST", `/routines/${id}/approve`)}>Approve</button></div>`}
+    <//>
+    ${!r.approved && html`<div class="note item"><span>${r.creatorName ?? "Another routine"} suggested this. It can't run until you approve it. Look at its instructions and what it may do first.</span><button class="main" onClick=${() => act("POST", `/routines/${id}/approve`)}>Approve</button></div>`}
     ${r.notes.length ? html`<div class="note">${r.notes.map((n) => html`<div>${n}</div>`)}</div>` : null}
     ${r.paused && html`<div class="note item"><span>${r.paused}</span><button onClick=${() => act("POST", `/routines/${id}/resume`)}>Resume</button></div>`}
-    <p>Provider: <${ProviderLabel} provider=${r.provider ?? state.codex.provider} /><br />
-      ${describeStart(r)}${r.enabled ? "" : " (turned off, so only when you start it)"}${r.nextRun && !r.paused ? `. Next: ${when(r.nextRun)}` : ""}<br />
-      ${r.followers.length ? html`When it finishes, it starts ${r.followers.map((f, i) => html`${i ? ", " : ""}<a href="#/routines/${f.id}">${f.name}</a>`)}.<br />` : null}
-      <span class="soft">Works in <code>${r.folderPath}</code>${r.approved && r.createdBy ? `. Created by ${r.creatorName ?? "a routine you've deleted"}` : ""}</span></p>
-    ${r.address && html`<div class="card"><b>Its address for other programs</b><p class="small">Opening it starts the routine. Anyone who has it can do that, so treat it like a password. You can add <code>&text=</code> with something to pass on, or send text to it with POST.</p>
-      <${Copy} text=${r.address.here} label="On this PC" />${r.address.network ? html`<${Copy} text=${r.address.network} label="From other devices on your network" />` : html`<p class="small soft">Other devices can't reach it. You can change that under <a href="#/settings">Settings</a>.</p>`}</div>`}
-    <h2>Instructions</h2><div class="card"><${Markdown} text=${r.instructions} /></div>
-    <h2>What it may do</h2><${RulesSummary} r=${r} />
-    ${r.approved && html`<h2>Memory</h2><${Memory} id=${id} memory=${r.memory} />
-    <h2>Leave it a note</h2><${ReplyBox} routineId=${id} about="A note from you" />
-    <h2>Runs</h2>${r.usage?.perRun ? html`<p>One run usually takes about ${count(r.usage.perRun)} tokens. This month it used ${spent(r.usage)}${r.usage.expected ? `, and probably ${count(r.usage.used + r.usage.expected)} by the end of it` : ""}. <a href="#/usage">See all usage</a></p>` : null}
-    <${RunTable} runs=${r.runs} state=${state} />`}`;
+    <${Tabs} label="About this routine" now=${now} tabs=${tabs} href=${(t) => `#/routines/${id}${t === "overview" ? "" : `/${t}`}`} />
+    ${now === "overview" && overview()}
+    ${now === "instructions" && html`<div class="card read"><${Markdown} text=${r.instructions} /></div>`}
+    ${now === "permissions" && html`<div class="read"><${RulesSummary} r=${r} /></div>`}
+    ${now === "memory" && html`<div class="read"><${Memory} id=${id} memory=${r.memory} /></div>`}
+    ${now === "runs" && html`<${RunTable} runs=${r.runs} state=${state} byDay />${r.runs.length === 50 && html`<p class="small soft">These are its last 50 runs. <a href="#/runs/routine/${id}">See all of them</a></p>`}`}`;
 }
 
 const Copy = ({ text, label }) => html`<div class="copy"><span class="small soft">${label}</span><code>${text}</code><button type="button" onClick=${() => navigator.clipboard.writeText(text).then(() => toast("Copied."), () => toast("Couldn't copy it. Select the text instead."))}>Copy</button></div>`;
@@ -773,9 +925,9 @@ const BLANK = {
 };
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 
-const Field = ({ label, hint, children }) => html`<label class="field"><span>${label}</span>${children}${hint && html`<small>${hint}</small>`}</label>`;
-const Choice = ({ name, value, now, set, label, hint }) => html`<label class="choice"><input type="radio" name=${name} checked=${now === value} onChange=${() => set(value)} /><span>${label}</span>${hint && html`<small>${hint}</small>`}</label>`;
-const Check = ({ checked, set, label, hint }) => html`<label class="choice"><input type="checkbox" checked=${checked} onChange=${(e) => set(e.target.checked)} /><span>${label}</span>${hint && html`<small>${hint}</small>`}</label>`;
+const Field = ({ label, hint, children }) => html`<label class="field"><span>${label}</span>${children}<${Hint} text=${hint} /></label>`;
+const Choice = ({ name, value, now, set, label, hint }) => html`<label class="choice"><input type="radio" name=${name} checked=${now === value} onChange=${() => set(value)} /><span>${label}</span><${Hint} text=${hint} /></label>`;
+const Check = ({ checked, set, label, hint }) => html`<label class="choice"><input type="checkbox" checked=${checked} onChange=${(e) => set(e.target.checked)} /><span>${label}</span><${Hint} text=${hint} /></label>`;
 
 /** Keeps what you've typed in this tab if you leave a form halfway, say to look something up first. */
 function useDraft(name, start) {
@@ -842,16 +994,18 @@ function RoutineForm({ id, initial, state, draft, before }) {
     }
   };
 
-  return html`<a class="back" href=${id ? `#/routines/${id}` : "#/routines"}>${id ? initial.name : "Routines"}</a>
-    <div class="head" ref=${top}><h1>${id ? "Edit routine" : "New routine"}</h1></div>
+  return html`<${Head} title=${id ? "Edit routine" : "New routine"} back=${id ? [`#/routines/${id}`, initial.name] : ["#/routines", "Routines"]} />
+    <div class="start" ref=${top}></div>
     ${before?.length > 0 && html`<div class="note"><b>Before this routine can work</b><ul>${before.map((step) => html`<li>${step}</li>`)}</ul>Then open this form again. It fills in what you chose. <a href="#/settings">Open Settings</a></div>`}
     ${restored}
     <${Problems} list=${problems} />
+    <div class="with-nav"><nav class="jump" aria-label="Parts of this form">${[["what", "Name and instructions"], ["when", "When it runs"], ["where", "Where it works"], ["may", "What it may do"], ["who", "Who does the work"], ["limits", "Limits and notifications"]].map(([to, label]) => html`<button type="button" onClick=${() => document.getElementById(`form-${to}`).scrollIntoView()}>${label}</button>`)}</nav>
     <form onSubmit=${save}>
+      <div id="form-what"></div>
       <${Field} label="Name"><input ...${text("name")} placeholder="Weekly progress report" /><//>
-      <${Field} label="Instructions" hint="Write it like a message to a colleague: what to look at, what to produce, and what to leave alone."><textarea rows="9" ...${text("instructions")}></textarea><//>
+      <${Field} label="Instructions" hint="Write it like a message to a colleague: what to look at, what to produce, and what to leave alone."><textarea rows="14" ...${text("instructions")}></textarea><//>
 
-      <fieldset><legend>When it runs</legend>
+      <fieldset id="form-when"><legend>When it runs</legend>
         <div class="cols">
           <${Field} label="Schedule"><select value=${f.when.kind} onChange=${(e) => sched({ kind: e.target.value })}>
             ${[["manual", "No schedule"], ["weekdays", "Weekdays"], ["daily", "Every day"], ["weekly", "Once a week"], ["often", "Through the day"], ["custom", "Custom (cron)"]].map(([v, l]) => html`<option value=${v}>${l}</option>`)}
@@ -891,7 +1045,7 @@ function RoutineForm({ id, initial, state, draft, before }) {
         ${byItself ? html`<${Check} checked=${f.enabled} set=${(v) => set({ enabled: v })} label="Turned on" hint="If not, it only runs when you start it." />` : html`<small class="hint">As it is now, it only runs when you start it.</small>`}
       </fieldset>
 
-      <fieldset><legend>Where it works</legend>
+      <fieldset id="form-where"><legend>Where it works</legend>
         <${Choice} name="folder" value=${false} now=${f.own} set=${(v) => set({ own: v })} label="Its own private folder" hint="An empty folder that belongs to this routine." />
         <${Choice} name="folder" value=${true} now=${f.own} set=${(v) => set({ own: v })} label="A folder of mine" />
         ${f.own && html`<${Field} label="Folder"><input class="mono" ...${text("path")} placeholder="C:\\Projects\\my-app" /><//>
@@ -899,10 +1053,10 @@ function RoutineForm({ id, initial, state, draft, before }) {
           ${f.changes !== "direct" && canChange(f.permissions) && html`<small class="hint">Files that git ignores and files like .env aren't in the copy. To include one, add a file rule with its full path. A command you allow can still reach the rest of this PC, copy or not.</small>`}`}
       </fieldset>
 
-      <fieldset><legend>What it may do</legend>
+      <fieldset id="form-may"><legend>What it may do</legend>
         <${RulesEditor} p=${f.permissions} set=${perm} />
         <p style=${{ margin: "18px 0 4px" }}>What else can it use?</p>
-        ${state.connections.map(({ id: key, label, hint }) => html`<${Check} checked=${f.connections.includes(key)} set=${(on) => set({ connections: on ? [...f.connections, key] : f.connections.filter((s) => s !== key) })} label=${label} hint=${hint} />`)}
+        <div class="checks">${state.connections.map(({ id: key, label, hint }) => html`<${Check} checked=${f.connections.includes(key)} set=${(on) => set({ connections: on ? [...f.connections, key] : f.connections.filter((s) => s !== key) })} label=${label} hint=${hint} />`)}</div>
         ${f.connections.includes("github-manage") && html`<${Field} label="GitHub repository" hint="Enter owner/repository. This connection also needs GitHub repository management enabled in Settings."><input ...${text("githubManageRepo")} placeholder="owner/repository" /><//>`}
         <p style=${{ margin: "18px 0 4px" }}>A browser</p>
         <${Check} checked=${f.browser} set=${(browser) => set({ browser })} label="Let runs open web pages in a browser and use them" hint=${html`A run can open a page, click, type, read its errors and take screenshots. <strong>Clicking and typing can change things on a website,</strong> such as sending a form. Your website rules decide which ones it can open, and everything a page loads is held to them too. A page on this PC needs a rule for <code>localhost</code> or <code>127.0.0.1</code>.<br />It uses the Chrome or Edge on this PC without showing a window. It starts empty, so it isn't signed in anywhere, and everything in it is deleted after the run. Subagents and routines it creates don't get it.`} />
@@ -916,14 +1070,14 @@ function RoutineForm({ id, initial, state, draft, before }) {
           ${others.map((r) => html`<${Check} key=${r.id} checked=${f.starts.includes(r.id)} set=${(on) => set({ starts: on ? [...f.starts, r.id] : f.starts.filter((s) => s !== r.id) })} label=${r.name} />`)}`}
       </fieldset>
 
-      <fieldset><legend>Who does the work</legend>
+      <fieldset id="form-who"><legend>Who does the work</legend>
         <${Field} label="Provider" hint="The same permissions apply. Codex sends routine data to OpenAI. Antigravity and Gemini send it to Google. Antigravity uses your Google plan, and Gemini an API key that can cost extra."><select value=${f.provider ?? ""} onChange=${(e) => set({ provider: e.target.value || null })}><option value="">The one in Settings (${providerChoiceLabel(state.codex.provider)})</option>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
-        ${f.provider === "codex" && state.codex.account.signedIn !== true && html`<div class="note">Codex isn't signed in for Nightshift yet. You can do that under <a href="#/settings">Settings</a>. What you've filled in here is kept.</div>`}
-        ${f.provider === "antigravity" && state.antigravity.account.signedIn !== true && html`<div class="note">Antigravity isn't signed in yet. You can do that under <a href="#/settings">Settings</a>. What you've filled in here is kept.</div>`}
+        ${f.provider === "codex" && state.codex.account.signedIn !== true && html`<div class="note">Codex isn't signed in for Nightshift yet. You can do that under <a href="#/settings/providers">Settings</a>. What you've filled in here is kept.</div>`}
+        ${f.provider === "antigravity" && state.antigravity.account.signedIn !== true && html`<div class="note">Antigravity isn't signed in yet. You can do that under <a href="#/settings/providers">Settings</a>. What you've filled in here is kept.</div>`}
         <${ModelField} value=${f.model} set=${(model) => set({ model })} models=${modelsFor(f.provider ?? state.codex.provider, state)} blank="The one in Settings" hint="You can also enter the exact ID of a model. A model of Claude's only counts when Claude does the work, and one of OpenAI's only with Codex." />
       </fieldset>
 
-      <fieldset><legend>Limits and notifications</legend>
+      <fieldset id="form-limits"><legend>Limits and notifications</legend>
         <div class="cols">
           <${Field} label="Minutes"><input ...${limit("minutes")} /><//>
           <${Field} label="Tool calls"><input ...${limit("toolCalls")} /><//>
@@ -933,7 +1087,7 @@ function RoutineForm({ id, initial, state, draft, before }) {
         <${Field} label="Put its report in my inbox" hint="Problems always go to your inbox."><select value=${f.notify} onChange=${(e) => set({ notify: e.target.value })}><option value="always">After every run</option><option value="only-if-needed">Only when it needs me</option><option value="never">Never</option></select><//>
       </fieldset>
       <div class="actions"><button class="main" type="submit">${id ? "Save changes" : "Create routine"}</button><a class="button" href=${id ? `#/routines/${id}` : "#/routines"} onClick=${drop}>Cancel</a></div>
-    </form>`;
+    </form></div>`;
 }
 
 /** Pick a starting point first, then fill in the form. */
@@ -945,7 +1099,7 @@ function NewRoutine({ from, copyOf, state }) {
   if (chosen) return html`<${RoutineForm} initial=${chosen.routine} state=${state} draft=${from} before=${chosen.before} />`;
   if (!templates || from) return html`<${Missing} error=${error ?? (templates && { problems: ["There's no template with that name."] })} />`;
   const card = (id, title, about, when, { recommended, before = [] } = {}) => html`<a class="card pick" href="#/routines/new/${id}" key=${id}><b>${title}</b>${recommended && html`<span class="small"><b>Recommended,</b> because you're a contributor</span>`}<span>${about}</span>${before.length > 0 && html`<span class="small"><b>First:</b> ${before[0]}</span>`}${when && html`<span class="small soft">${when}</span>`}</a>`;
-  return html`<a class="back" href="#/routines">Routines</a><div class="head"><h1>New routine</h1></div>
+  return html`<${Head} title="New routine" back=${["#/routines", "Routines"]} />
     <p>Start from an empty form or a ready-made routine. You can change everything before you save it.</p>
     <div class="picks">${card("blank", "Empty form", "Write your own instructions.")}${templates.map((t) => card(t.id, t.title, t.about, describeStart(t.routine), t))}</div>`;
 }
@@ -964,17 +1118,18 @@ function EditRoutine({ id, state, copy }) {
 
 // Runs
 
-function RunTable({ runs, names, state }) {
+function RunTable({ runs, names, state, byDay }) {
   if (!runs.length) return html`<p class="soft">No runs yet.</p>`;
-  return html`<div class="scroll"><table>
-    <tr>${names && html`<th>Routine</th>`}<th>Started</th><th>Result</th><th>Provider</th><th>Took</th><th>Tokens</th></tr>
-    ${runs.map((r) => html`<tr key=${r.id}>
-      ${names && html`<td><a href="#/runs/${r.id}">${r.routineName}</a></td>`}
-      <td class="nowrap">${names ? when(r.createdAt) : html`<a href="#/runs/${r.id}">${when(r.createdAt)}</a>`}</td>
-      <td><${Status} run=${r} />${r.headline || r.error ? html`<div class="small soft">${r.status === "succeeded" ? r.headline : (r.error ?? r.headline)}</div>` : null}</td>
-      <td><${ProviderLabel} provider=${runProvider(r, configuredProvider(r, state))} /></td>
-      <td class="nowrap">${took(r)}</td><td class="nowrap">${spent(r)}</td>
-    </tr>`)}
+  const row = (r) => html`<tr key=${r.id}>
+      ${names && html`<td><a class="title" href="#/runs/${r.id}">${r.routineName}</a></td>`}
+      <td class="nowrap" data-label="Started">${names ? when(r.createdAt) : html`<a href="#/runs/${r.id}">${when(r.createdAt)}</a>`}</td>
+      <td data-label="Result"><${Status} run=${r} />${r.headline || r.error ? html`<div class="small soft clip">${r.status === "succeeded" ? r.headline : (r.error ?? r.headline)}</div>` : null}</td>
+      <td data-label="Provider"><${ProviderLabel} provider=${runProvider(r, configuredProvider(r, state))} /></td>
+      <td class="nowrap" data-label="Took">${took(r)}</td><td class="nowrap" data-label="Tokens">${spent(r)}</td>
+    </tr>`;
+  return html`<div class="scroll"><table class="rows">
+    <thead><tr>${names && html`<th>Routine</th>`}<th>Started</th><th>Result</th><th>Provider</th><th>Took</th><th>Tokens</th></tr></thead>
+    ${byDay ? grouped(runs, (r) => dayName(r.createdAt)).map(([name, some]) => html`<tbody key=${name}><tr class="group"><th colspan=${names ? 6 : 5} scope="rowgroup">${name}</th></tr>${some.map(row)}</tbody>`) : html`<tbody>${runs.map(row)}</tbody>`}
   </table></div>`;
 }
 
@@ -994,17 +1149,41 @@ function Waits({ waits }) {
     <h2>All runs</h2>`;
 }
 
-function Runs({ state }) {
-  const [routine, setRoutine] = useState("");
-  const [trouble, setTrouble] = useState(false);
-  const names = [...new Map(state.runs.map((r) => [r.routineId, r.routineName]))].sort((a, b) => a[1].localeCompare(b[1]));
-  const shown = state.runs.filter((r) => (!routine || r.routineId === routine) && (!trouble || ["failed", "limit", "interrupted"].includes(r.status)));
-  return html`<div class="head"><h1>Runs</h1></div>
+const RUN_KINDS = [["working", "At work or waiting"], ["finished", "Finished"], ["trouble", "Didn't finish"], ["stopped", "Stopped"]];
+const PAGE = 50;
+
+/** All runs there are, a page at a time. "day" and "routineId" come from the address, for links from Usage and a routine. */
+function Runs({ state, day, routineId }) {
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  const [f, setF] = useState({ routine: routineId ?? "", kind: "", provider: "", since: day ? "day" : "", at: 0 });
+  const set = (change) => setF({ ...f, at: 0, ...change });
+  const date = new Date(day ? Number(day) : midnight);
+  const from = { "": null, day: date.getTime(), today: midnight, week: new Date(midnight).setDate(new Date(midnight).getDate() - 6), month: new Date(midnight).setDate(new Date(midnight).getDate() - 29) }[f.since];
+  const query = new URLSearchParams(Object.entries({ routine: f.routine, kind: f.kind, provider: f.provider, from, to: f.since === "day" ? new Date(date).setDate(date.getDate() + 1) : null, offset: f.at * PAGE }).filter(([, v]) => v));
+  const [fresh, error] = useData(`/runs?${query}`);
+  const last = useRef(null);
+  if (fresh) last.current = fresh;
+  const found = last.current; // keeps the old rows until the new ones are there
+  const names = [...new Map([...state.runs.map((r) => [r.routineId, r.routineName]), ...state.routines.map((r) => [r.id, r.name])])].sort((a, b) => a[1].localeCompare(b[1]));
+  const today = state.runs.filter((r) => r.createdAt >= midnight);
+  const tile = (n, label, tone, change) => html`<button class="card tile" onClick=${() => set({ kind: "", since: "", ...change })}><b class=${n ? `status ${tone}` : "soft"}>${n}</b><span class="small soft">${label}</span></button>`;
+  return html`<${Head} title="Runs" />
+    <div class="tiles">
+      ${tile(state.runs.filter((r) => r.status === "running").length, "Running now", "running", { kind: "working" })}
+      ${tile(state.waits.length, "Waiting", "waiting", { kind: "working" })}
+      ${tile(today.filter((r) => r.status === "succeeded").length, "Finished today", "succeeded", { kind: "finished", since: "today" })}
+      ${tile(today.filter((r) => ["failed", "limit", "interrupted"].includes(r.status)).length, "Didn't finish today", "failed", { kind: "trouble", since: "today" })}
+    </div>
     <${Waits} waits=${state.waits} />
-    ${state.runs.length > 0 && html`<div class="find"><select aria-label="Routine" value=${routine} onChange=${(e) => setRoutine(e.target.value)}><option value="">Every routine</option>${names.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select>
-      <label class="small"><input type="checkbox" checked=${trouble} onChange=${(e) => setTrouble(e.target.checked)} /> Only ones that didn't finish</label></div>`}
-    ${shown.length || !state.runs.length ? html`<${RunTable} runs=${shown} names state=${state} />` : html`<p class="soft">None of the last ${state.runs.length} runs.</p>`}
-    ${state.runs.length === 100 && html`<p class="small soft">These are the last 100 runs. A routine's own page shows more of its runs.</p>`}`;
+    <div class="find">
+      <select aria-label="Routine" value=${f.routine} onChange=${(e) => set({ routine: e.target.value })}><option value="">Every routine</option>${names.map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}</select>
+      <select aria-label="Result" value=${f.kind} onChange=${(e) => set({ kind: e.target.value })}><option value="">Any result</option>${RUN_KINDS.map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}</select>
+      <select aria-label="Provider" value=${f.provider} onChange=${(e) => set({ provider: e.target.value })}><option value="">Any provider</option>${providerChoices.filter(([id]) => id !== "auto").map(([id]) => html`<option key=${id} value=${id}>${providerInfo(id).name}</option>`)}</select>
+      <select aria-label="When" value=${f.since} onChange=${(e) => set({ since: e.target.value })}><option value="">Any time</option><option value="today">Today</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option>${day && html`<option value="day">${date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}</option>`}</select>
+      ${(f.routine || f.kind || f.provider || f.since) && html`<button class="link small" onClick=${() => set({ routine: "", kind: "", provider: "", since: "" })}>Clear filters</button>`}
+    </div>
+    ${error ? html`<${Problems} list=${error.problems} />` : !found ? html`<${Missing} />` : html`<div class=${fresh ? "" : "old"}>${found.runs.length || !query.size ? html`<${RunTable} runs=${found.runs} names byDay state=${state} />` : html`<p class="soft">No run fits that.</p>`}
+      <${Pager} at=${f.at} size=${PAGE} total=${found.total} set=${(at) => (set({ at }), scrollTo(0, 0))} /></div>`}`;
 }
 
 function LogEntry({ e }) {
@@ -1022,6 +1201,17 @@ function LogEntry({ e }) {
   return html`<li><time>${time}</time>${e.agent ? html`<div class="by-subagent"><div class="small soft">Subagent: ${e.agent}</div>${body}</div>` : html`<div>${body}</div>`}</li>`;
 }
 
+/** Every step of a run, with a box to find one. */
+function RunLog({ events, working }) {
+  const [find, setFind] = useState("");
+  const [trouble, setTrouble] = useState(false);
+  const shown = events.filter((e) => (!trouble || ["blocked", "error", "asked"].includes(e.kind)) && matches(find, e.text, e.detail, e.agent));
+  if (!events.length) return html`<p class="soft">${working ? "Nothing yet." : "This log is gone. Logs are kept for 90 days."}</p>`;
+  return html`<div class="find"><input type="search" aria-label="Find a step" placeholder="Find a step" value=${find} onInput=${(e) => setFind(e.target.value)} />
+      <label class="small"><input type="checkbox" checked=${trouble} onChange=${(e) => setTrouble(e.target.checked)} /> Only refusals, requests and errors</label></div>
+    ${shown.length ? html`<ol class="log">${shown.map((e) => html`<${LogEntry} key=${e.id} e=${e} />`)}</ol>` : html`<p class="soft">No step fits that.</p>`}`;
+}
+
 function RunView({ id, state }) {
   const [r, error] = useData(`/runs/${id}`);
   if (!r) return html`<${Missing} error=${error} />`;
@@ -1033,13 +1223,17 @@ function RunView({ id, state }) {
   const provider = runProvider(r, configuredProvider(r, state));
   const [sent, attached] = bothWays(r.pictures);
   const subagents = r.events.filter((e) => e.kind === "tool" && e.text === "Agent").length;
-  const facts =[startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), html`<${ProviderLabel} provider=${provider} />`, r.provider && provider === r.provider && r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, subagents > 0 && `${subagents} subagent${subagents === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
-  return html`<a class="back" href="#/routines/${r.routineId}">${r.routineName}</a>
-    <div class="head"><h1>${r.headline ?? r.routineName}</h1><${Status} run=${r} />
+  const facts = [
+    ["Why it ran", startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger]],
+    ["Started", when(r.createdAt)], ["Took", took(r)],
+    ["Provider", html`<${ProviderLabel} provider=${provider} />`], ["Model", r.provider && provider === r.provider && r.model],
+    ["Tokens", spent(r)], ["Tool calls", String(r.toolCalls)], ["Subagents", subagents], ["Refused", r.blocked],
+  ].filter(([, fact]) => fact);
+  return html`<${Head} title=${r.headline ?? r.routineName} back=${[`#/routines/${r.routineId}`, r.routineName]}><${Status} run=${r} />
       ${active(r) ? html`<button class="danger" onClick=${() => act("POST", `/runs/${id}/stop`)}>Stop</button>` : !inChat(r) && r.routineExists && (r.reply ? html`<button onClick=${resend}>Send reply again</button>` : html`<button onClick=${() => startRun(r.routineId)}>Run again</button>`)}
       ${inChat(r) && html`<a class="button main" href="#/chat/${r.thread}">Open the chat</a>`}
-    </div>
-    <p class="small soft">${facts.filter(Boolean).map((fact, i) => html`${i ? " · " : ""}${fact}`)}</p>
+    <//>
+    <div class="two"><div>
     ${r.reply && html`<div class="card"><div class="small soft">You replied to <a href="#/runs/${r.continues}">an earlier run</a></div>${!isOnlyPictures(r.reply, sent) && html`<div style=${{ whiteSpace: "pre-wrap" }}>${r.reply}</div>`}<${Pictures} list=${sent} label="Pictures you sent" /></div>`}
     ${!r.reply && sent.length > 0 && html`<div class="card"><div class="small soft">Pictures you sent</div><${Pictures} list=${sent} label="Pictures you sent" /></div>`}
     ${r.cause && ["spare", "pc", "github", "web", "update", "discord", "chat"].includes(r.trigger) && html`<details class="small"><summary>What started it</summary><pre>${r.cause}</pre></details>`}
@@ -1052,11 +1246,15 @@ function RunView({ id, state }) {
     ${retrying(r) && html`<div class="note">${r.carryOn ? "It was cut off halfway and carries on where it was." : "It hasn't done anything yet, so it starts from the beginning."} ${!r.thread && html`<button onClick=${() => startRun(r.routineId)}>Try now</button>`}</div>`}
     ${r.error && html`<${Problems} list=${[r.error]} />`}
     ${(r.summary || attached.length > 0) && html`<div class="card">${r.summary && html`<${Markdown} text=${r.summary} />`}<${Pictures} list=${attached} label="Pictures from the agent" /></div>`}
+    ${active(r) && !r.summary && html`<p class="soft">Its report comes here once it's done.</p>`}
     ${r.changes && html`<h2>Changes</h2><${Changes} runId=${id} open=${r.changes === "pending"} />`}
     ${!active(r) && html`<${Edits} runId=${id} />`}
     ${!active(r) && !inChat(r) && r.routineExists && html`<${ReplyBox} routineId=${r.routineId} runId=${id} about=${r.headline ?? "your last report"} />`}
-    <h2>What happened</h2>
-    ${r.events.length ? html`<ol class="log">${r.events.map((e) => html`<${LogEntry} key=${e.id} e=${e} />`)}</ol>` : html`<p class="soft">${active(r) ? "Nothing yet." : "This log is gone. Logs are kept for 90 days."}</p>`}`;
+    </div><div>
+      <dl class="card strip">${facts.map(([name, fact]) => html`<div key=${name}><dt>${name}</dt><dd>${fact}</dd></div>`)}</dl>
+      <h2>What happened</h2>
+      <${RunLog} events=${r.events} working=${active(r)} />
+    </div></div>`;
 }
 
 // Settings
@@ -1105,7 +1303,8 @@ function ClaudeAccount({ claude }) {
     setBusy(false);
   };
   const signIn = async () => (await act("POST", "/claude/sign-in")) && toast("Sign in in the window that opened. This page notices when it's done.");
-  const save = async () => (await act("PUT", "/claude", f)) && toast("Saved.");
+  const was = { model: claude.model, runsAtOnce: claude.runsAtOnce, dailyTokens: claude.dailyTokens };
+  useUnsaved("Claude", JSON.stringify(f) !== JSON.stringify(was), () => act("PUT", "/claude", f), () => setF(was));
   return html`<h2>Claude</h2>
     <div class="card item"><div>
         <div class="title">${!a.path ? "The Claude CLI isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
@@ -1120,11 +1319,17 @@ function ClaudeAccount({ claude }) {
     <div class="cols">
       <${Field} label="Runs at the same time" hint="Up to 5"><input ...${number("runsAtOnce", 1)} /><//>
       <${Field} label="Tokens per day" hint=${`For all routines together. 0 for no limit. Today so far: ${count(claude.tokensToday)}.`}><input step="100000" ...${number("dailyTokens", 0)} /><//>
-    </div>
-    <button class="main" onClick=${save}>Save</button>`;
+    </div>`;
 }
 
-/** OpenAI's Codex, and which of the two does the work. */
+/** For routines that don't pick a provider themselves. */
+function WhoWorks({ codex }) {
+  const save = (change) => act("PUT", "/providers", { provider: codex.provider, codexModel: codex.codexModel, ...change });
+  return html`<h2>Who does the work</h2>
+    <${Field} label="Provider" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic chooses between Claude, Codex and signed-in Antigravity each time a run starts, out of those that can work. Claude goes first while less than 80% of its tightest limit is used, except that a task rated small goes to Antigravity if that's known to have more than 30% left. From then on, or if that isn't known, it goes by the kind of work and how much each has left. A routine with a model of another maker goes by that from the start. The paid Gemini API is only used if you allow that below and none of them can work. The log of each run says who was chosen and why."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>`;
+}
+
+/** OpenAI's Codex. */
 function CodexAccount({ codex }) {
   const { account: a } = codex;
   const [busy, setBusy] = useState(false);
@@ -1135,7 +1340,7 @@ function CodexAccount({ codex }) {
     setBusy(false);
   };
   const signIn = async () => (await act("POST", "/codex/sign-in")) && toast("Sign in in the browser that opened. This page notices when it's done.");
-  const save = (change) => act("PUT", "/providers", { provider: codex.provider, codexModel: codex.codexModel, ...change });
+  useUnsaved("Codex", model !== codex.codexModel, () => act("PUT", "/providers", { provider: codex.provider, codexModel: model }), () => setModel(codex.codexModel));
   return html`<h2>Codex</h2>
     <div class="card item"><div>
         <div class="title">${!a.path ? "Codex isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
@@ -1146,10 +1351,8 @@ function CodexAccount({ codex }) {
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
     <${PlanCard} plan=${codex.plan} provider="codex" />
-    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic chooses between Claude, Codex and signed-in Antigravity each time a run starts, out of those that can work. Claude goes first while less than 80% of its tightest limit is used, except that a task rated small goes to Antigravity if that's known to have more than 30% left. From then on, or if that isn't known, it goes by the kind of work and how much each has left. A routine with a model of another maker goes by that from the start. The paid Gemini API is only used if you allow that below and none of them can work. The log of each run says who was chosen and why."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
     ${codex.provider === "codex" && a.signedIn === false && html`<div class="note bad">Routines can't run on Codex until you've signed in.</div>`}
-    <${ModelField} id="codex-models" value=${model} set=${setModel} models=${a.models} blank="Codex's own default" hint="For runs on Codex." />
-    <button class="main" onClick=${async () => (await save({ codexModel: model })) && toast("Saved.")}>Save model</button>`;
+    <${ModelField} id="codex-models" value=${model} set=${setModel} models=${a.models} blank="Codex's own default" hint="For runs on Codex." />`;
 }
 
 const PLACES = [["startup", "Start when I sign in to Windows", "It starts quietly, without opening this page. Routines only run while Nightshift does."], ["menu", "Show it in the Start menu", ""]];
@@ -1203,6 +1406,7 @@ function UpdateSettings({ version, handoff, routines }) {
         ${n > 0 && !u.stage && html`<details class="small"><summary>Which files</summary>${u.files.map((f) => html`<div><code>${f}</code></div>`)}</details>`}
       </div>
       ${n > 0 && !u.stage && html`<button class=${u.older ? "" : "main"} disabled=${busy} onClick=${install}>${busy ? "Starting..." : u.older ? "Install older version" : "Install"}</button>`}</div>
+    <${ReleaseCheck} releases=${u.releases} version=${version} busy=${!!u.stage} />
     ${u.own && (u.own.length
       ? html`<details class="small"><summary>This version has changes of your own in ${u.own.length} file${u.own.length === 1 ? "" : "s"}, merged with the release</summary>${u.own.map((f) => html`<div><code>${f}</code></div>`)}</details>`
       : html`<p class="small soft">This version is the same as the release, with no changes of your own left.</p>`)}
@@ -1255,6 +1459,22 @@ function RoleSettings({ standing: s }) {
     ${changed && html`<div class="row"><button class="main" disabled=${busy || (chosen !== "use" && !name) || (contributor && !own)} onClick=${save}>${busy ? "Saving..." : "Save"}</button><button onClick=${clear}>Cancel</button></div>`}`;
 }
 
+/** Looks for a release when you say so, also if that's not done by itself. What's found is only installed once you press that too. */
+function ReleaseCheck({ releases: r, version, busy }) {
+  const [at, setAt] = useState("");
+  const look = async (install) => {
+    setAt(install ? "install" : "look");
+    await act("POST", "/update/releases/check", install ? { install } : {});
+    setAt("");
+  };
+  const install = () => confirm(`Install version ${r.found} from ${r.repo}? It takes the place of version ${version}. Changes you've made to Nightshift yourself are merged with it. Your routines, settings and history stay.`) && look(r.found);
+  return html`<div class="card item"><div>
+      <div class="title">${r.found ? `Version ${r.found} is out` : "New versions on GitHub"}</div>
+      <div class="small ${r.last && !r.last.ok ? "" : "soft"}" role="status">${!r.repo ? "Enter a repository under From GitHub to get its releases." : r.last ? `${r.last.ok ? "" : "The last check didn't work. "}${r.last.text} Checked ${when(r.last.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.` : `It hasn't looked at ${r.repo} yet.`}</div>
+    </div>
+    <div class="row">${r.found && !busy && html`<button class="main" disabled=${!!at} onClick=${install}>${at === "install" ? "Starting..." : `Install ${r.found}`}</button>`}<button disabled=${!!at || busy || !r.repo} onClick=${() => look()}>${at === "look" ? "Checking..." : "Check for updates"}</button></div></div>`;
+}
+
 /** Updates from what someone published on GitHub, instead of from a folder on this PC. */
 function ReleaseSettings({ releases: r, held, busy }) {
   const replace = async () => confirm(`Replace your own changes with version ${held.version}? What you changed in the installed Nightshift is gone once it's installed. Your source folder, routines, settings and history stay.`) && (await act("POST", "/update/releases/replace", { version: held.version })) && toast("It gets the release now.");
@@ -1269,7 +1489,6 @@ function ReleaseSettings({ releases: r, held, busy }) {
     <${Field} label="Repository" hint="Its releases are what you'd get, so only enter one whose owner you trust to run code on this PC. It has to be public."><input class="mono" autocomplete="off" value=${repo ?? r.repo} placeholder="owner/repository" onInput=${(e) => setRepo(e.target.value)} /><//>
     ${repo !== null && repo.trim() !== r.repo && html`<div class="row"><button onClick=${() => save(r.on && !!name)}>Save repository</button><button onClick=${() => setRepo(null)}>Cancel</button></div>`}
     <${Check} checked=${r.on} set=${save} label="Update from GitHub releases" hint="Looks for a new release every 6 hours, tests it and installs it once no routine is running. Your routines, settings and history stay. Changes you've made to Nightshift yourself and installed are merged with the release. If they conflict, nothing is installed and your inbox says which files." />
-    ${r.on && html`<p class="small ${r.last && !r.last.ok ? "" : "soft"}" role="status">${r.last ? `${r.last.ok ? "" : "The last check didn't work. "}${r.last.text} Checked ${when(r.last.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.` : "It hasn't looked yet."}</p>`}
     ${r.on && r.failed && !busy && html`<div class="row"><button onClick=${async () => (await act("POST", "/update/releases/retry")) && toast("It looks for the release now.")}>Try version ${r.failed} again</button>${held && html`<button onClick=${replace}>Replace my changes with the release</button>`}</div>`}`;
 }
 
@@ -1402,12 +1621,15 @@ function LinuxServer({ publicKey, folder }) {
       <button disabled=${busy || !address.trim()} onClick=${add}>${busy ? "Asking it..." : "Connect"}</button>`}</div>`;
 }
 
-function OutsideSettings({ state: { github, network } }) {
+function GitHubSettings({ github }) {
   return html`<h2>GitHub</h2>
     <p class="small">Nightshift uses your token for GitHub triggers and, if enabled, repository management. Make a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> for the repositories you need. Give it read access for triggers and the permissions needed for any management operations you want. Routines never get to see it.${github.login ? ` Now used: the token of ${github.login}.` : ""}</p>
     <${Token} label="GitHub token" path="/github/token" has=${github.hasToken} />
-    <${Check} checked=${github.management} set=${(on) => act("PUT", "/github/management", { on })} label="Allow routines to manage GitHub repositories" hint="Each routine needs its own repository grant." />
-    <h2>Other devices</h2>
+    <${Check} checked=${github.management} set=${(on) => act("PUT", "/github/management", { on })} label="Allow routines to manage GitHub repositories" hint="Each routine needs its own repository grant." />`;
+}
+
+function DeviceSettings({ network }) {
+  return html`<h2>Other devices</h2>
     <${Check} checked=${network.on} set=${(on) => act("PUT", "/network", { on })} label="Let other devices on my network reach Nightshift" hint=${`They can only start routines that have an address for that, and report how a PC is doing. This page stays closed to them. It uses port ${network.port}, and Windows may ask whether to allow it: allow it for private networks only.`} />
     ${network.problem && html`<${Problems} list=${[network.problem]} />`}
     ${network.code && html`<div class="card"><b>Watch another Windows PC</b><p class="small">Copy the folder <code>${network.folder}</code> to that PC and run <code>connect.cmd</code> there with this code. It only looks at the programs named in its <code>watch.json</code>, and you hear about it when one stops working.</p><${Copy} text=${network.code} label="Connection code" /></div>`}
@@ -1428,6 +1650,7 @@ function AntigravityAccount({ antigravity: s, chosen }) {
     await act("POST", "/antigravity/look");
     setBusy(false);
   };
+  useUnsaved("Antigravity", model !== s.model, () => act("PUT", "/antigravity", { model }), () => setModel(s.model));
   const signIn = async () => (await act("POST", "/antigravity/sign-in")) && toast("Sign in with Google in the browser that opened. This page notices when it's done.");
   return html`<h2>Antigravity</h2>
     <p class="small">Runs routines with Google's Antigravity CLI on your own Google plan, without an API key. What a routine reads then goes to Google.</p>
@@ -1445,50 +1668,75 @@ function AntigravityAccount({ antigravity: s, chosen }) {
     <${PlanCard} plan=${s.limits} provider="antigravity" raw=${a.usage} />
     ${a.signedIn && html`
       <${ModelField} id="antigravity-models" value=${model} set=${setModel} models=${a.models} blank="Antigravity's own default" hint="For runs on Antigravity. A routine's own model only counts there if it starts with gemini-." />
-      <button class="main" onClick=${async () => (await act("PUT", "/antigravity", { model })) && toast("Saved.")}>Save model</button>
       <p class="small soft">Pick Antigravity directly, or let Automatic use it: first for a task that's rated small, if more than 30% is left of each limit, and otherwise when Claude has used 80% or more of a limit and Antigravity has more room, or when Claude and Codex can't work. Automatic goes by the limits above and asks for a new report when the last one is older than 10 minutes. Look again does that too. If the report can't be read, Antigravity's room counts as unknown. Plan left over still needs a provider that reports comparable quota windows. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
 }
 
 function GeminiAccount({ g }) {
   const [model, setModel] = useState(g.model);
   const [auto, setAuto] = useState(g.auto);
+  useUnsaved("Gemini", model !== g.model || auto !== g.auto, () => act("PUT", "/gemini", { model, auto }), () => (setModel(g.model), setAuto(g.auto)));
   return html`<h2>Gemini</h2>
     <${Token} label="Google AI Studio API key" path="/gemini/token" has=${g.has}
       hint="Use a key restricted to the Gemini API. Windows encrypts it for this account. Saving checks available models and turns off automatic fallback. Google receives prompts, conversation history and tool results on Gemini runs. Charges may apply." />
     ${g.has && html`<button onClick=${() => act("POST", "/gemini/look")}>Refresh models</button>
       <${ModelField} id="gemini-models" value=${model} set=${setModel} models=${g.models} blank="Choose a model" hint="Choose a text model with function calling." />
       <label><input type="checkbox" checked=${auto} onChange=${e => setAuto(e.target.checked)} /> Allow Automatic to use the paid Gemini API when Claude, Codex, and Antigravity are unavailable or at their limits</label>
-      <button class="main" onClick=${async () => (await act("PUT", "/gemini", { model, auto })) && toast("Saved.")}>Save Gemini settings</button>
       <div class="small">Google reports tokens per run. No remaining plan percentage is available. Plan left over cannot start Gemini runs.</div>
       ${g.plan?.blockedUntil && html`<div class="note">Gemini quota reached. Retry ${when(g.plan.blockedUntil)}.</div>`}`}`;
 }
 
-function Settings({ state }) {
+/** Every part of Settings: the section it's in, its heading, and other words you might look for. */
+const SETTINGS = [
+  ["general", "General", [["about", "About you", "what every routine should know role projects"], ["brief", "Morning brief", "inbox time days weekdays"], ["pc", "On this PC", "startup start windows start menu notification check quit version"]]],
+  ["providers", "AI providers", [["work", "Who does the work", "provider automatic default"], ["claude", "Claude", "anthropic sign in model runs at the same time tokens per day limit plan"], ["codex", "Codex", "openai chatgpt sign in model plan"], ["antigravity", "Antigravity", "google sign in model plan agy"], ["gemini", "Gemini", "google api key paid model"]]],
+  ["connections", "Connections", [["discord", "Discord", "bot token server channel chat log overview board away phone"], ["github", "GitHub", "token repositories management pull requests issues"], ["apps", "Claude apps on this PC", "desktop claude code extension skill control"]]],
+  ["devices", "Devices", [["devices", "Other devices", "network address port linux server ssh pm2 watch windows pc firewall"]]],
+  ["updates", "Updates", [["updates", "Updates", "source folder install version github releases repository fix check for updates now"]]],
+];
+
+/** All sections stay on the page, and only the one you're on shows, so what you've typed is still there when you come back. */
+function Settings({ state, section, part }) {
+  const [find, setFind] = useState("");
+  const now = SETTINGS.some(([id]) => id === section) ? section : "general";
+  useEffect(() => void (part && document.getElementById(`set-${part}`)?.scrollIntoView({ block: "start" })), [now, part]);
+  const found = find.trim() ? SETTINGS.flatMap(([id, title, parts]) => parts.filter(([, name, words]) => matches(find, title, name, words)).map(([to, name]) => [id, title, to, name])) : null;
+  const panel = (id, body) => html`<section class="panel" id=${`set-${id}`} key=${id}>${body}</section>`;
+  const on = (id, panels) => html`<div class="panels" key=${id} hidden=${id !== now}>${panels}</div>`;
+  return html`<${Head} title="Settings" />
+  <div class="with-nav">
+    <div class="jump">
+      <input type="search" aria-label="Find a setting" placeholder="Find a setting" value=${find} onInput=${(e) => setFind(e.target.value)} />
+      ${found && html`<div class="found-list" role="status">${found.length ? found.map(([id, title, to, name]) => html`<a key=${to} href="#/settings/${id}/${to}" onClick=${() => setFind("")}>${name}<span class="small soft">${title}</span></a>`) : html`<p class="small soft">No setting has that.</p>`}</div>`}
+      ${!found && html`<nav aria-label="Settings">${SETTINGS.map(([id, title]) => html`<a key=${id} href="#/settings/${id}" aria-current=${id === now ? "page" : undefined}>${title}</a>`)}</nav>`}
+    </div>
+    <div><h2 class="section">${SETTINGS.find(([id]) => id === now)[1]}</h2>
+      ${on("general", [panel("about", html`<${AboutYou} />`), panel("brief", html`<${BriefSettings} brief=${state.brief} />`), panel("pc", html`<${WindowsSettings} state=${state} />`)])}
+      ${on("providers", [panel("work", html`<${WhoWorks} codex=${state.codex} />`), panel("claude", html`<${ClaudeAccount} claude=${state.claude} />`), panel("codex", html`<${CodexAccount} codex=${state.codex} />`), panel("antigravity", html`<${AntigravityAccount} antigravity=${state.antigravity} chosen=${state.codex.provider === "antigravity"} />`),
+        panel("gemini", html`<${GeminiAccount} key=${JSON.stringify([state.gemini.has, state.gemini.model, state.gemini.auto])} g=${state.gemini} />`)])}
+      ${on("connections", [panel("discord", html`<${DiscordSettings} discord=${state.discord} />`), panel("github", html`<${GitHubSettings} github=${state.github} />`), panel("apps", html`<${ClaudeApps} link=${state.claudeLink} />`)])}
+      ${on("devices", [panel("devices", html`<${DeviceSettings} network=${state.network} />`)])}
+      ${on("updates", [panel("updates", html`<${UpdateSettings} version=${state.version} handoff=${state.developmentHandoff} routines=${state.routines} />`)])}
+      <${SaveBar} saved=${() => toast("Saved.")} />
+    </div></div>`;
+}
+
+function AboutYou() {
+  const [saved, setSaved] = useState(null);
   const [text, setText] = useState(null);
-  const { brief } = state;
+  useEffect(() => void api("GET", "/about-me").then((r) => (setSaved(r.text), setText(r.text)), failed), []);
+  useUnsaved("About you", text !== saved, async () => (await act("PUT", "/about-me", { text })) && (setSaved(text), true), () => setText(saved));
+  return html`<h2>About you</h2>
+    <${Field} label="What every routine should know" hint="Every routine reads this from its next run on. Good for your role, how you like reports written, and what your projects are."><textarea rows="8" value=${text ?? ""} disabled=${text === null} onInput=${(e) => setText(e.target.value)}></textarea><//>`;
+}
+
+function BriefSettings({ brief }) {
   const setBrief = (change) => act("PUT", "/brief", { ...brief, ...change });
-  useEffect(() => void api("GET", "/about-me").then((r) => setText(r.text), failed), []);
-  const save = async () => (await act("PUT", "/about-me", { text })) && toast("Saved. Every routine sees it from its next run.");
-  return html`<div class="head"><h1>Settings</h1></div>
-    <${ClaudeAccount} claude=${state.claude} />
-    <${CodexAccount} codex=${state.codex} />
-    <${AntigravityAccount} antigravity=${state.antigravity} chosen=${state.codex.provider === "antigravity"} />
-    <${GeminiAccount} key=${JSON.stringify([state.gemini.has, state.gemini.model, state.gemini.auto])} g=${state.gemini} />
-    <h2>About you</h2>
-    <${Field} label="What every routine should know" hint="Every routine reads this. Good for your role, how you like reports written, and what your projects are."><textarea rows="8" value=${text ?? ""} disabled=${text === null} onInput=${(e) => setText(e.target.value)}></textarea><//>
-    <button class="main" disabled=${text === null} onClick=${save}>Save</button>
-    <${WindowsSettings} state=${state} />
-    <${UpdateSettings} version=${state.version} handoff=${state.developmentHandoff} routines=${state.routines} />
-    <h2>Morning brief</h2>
+  return html`<h2>Morning brief</h2>
     <${Check} checked=${brief.enabled} set=${(enabled) => setBrief({ enabled })} label="Put a brief in my inbox" hint="What's waiting for you, what ran and what didn't finish since the last one. Nightshift writes it itself, so it uses no tokens. If there's nothing to say, you don't get one." />
     ${brief.enabled && html`<div class="cols">
       <${Field} label="Time"><input type="time" value=${brief.time} onChange=${(e) => e.target.value && setBrief({ time: e.target.value })} /><//>
       <${Field} label="Days"><select value=${brief.days} onChange=${(e) => setBrief({ days: e.target.value })}><option value="weekdays">Weekdays</option><option value="daily">Every day</option></select><//>
-    </div>`}
-    <${DiscordSettings} discord=${state.discord} />
-    <${ClaudeApps} link=${state.claudeLink} />
-    <${OutsideSettings} state=${state} />
-    `;
+    </div>`}`;
 }
 
 /** The Claude desktop app and Claude Code, as ways to control Nightshift. */
@@ -1512,36 +1760,34 @@ function Usage({ state }) {
   const last = useRef(null);
   if (fresh) last.current = fresh;
   const u = last.current; // keeps the old numbers on screen until the new ones are there
-  if (!u) return html`<div class="head"><h1>Usage</h1></div><${Missing} error=${error} />`;
+  if (!u) return html`<${Head} title="Usage" /><${Missing} error=${error} />`;
   const [name, before] = PERIODS[u.period];
   const next = u.period.startsWith("next");
   const lastDay = new Date(u.end - 1).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   const young = u.since && Date.now() - u.since < 7 * 86_400_000;
   const whole = (x) => count(x.used + x.expected);
   const planned = u.unknown.length;
-  return html`<div class="head"><h1>Usage</h1></div>
-    <div class="find">
-      <select aria-label="Period" value=${period} onChange=${(e) => setPeriod(e.target.value)}>${Object.entries(PERIODS).map(([value, [label]]) => html`<option value=${value}>${label}</option>`)}</select>
-    </div>
+  return html`<${Head} title="Usage"><select aria-label="Period" value=${period} onChange=${(e) => setPeriod(e.target.value)}>${Object.entries(PERIODS).map(([value, [label]]) => html`<option value=${value}>${label}</option>`)}</select><//>
     <div class=${fresh ? "" : "old"}>
     <div class="tiles">
       ${!next && html`<div class="card"><div class="small soft">Used so far</div><b>${spent(u)}</b><div class="small soft">tokens ${name.toLowerCase()}</div></div>`}
       <div class="card"><div class="small soft">Expected ${next ? name.toLowerCase() : "in total"}</div><b>${whole(u)}</b><div class="small soft">by ${lastDay}</div></div>
       <div class="card"><div class="small soft">${before}</div><b>${count(u.previous)}</b><div class="small soft">${u.since > u.before ? `tokens since ${new Date(u.since).toLocaleDateString([], { day: "numeric", month: "long" })}` : next ? "tokens" : "tokens in total"}</div></div>
     </div>
-    ${u.overLimit && html`<div class="note">Your routines will probably go over your limit of ${count(u.overLimit)} tokens a day. Once they're there, none starts until the next day. You can change the limit under <a href="#/settings">Settings</a>.</div>`}
-    <${PlanCard} plan=${state.claude.plan} provider="claude" />
+    ${u.overLimit && html`<div class="note">Your routines will probably go over your limit of ${count(u.overLimit)} tokens a day. Once they're there, none starts until the next day. You can change the limit under <a href="#/settings/providers">Settings</a>.</div>`}
+    <div class="dash"><div class="card"><${DaysChart} days=${u.days} pick=${(d) => go(`/runs/day/${d.at}`)} count=${count} label=${`Tokens per day. ${count(u.used)} used so far, ${whole(u)} expected by ${lastDay}. The same numbers are in the table below.`} />
+      <details class="small"><summary>As a table</summary><div class="scroll"><table class="numbers"><tr><th>Day</th>${!next && html`<th>Used</th>`}<th>${next ? "Expected" : "Still expected"}</th></tr>
+        ${u.days.map((d) => html`<tr key=${d.at}><td>${d.used > 0 ? html`<a href="#/runs/day/${d.at}">${new Date(d.at).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}</a>` : new Date(d.at).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}</td>${!next && html`<td>${d.used.toLocaleString()}</td>`}<td>${d.expected.toLocaleString()}</td></tr>`)}</table></div></details>
+      ${planned ? html`<p class="small soft">Not in the estimate yet, because ${planned === 1 ? "it hasn't" : "they haven't"} run so far: ${u.unknown.join(", ")}.</p>` : null}</div>
+    <div><${PlanCard} plan=${state.claude.plan} provider="claude" />
     <${PlanCard} plan=${state.codex.plan} provider="codex" />
     <${PlanCard} plan=${state.antigravity.limits} provider="antigravity" raw=${state.antigravity.account.usage} />
     ${u.tips?.length > 0 && html`<div class="card"><b>Worth a look</b>${u.tips.map((t) => html`<p class="small" key=${t.id + t.text}><a href="#/routines/${t.id}">${t.name}</a>: ${t.text}</p>`)}
       <div class="small soft">From each routine's last 5 runs. Nightshift works this out itself, so it uses no tokens.</div></div>`}
-    <div class="card"><${DaysChart} days=${u.days} count=${count} label=${`Tokens per day. ${count(u.used)} used so far, ${whole(u)} expected by ${lastDay}. The same numbers are in the table below.`} />
-      <details class="small"><summary>As a table</summary><div class="scroll"><table class="numbers"><tr><th>Day</th>${!next && html`<th>Used</th>`}<th>${next ? "Expected" : "Still expected"}</th></tr>
-        ${u.days.map((d) => html`<tr key=${d.at}><td>${new Date(d.at).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}</td>${!next && html`<td>${d.used.toLocaleString()}</td>`}<td>${d.expected.toLocaleString()}</td></tr>`)}</table></div></details>
-      ${planned ? html`<p class="small soft">Not in the estimate yet, because ${planned === 1 ? "it hasn't" : "they haven't"} run so far: ${u.unknown.join(", ")}.</p>` : null}</div>
+    </div></div>
     <h2>By routine</h2>
     ${u.routines.length ? html`<div class="scroll"><table class="numbers"><tr><th>Routine</th>${!next && html`<th>Runs</th>`}<th>Per run</th>${!next && html`<th>Used</th>`}<th>Expected${next ? "" : " in total"}</th></tr>
-      ${u.routines.map((r) => html`<tr key=${r.id}><td>${r.exists ? html`<a href="#/routines/${r.id}">${r.name}</a>` : html`${r.name} <span class="small soft">(deleted)</span>`}</td>${!next && html`<td>${r.runs}</td>`}<td>${r.perRun === null ? "-" : count(r.perRun)}</td>${!next && html`<td>${spent(r)}</td>`}<td>${u.unknown.includes(r.name) ? "?" : whole(r)}</td></tr>`)}</table></div>` : html`<p class="soft">No routines yet.</p>`}
+      ${u.routines.map((r) => html`<tr key=${r.id}><td>${r.exists ? html`<a href="#/routines/${r.id}">${r.name}</a>` : html`${r.name} <span class="small soft">(deleted)</span>`}</td>${!next && html`<td>${r.runs ? html`<a href="#/runs/routine/${r.id}">${r.runs}</a>` : 0}</td>`}<td>${r.perRun === null ? "-" : count(r.perRun)}</td>${!next && html`<td>${spent(r)}</td>`}<td>${u.unknown.includes(r.name) ? "?" : whole(r)}</td></tr>`)}</table></div>` : html`<p class="soft">No routines yet.</p>`}
     ${!next && html`<p class="small soft">Read ${count(u.tokensIn)}, of which ${count(u.tokensCached)} from the cache. Written ${count(u.tokensOut)}.</p>`}
     <h2>Where the numbers come from</h2>
     <p class="small soft">${young ? html`<b>Nightshift hasn't been running for a week yet, so what it expects is still a rough guess.</b> ` : ""}What's expected is what a routine's last 10 runs took on average, times the runs its schedule has left, as if this PC stays on. Runs you start yourself, your replies and runs set off by files are assumed to go on as in the last four weeks.</p>
@@ -1558,25 +1804,71 @@ function Page({ route, state }) {
   if (view === "routines") {
     if (id === "new") return html`<${NewRoutine} key=${`new ${action ?? ""} ${extra ?? ""}`} from=${action} copyOf=${extra} state=${state} />`;
     if (action === "edit") return html`<${EditRoutine} key=${id} id=${id} state=${state} />`;
-    return id ? html`<${RoutineView} key=${id} id=${id} state=${state} />` : html`<${Routines} state=${state} />`;
+    return id ? html`<${RoutineView} key=${id} id=${id} tab=${action} state=${state} />` : html`<${Routines} state=${state} />`;
   }
+  if (view === "runs" && (id === "day" || id === "routine")) return html`<${Runs} key=${`${id} ${action}`} state=${state} day=${id === "day" ? action : undefined} routineId=${id === "routine" ? action : undefined} />`;
   if (view === "runs") return id ? html`<${RunView} key=${id} id=${id} state=${state} />` : html`<${Runs} state=${state} />`;
-  if (view === "chat") return id ? html`<${Conversation} key=${id} id=${id} state=${state} />` : html`<${Chats} />`;
+  if (view === "chat") return html`<${ChatPage} id=${id} state=${state} />`;
   if (view === "ideas") return html`<${Ideas} state=${state} />`;
   if (view === "usage") return html`<${Usage} state=${state} />`;
-  return view === "settings" ? html`<${Settings} state=${state} />` : html`<${Inbox} state=${state} />`;
+  return view === "settings" ? html`<${Settings} state=${state} section=${id} part=${action} />` : html`<${Inbox} state=${state} id=${id} />`;
 }
 
 const readRoute = () => location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+
+/** Ctrl+K: goes to a page, a setting, a routine, a chat or a run by its name. */
+function Finder({ state, close }) {
+  const [find, setFind] = useState("");
+  const [at, setAt] = useState(0);
+  const [chats, setChats] = useState([]);
+  useEffect(() => void api("GET", "/chats").then((c) => setChats(c.chats), () => {}), []);
+  const all = [
+    ...TABS.map(([id, name]) => ["Page", name, `/${id}`]),
+    ["Page", "New routine", "/routines/new"], ["Page", "New chat", "/chat"],
+    ...state.routines.map((r) => ["Routine", r.name, `/routines/${r.id}`]),
+    ...SETTINGS.flatMap(([id, title, parts]) => parts.map(([to, name, words]) => ["Setting", name, `/settings/${id}/${to}`, `${title} ${words}`])),
+    ...chats.map((c) => ["Chat", c.title, `/chat/${c.id}`]),
+    ...state.runs.map((r) => ["Run", r.headline ?? r.routineName, `/runs/${r.id}`, `${r.routineName} ${when(r.createdAt)}`, `${r.routineName}, ${when(r.createdAt)}`]),
+  ];
+  const shown = all.filter(([kind, name, , more]) => matches(find, kind, name, more)).slice(0, 12);
+  const pick = Math.min(at, shown.length - 1);
+  const open = (path) => (close(), go(path));
+  const keys = (e) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && shown.length) setAt((pick + step + shown.length) % shown.length);
+    else if (e.key === "Enter" && shown[pick]) open(shown[pick][2]);
+    else return;
+    e.preventDefault();
+  };
+  return html`<${Modal} title="Go to" close=${close}>
+    <input type="search" autofocus role="combobox" aria-expanded="true" aria-controls="finder" aria-activedescendant=${shown.length ? `find-${pick}` : undefined} aria-label="Find anything" placeholder="A routine, run, chat, page or setting" value=${find} onInput=${(e) => (setFind(e.target.value), setAt(0))} onKeyDown=${keys} />
+    <div id="finder" role="listbox" aria-label="Results">${shown.map(([kind, name, path, , about], i) => html`<div key=${kind + path} id=${`find-${i}`} role="option" aria-selected=${i === pick} onPointerMove=${() => i !== pick && setAt(i)} onClick=${() => open(path)}><span>${name}</span><span class="small soft">${about ?? kind}</span></div>`)}</div>
+    ${!shown.length && html`<p class="soft">Nothing is called that. Only the last 100 runs are looked through.</p>`}<//>`;
+}
 
 function App() {
   const [state, error] = useData("/state");
   const [route, setRoute] = useState(readRoute);
   const [message, setMessage] = useState(null);
   const [gone, setGone] = useState(null);
+  const [finding, setFinding] = useState(false);
+  const [side, setSide] = useKept("side", "open");
   useEffect(() => {
-    const onHash = () => (setRoute(readRoute()), scrollTo(0, 0));
+    let was = readRoute();
+    const onHash = () => {
+      const now = readRoute();
+      if (was[0] === "settings" && now[0] !== "settings" && hasUnsaved() && !confirm("Leave Settings without saving your changes?")) return history.replaceState(null, "", `#/${was.join("/")}`);
+      was = now;
+      setRoute(now);
+      scrollTo(0, 0);
+    };
+    const onKey = (e) => {
+      if (e.key.toLowerCase() !== "k" || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (!document.querySelector("dialog[open]")) setFinding(true);
+    };
     window.addEventListener("hashchange", onHash);
+    window.addEventListener("keydown", onKey);
     const source = new EventSource("/api/events");
     source.addEventListener("change", () => window.dispatchEvent(new Event("nightshift-change")));
     source.onopen = () => (setGone(null), window.dispatchEvent(new Event("nightshift-change")));
@@ -1584,7 +1876,7 @@ function App() {
     window.addEventListener("nightshift-quit", () => setGone("Nightshift has stopped. You can close this page. To start it again, use the Start menu or nightshift.cmd."));
     let timer;
     toast = (text) => (setMessage(text), clearTimeout(timer), (timer = setTimeout(() => setMessage(null), 6000)));
-    return () => (window.removeEventListener("hashchange", onHash), source.close());
+    return () => (window.removeEventListener("hashchange", onHash), window.removeEventListener("keydown", onKey), source.close());
   }, []);
 
   // After an update, this page is still the old one. What you've typed in a form is kept.
@@ -1604,19 +1896,24 @@ function App() {
   const usedUp = !state ? [] : [["claude", state.claude.plan], ["codex", state.codex.plan], ["antigravity", state.antigravity.limits]].filter(([id, plan]) =>
     plan?.blockedUntil && [state.codex.provider, ...state.routines.filter((r) => r.enabled).map((r) => r.provider)].some((p) => p === id || p === "auto"));
   const codexWorks = state && ((state.antigravity.account.signedIn === true && state.codex.provider === "antigravity") || (state.codex.account.signedIn === true && ["codex", "auto"].includes(state.codex.provider)) || (state.gemini.has && (state.codex.provider === "gemini" || (state.codex.provider === "auto" && state.gemini.auto))));
-  return html`<div id="layout">
+  const busy = state?.runs?.filter(active).length ?? 0;
+  const badge = { inbox: [waiting, "unread"], runs: [busy, "running or waiting"] };
+  return html`<div id="layout" class=${side === "small" ? "small-side" : ""}>
     <nav id="side" aria-label="Main">
-      <div id="brand"><img src="/icon.svg" alt="" />Nightshift</div>
-      ${TABS.map(([v, label]) => html`<a href="#/${v}" aria-current=${v === view ? "page" : undefined}>${label}${v === "inbox" && waiting ? html`<span class="count" aria-label="${waiting} unread">${waiting}</span>` : null}</a>`)}
-      ${state && html`<div class="foot"><button onClick=${() => act("PUT", "/paused", { paused: !state.paused })}>${state.paused ? "Resume everything" : "Pause everything"}</button></div>`}
+      <div id="brand"><img src="/icon.svg" alt="" /><span>Nightshift</span></div>
+      <button class="go" title="Search (Ctrl+K)" aria-label="Search" disabled=${!state} onClick=${() => setFinding(true)}><${Icon} name="search" /><span>Search</span><kbd>Ctrl K</kbd></button>
+      <div class="tabs-main">${TABS.map(([v, label]) => html`<a href="#/${v}" title=${side === "small" ? label : undefined} aria-current=${v === view ? "page" : undefined}><${Icon} name=${v} /><span>${label}</span>${badge[v]?.[0] ? html`<b class="count ${v === "runs" ? "quiet" : ""}" aria-label="${badge[v][0]} ${badge[v][1]}">${badge[v][0]}</b>` : null}</a>`)}</div>
+      <div class="foot">${state && html`<button class="pause" title=${state.paused ? "Resume everything" : "Pause everything"} onClick=${() => act("PUT", "/paused", { paused: !state.paused })}>${state.paused ? "Resume" : "Pause"}<span> everything</span></button>`}
+        <button class="fold" aria-expanded=${side !== "small"} aria-label="Menu with names" title=${side === "small" ? "Show names" : "Only show icons"} onClick=${() => setSide(side === "small" ? "open" : "small")}><${Icon} name="side" /></button></div>
     </nav>
     <main>
       ${gone ? html`<${Problems} list=${[gone]} />` : error && state && html`<${Problems} list=${error.problems} />`}
       ${state?.paused && html`<div class="note">Everything is paused. Runs in progress will finish, but nothing new starts.</div>`}
-      ${account && !codexWorks && view !== "settings" && (account.signedIn === false || account.missing) && html`<div class="note bad item"><span>${account.path ? "The Claude CLI isn't signed in" : "The Claude CLI isn't on this PC"}. Routines that need Claude can’t use it until it’s available.</span><a class="button" href="#/settings">${account.path ? "Sign in" : "See Settings"}</a></div>`}
+      ${account && !codexWorks && view !== "settings" && (account.signedIn === false || account.missing) && html`<div class="note bad item"><span>${account.path ? "The Claude CLI isn't signed in" : "The Claude CLI isn't on this PC"}. Routines that need Claude can’t use it until it’s available.</span><a class="button" href="#/settings/providers">${account.path ? "Sign in" : "See Settings"}</a></div>`}
       ${usedUp.map(([id, plan]) => html`<div class="note" key=${id}>The usage limit of your <${ProviderLabel} provider=${id} /> plan is used up. Routines waiting for it can try again ${when(plan.blockedUntil).replace(/^Today /, "at ").replace(/^Tomorrow/, "tomorrow")}.</div>`)}
       ${state ? html`<${Page} route=${route} state=${state} />` : html`<${Missing} error=${error} />`}
     </main>
+    ${finding && state && html`<${Finder} state=${state} close=${() => setFinding(false)} />`}
     ${message && html`<div id="toast" role="status">${message}</div>`}
   </div>`;
 }

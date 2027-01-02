@@ -51,6 +51,19 @@ test("a tag with other code than its release isn't used", async (t) => {
   assert.deepEqual(w.installs, []);
 });
 
+test("if you ask for a release that conflicts with your own changes, it says why and changes nothing", async (t) => {
+  const w = await world(t);
+  const app = w.installed(MINE);
+  w.publish("1.1.0", { "src/code.ts": code({ 5: "theirs" }) });
+  w.db.setSetting("releaseUpdates", "no");
+  const updater = w.begin(app);
+  await updater.lookNow();
+  assert.deepEqual([updater.look().releases.found, w.notices()], ["1.1.0", []]);
+  await updater.lookNow("1.1.0");
+  assert.match(updater.look().releases.last!.text, /^Version 1\.1\.0 wasn't installed\. [\s\S]*src\/code\.ts/);
+  assert.deepEqual([updater.look().releases.found, updater.busy, w.installs, w.notices().length], ["1.1.0", false, [], 1]);
+});
+
 test("if GitHub is out of reach, it's only tried later", async (t) => {
   const w = await world(t);
   const app = w.installed(MINE);
