@@ -4,7 +4,7 @@ Versions here are versions of the source. Being listed doesn't mean that a versi
 
 ## 1.18.59
 
-Source only for now. Its full preinstall tests and installation aren't confirmed yet. It includes the changes listed under 1.18.58, which was never installed.
+It includes the changes listed under 1.18.58, which was never installed.
 
 - Before a routine merges a pull request from your own account with Nightshift's GitHub tool, Nightshift now also asks you if a commit in it is by another GitHub account, or if it can't read all the commits. The question lists the commits by others. GitHub lists 250 commits at most, so it also asks if there are more. A commit counts as yours if its email address doesn't belong to a GitHub account, and someone who may push to the repository could also enter your address. The tests use a pretend GitHub, and no real pull request with someone else's commit has been tried yet. See [Review pull requests from friends](../README.md#review-pull-requests-from-friends), [`src/github-management.ts`](../src/github-management.ts), [the tests](../test/github-pulls.test.ts) and [the pull request collaboration spec](../openspec/specs/pull-request-collaboration/spec.md).
 - If the network fails while the Discord bot sends you something from your inbox, such as a question, it tries again after 15 seconds. Before, it waited until something else happened in Nightshift. If Discord got the message but its answer was lost, the next try doesn't post it a second time. Entries for the log in your server still wait for the next change. The tests use a pretend Discord. See [`src/discord.ts`](../src/discord.ts) and [the tests](../test/away.test.ts).
