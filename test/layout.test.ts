@@ -39,7 +39,8 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   const press = (words: string) => page.look(`[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === ${JSON.stringify(words)}).click()`);
   await has("the providers", `!!${tokens}?.offsetWidth`);
   // Without the Claude CLI, as on GitHub, a note about that is above the bar and moves everything down.
-  await page.look(`void document.head.append(Object.assign(document.createElement("style"), { textContent: "main > .note { display: none !important; }" }))`);
+  await page.look(`void document.styleSheets[0].insertRule("main > .note { display: none !important; }", document.styleSheets[0].cssRules.length)`);
+  assert.equal(await page.look(`(() => { const main = document.querySelector("main"), note = main.appendChild(Object.assign(document.createElement("div"), { className: "note" })), { display } = getComputedStyle(note); note.remove(); return display; })()`), "none");
   assert.equal(await page.look(`!!document.querySelector(".savebar")`), false);
   await page.look(`(() => { const i = ${tokens}; i.value = "500000"; i.dispatchEvent(new Event("input", { bubbles: true })); })()`);
   await has("the bar", `document.querySelector(".savebar")?.textContent.includes("Claude")`);
