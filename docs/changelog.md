@@ -2,6 +2,18 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.65
+
+It includes the changes listed under 1.18.64, which was never installed.
+
+- You can say yes to taking in a pull request at any time, also while a routine changes the source or an update is being tested or installed. It then waits in line and gets in by itself. A run that's at work and may change the source goes first, with the update it asks for, and so does the fix of a failed update. Runs that haven't begun and may change the source without asking wait for the pull request and say so. Other routines and your conversations don't wait for it. The tests use real Git in temporary folders and a pretend GitHub, and no real pull request has been taken in yet. See [When its turn comes](../README.md#when-its-turn-comes), [`src/pull-line.ts`](../src/pull-line.ts), [the tests](../test/pull-line.test.ts) and [the pull request collaboration spec](../openspec/specs/pull-request-collaboration/spec.md).
+- At its turn, everything that your yes depended on is checked again. If the pull request was closed or has new commits, or the routine may no longer manage the repository, it isn't taken in, and the inbox says why. It waits 3 days at most. If GitHub can't be reached, it's tried again every 10 minutes. A restart doesn't lose your yes, and the token is never saved with it. If Nightshift is closed during its tests, they start again, but not after the third time.
+- **Settings**, **Updates** lists the pull requests in line and what each waits for. **Take out** takes back your yes, until the tests begin. `list_taken_in` shows routines what waits. The same commit isn't queued or asked about twice. See [`ui/app.js`](../ui/app.js) and [the page's test](../test/role-form.test.ts).
+- If a pull request conflicts with main, its author gets one comment for that commit, with what to do and, if known, the files. It counts towards the limits for what agents write there. If GitHub already reports the conflict, you aren't asked. If it only conflicts with work that isn't published yet, only you are told. See [When it conflicts](../README.md#when-it-conflicts), [`src/take-in.ts`](../src/take-in.ts) and [`src/github-management.ts`](../src/github-management.ts).
+- If a pull request couldn't be taken in and some files couldn't be put back, the notice now says that parts of it may still be in the source. Before, it said that it wasn't. See [`src/updates.ts`](../src/updates.ts).
+- **Contribute to Nightshift** now asks before `git switch -C`, which can move a branch that's already there, so that commits which weren't pushed drop off it. Its new branches start with `feature/`. See [the template](../templates/contribute-to-nightshift.yaml) and [the test of its rules](../test/sources.test.ts).
+- The test that stopped 1.18.64 no longer replaces a file while it's being read, which Windows can refuse. See [that test](../test/away.test.ts).
+
 ## 1.18.64
 
 Source only. This version failed preinstall testing and was not installed. Its changes are part of 1.18.65.
