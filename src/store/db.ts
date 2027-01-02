@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 /** Columns added since the first version, by table, so an older database gets them too. */
 const ADDED: Record<string, Record<string, string>> = {
   runs: { copy: "TEXT", project: "TEXT", changes: "TEXT", thread: "TEXT", provider: "TEXT", quotaWait: "TEXT", waitFor: "TEXT", added: "TEXT", rating: "TEXT" },
-  ideas: { rating: "TEXT", rank: "INTEGER", queuedAt: "INTEGER", startedRun: "TEXT" },
+  ideas: { rating: "TEXT", rank: "INTEGER", queuedAt: "INTEGER", startedRun: "TEXT", needs: "TEXT" },
   inbox: { questions: "TEXT", response: "TEXT" },
   events: { agent: "TEXT" },
 };
@@ -68,7 +68,7 @@ const RUN_FIELDS = new Set<keyof Run>([
   "copy", "project", "changes", "continues", "provider", "quotaWait", "waitFor", "added", "rating",
 ]);
 
-const IDEA_FIELDS = ["title", "about", "status", "routineId", "takenBy", "takenName", "runId", "note", "rating"] as const;
+const IDEA_FIELDS = ["title", "about", "status", "routineId", "takenBy", "takenName", "runId", "note", "rating", "needs"] as const;
 /** The place after all others in your order of ideas. */
 const LAST_RANK = "(SELECT COALESCE(MAX(rank), 0) + 1 FROM ideas)";
 
@@ -237,6 +237,16 @@ export class Db {
   tokensToday(): number {
     const midnight = new Date().setHours(0, 0, 0, 0);
     return this.#get<{ n: number }>("SELECT COALESCE(SUM(tokensIn + tokensOut), 0) n FROM runs WHERE startedAt >= ?", midnight)!.n;
+  }
+
+  /** How many runs started since local midnight finished or didn't (matching RUN_KINDS in server.ts). */
+  runsToday(now = Date.now()): { finished: number; trouble: number } {
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    const row = this.#get<{ finished: number; trouble: number }>(
+      "SELECT COALESCE(SUM(status = 'succeeded'), 0) finished, COALESCE(SUM(status IN ('failed','limit','interrupted')), 0) trouble FROM runs WHERE createdAt >= ?",
+      midnight,
+    )!;
+    return { finished: row.finished, trouble: row.trouble };
   }
 
   spentSince(at: number): Spent[] {
@@ -486,9 +496,9 @@ export class Db {
 
   // The ideas board
 
-  addIdea(i: Pick<Idea, "title" | "about" | "status" | "routineId" | "byRun" | "byName" | "rating">): number {
+  addIdea(i: Pick<Idea, "title" | "about" | "status" | "routineId" | "byRun" | "byName" | "rating"> & { needs?: string | null }): number {
     const now = Date.now();
-    return this.#run(`INSERT INTO ideas (at, title, about, status, routineId, byRun, byName, rating, changedAt, rank) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === "open" ? LAST_RANK : "NULL"})`, now, i.title, i.about, i.status, i.routineId, i.byRun, i.byName, i.rating, now);
+    return this.#run(`INSERT INTO ideas (at, title, about, status, routineId, byRun, byName, rating, needs, changedAt, rank) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === "open" ? LAST_RANK : "NULL"})`, now, i.title, i.about, i.status, i.routineId, i.byRun, i.byName, i.rating, i.needs ?? null, now);
   }
 
   idea(id: number): Idea | null {
@@ -513,6 +523,11 @@ export class Db {
   /** Gives an open idea another place, without counting that as a change to it. */
   rankIdea(id: number, rank: number): void {
     this.#run("UPDATE ideas SET rank = ? WHERE id = ?", rank, id);
+  }
+
+  /** Notes which ideas have to be done before one, without counting that as a change to it. */
+  setNeeds(id: number, needs: string | null): void {
+    this.#run("UPDATE ideas SET needs = ? WHERE id = ?", needs, id);
   }
 
   /** Queues an open idea, or takes it out. Returns false if it was like that already or isn't open, so two clicks can't both count. */

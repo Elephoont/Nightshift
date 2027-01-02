@@ -643,20 +643,66 @@ function decideSubagent(input: unknown): Decision {
   return input.subagent_type === SUBAGENT ? answer("allow", "A subagent, which has the same rules") : answer("refuse", `The only subagent_type here is ${SUBAGENT}`);
 }
 
+const covers = (domain: string, host: string) => host === domain || host.endsWith(`.${domain}`);
+/** Rejects schemes, paths, ports, wildcards and dots at either end, so a domain can't slip past rule matching. */
+const plainDomain = (value: string): string | null => {
+  const d = value.toLowerCase();
+  if (!d || /[\s\\/@:?*#]|^[.]|[.]$/.test(d)) return null;
+  const url = URL.parse(`https://${d}`);
+  return url && plainHost(url) === d ? d : null;
+};
+/** The plain domain suffix that covers every host matching a rule, or "" if a wildcard leaves the end open. */
+const ruleDomain = (match: string): string => {
+  const labels = match.trim().toLowerCase().replace(/\.$/, "").split(".");
+  const wild = labels.findLastIndex((l) => l.includes("*"));
+  return wild >= 0 ? labels.slice(wild + 1).join(".") : labels.join(".");
+};
+
 function decideWebSearch(input: unknown, p: Permissions): Decision {
   const { allowed_domains: allowed, blocked_domains: blocked } = input as { allowed_domains?: string[]; blocked_domains?: string[] };
   if (allowed?.length && blocked?.length) return answer("refuse", "WebSearch can't use both allowed_domains and blocked_domains at once");
+  const stricter = p.sites.filter((r) => r.answer !== "allow");
   if (allowed?.length) {
     const checks: Decision[] = [];
-    for (const domain of allowed) {
-      if (!domain || /[\s\\@?*#]|^[.]|[.]$|:\/\//.test(domain)) return answer("refuse", `${domain || "(empty)"} isn't a plain domain name`);
+    for (const raw of allowed) {
+      const domain = plainDomain(raw);
+      if (!domain) return answer("refuse", `${raw || "(empty)"} isn't a plain domain name`);
       checks.push(decideSite(`https://${domain}`, p));
+      for (const r of stricter) {
+        const tail = ruleDomain(r.match);
+        if (!tail || covers(tail, domain) || covers(domain, tail)) checks.push(answer(r.answer, `Your rule "${r.match}" covers part of ${domain}`));
+      }
     }
     return strictest(checks);
   }
-  if (p.otherSites === "allow") return answer("allow", "Other websites are allowed");
-  if (p.otherSites === "ask") return answer("ask", "Web search isn't limited to sites your rules allow, and other websites need your approval");
-  return answer("refuse", p.sites.length ? "Web search isn't limited to sites your rules allow. Pass allowed_domains matching your website rules, or allow other websites" : "Other websites are refused");
+  const excluded: string[] = [];
+  for (const raw of blocked ?? []) {
+    const domain = plainDomain(raw);
+    if (!domain) return answer("refuse", `${raw || "(empty)"} isn't a plain domain name`);
+    excluded.push(domain);
+  }
+  const uncovered = stricter.filter((r) => {
+    const tail = ruleDomain(r.match);
+    return !tail || !excluded.some((b) => covers(b, tail));
+  });
+  const checks: Decision[] = [
+    p.otherSites === "allow"
+      ? answer("allow", "Other websites are allowed")
+      : p.otherSites === "ask"
+        ? answer("ask", "Web search isn't limited to sites your rules allow, and other websites need your approval")
+        : answer("refuse", p.sites.length ? "Web search isn't limited to sites your rules allow. Pass allowed_domains matching your website rules, or allow other websites" : "Other websites are refused"),
+  ];
+  if (uncovered.length) {
+    const action = strictest(uncovered.map((r) => answer(r.answer, ""))).action;
+    const block = [...new Set(uncovered.map((r) => ruleDomain(r.match)).filter(Boolean))];
+    const open = uncovered.filter((r) => !ruleDomain(r.match)).map((r) => `"${r.match}"`);
+    const parts = [
+      block.length && `pass blocked_domains covering ${block.join(", ")}`,
+      open.length && `${open.join(", ")} can't be excluded with blocked_domains`,
+    ].filter(Boolean);
+    checks.push(answer(action, `Web search could return sites with stricter rules (${uncovered.map((r) => `"${r.match}"`).join(", ")}): ${parts.join("; ")}`));
+  }
+  return strictest(checks);
 }
 
 /** "bySubagent" is for a call that a subagent makes and not the run itself. */

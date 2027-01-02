@@ -218,6 +218,7 @@ describe("past sessions", () => {
     assert.ok(!/NOISE|OTHER-PROJECT|LONG-AGO|NIGHTSHIFT-RUN|sk-abc|\.env/.test(answer), answer);
     assert.match(await look({ days: 120 }), /LONG-AGO/);
     assert.match(await look({ ctx: context(tempDir()) }), /No Claude Code sessions were found/);
+    assert.equal(await look({ ctx: { ...context(folder, [refused(".env*")]), browser: { closed: () => [1] } } }), answer, "also for a routine with a browser");
   });
 
   test("names commands by what they run, and hides keys", () => {

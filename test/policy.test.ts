@@ -493,6 +493,43 @@ test("native Claude search tools respect read rules, protected places, links, na
   is("refuse", { tool: "WebSearch", input: { query: "test", allowed_domains: ["https://docs.example.com"] } }, c);
   is("ask", { tool: "WebSearch", input: { query: "test" } }, ctx({ otherSites: "ask" }, { cliTools: true }));
   is("allow", { tool: "WebSearch", input: { query: "test" } }, ctx({ otherSites: "allow" }, { cliTools: true }));
+  // Stricter site rules still apply when other websites are allowed or a parent domain is passed
+  const withRefused = ctx({ otherSites: "allow", sites: [{ match: "secret.example.com", answer: "refuse" }] }, { cliTools: true });
+  const unblocked = decide({ tool: "WebSearch", input: { query: "test" } }, withRefused);
+  assert.equal(unblocked.action, "refuse");
+  assert.match(unblocked.reason, /secret\.example\.com/);
+  assert.match(unblocked.reason, /blocked_domains/);
+  is("allow", { tool: "WebSearch", input: { query: "test", blocked_domains: ["secret.example.com"] } }, withRefused);
+  is("allow", { tool: "WebSearch", input: { query: "test", blocked_domains: ["example.com"] } }, withRefused);
+  is("refuse", { tool: "WebSearch", input: { query: "test", blocked_domains: ["sub.secret.example.com"] } }, withRefused);
+  is("refuse", { tool: "WebSearch", input: { query: "test", blocked_domains: ["https://secret.example.com"] } }, withRefused);
+  is("refuse", { tool: "WebSearch", input: { query: "test", blocked_domains: ["secret.example.com:443"] } }, withRefused);
+  is("refuse", { tool: "WebSearch", input: { query: "test", allowed_domains: ["example.com"] } }, withRefused);
+  is("allow", { tool: "WebSearch", input: { query: "test", allowed_domains: ["docs.example.com"] } }, withRefused);
+  is("refuse", { tool: "WebSearch", input: { query: "test", allowed_domains: ["secret.example.com"] } }, withRefused);
+  const withAsked = ctx({ otherSites: "allow", sites: [{ match: "mail.example.com", answer: "ask" }] }, { cliTools: true });
+  assert.equal(decide({ tool: "WebSearch", input: { query: "test" } }, withAsked).action, "ask");
+  assert.match(decide({ tool: "WebSearch", input: { query: "test" } }, withAsked).reason, /mail\.example\.com/);
+  is("allow", { tool: "WebSearch", input: { query: "test", blocked_domains: ["mail.example.com"] } }, withAsked);
+  is("ask", { tool: "WebSearch", input: { query: "test", allowed_domains: ["example.com"] } }, withAsked);
+  is("allow", { tool: "WebSearch", input: { query: "test", allowed_domains: ["docs.example.com"] } }, withAsked);
+  // Multiple stricter rules, wildcards and otherSites: "ask" with a refused site
+  const mixed = ctx({ otherSites: "allow", sites: [{ match: "mail.example.com", answer: "ask" }, { match: "*.private.example", answer: "refuse" }] }, { cliTools: true });
+  const mixedOpen = decide({ tool: "WebSearch", input: { query: "test" } }, mixed);
+  assert.equal(mixedOpen.action, "refuse");
+  assert.match(mixedOpen.reason, /mail\.example\.com/);
+  assert.match(mixedOpen.reason, /private\.example/);
+  is("ask", { tool: "WebSearch", input: { query: "test", blocked_domains: ["private.example"] } }, mixed);
+  is("allow", { tool: "WebSearch", input: { query: "test", blocked_domains: ["private.example", "mail.example.com"] } }, mixed);
+  is("refuse", { tool: "WebSearch", input: { query: "test", allowed_domains: ["example"] } }, mixed);
+  is("allow", { tool: "WebSearch", input: { query: "test", allowed_domains: ["docs.example"] } }, mixed);
+  const openWild = ctx({ otherSites: "allow", sites: [{ match: "admin.*", answer: "refuse" }] }, { cliTools: true });
+  is("refuse", { tool: "WebSearch", input: { query: "test" } }, openWild);
+  is("refuse", { tool: "WebSearch", input: { query: "test", blocked_domains: ["admin.example.com"] } }, openWild);
+  is("refuse", { tool: "WebSearch", input: { query: "test", allowed_domains: ["example.com"] } }, openWild);
+  const askPlusRefuse = ctx({ otherSites: "ask", sites: [{ match: "evil.example", answer: "refuse" }] }, { cliTools: true });
+  is("refuse", { tool: "WebSearch", input: { query: "test" } }, askPlusRefuse);
+  is("ask", { tool: "WebSearch", input: { query: "test", blocked_domains: ["evil.example"] } }, askPlusRefuse);
   // Off by default
   is("refuse", { tool: "Grep", input: { pattern: "x", path: clean } }, ctx(ANYTHING));
   is("refuse", { tool: "Glob", input: { pattern: "*", path: clean } }, ctx(ANYTHING));
