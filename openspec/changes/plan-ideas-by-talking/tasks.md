@@ -1,0 +1,5 @@
+- [x] Order open ideas in one step, or change nothing.
+- [x] Start, queue and take out an idea through the runner's functions for the board.
+- [x] Refuse runs that aren't a conversation with the user, and routines that the run may not start.
+- [x] Note each change in the run's log, and say in the prompt that only the user can ask for it.
+- [ ] Verify the full preinstall and restart of 1.18.68.

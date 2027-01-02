@@ -3,5 +3,5 @@
 - [x] Hold back on a conflict, an unclear state or failed tests, with one notice.
 - [x] Let only the user replace own changes or install an older version.
 - [x] Test with temporary repositories and a pretend GitHub, and look at the settings wide and at 390.
-- [ ] Verify the full preinstall and restart of 1.18.67.
+- [x] Verify the full preinstall and restart of 1.18.67.
 - [ ] See it with a real release and real own changes.

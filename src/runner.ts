@@ -22,7 +22,7 @@ import { Copies } from "./copies.ts";
 import type { ServerAccess } from "./guild.ts";
 import { checkRating, guess, inFull, inShort, ITSELF, levelOf, raise, readRating } from "./difficulty.ts";
 import { askRoutine } from "./ask.ts";
-import { decideIdea, IDEAS, ideaTask, ideaToStart, raiseIdea, runFor } from "./ideas.ts";
+import { decideIdea, type IdeaHands, IDEAS, ideaTask, ideaToStart, raiseIdea, runFor } from "./ideas.ts";
 import { aboutPictures, MOST_SHOWN, type Picture, type PictureData, Pictures } from "./pictures.ts";
 import { abilities, AGENT_TOOL, alwaysAllow, ATTACH_TOOL, BROWSER_OPEN, decide, decideBrowse, type Decision, everySite, FilePolicy, isInside, meaning, type Meaning, moveRules, ownTool, type PolicyContext, realPath } from "./policy.ts";
 import { agyApproval, claudeApproval, cliKey, codexApproval, probe, probeAgy, probeAgySearch, probeAgySubagents, probeCodex, probeCodexSubagents, probeSubagents } from "./probe.ts";
@@ -404,6 +404,25 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const done = this.#d.db.queueIdea(ideaId, false);
     this.emit("change");
     return done;
+  }
+
+  /** The same for an agent that you ask for it in a conversation (see ideas.ts, which checks that). */
+  #ideaHands(run: Run): IdeaHands {
+    return {
+      refusal: (idea) => this.#mayNotStart(run, idea),
+      start: (id, now) => this.startIdea(id, now),
+      unqueue: (id) => this.unqueueIdea(id),
+      work: (idea) => this.ideaWork(idea),
+    };
+  }
+
+  /** An idea is no way around which routines a run may start. One that controls Nightshift may start any, and its own for an idea too. */
+  #mayNotStart(run: Run, idea: Idea): string | null {
+    const loaded = this.#d.routines.load(run.routineId); // as it is now, in case you changed it during the run
+    if (loaded?.ok && loaded.routine.connections.includes(CONTROL)) return null;
+    const worker = this.#workerOf(idea);
+    if (loaded?.ok && this.#startable(loaded.routine).some((r) => r.id === worker)) return null;
+    return `Idea ${idea.id} goes to "${this.ideaWork(idea).worker.name}", and you may not start that routine, so nothing has changed. Tell the user that they can start or queue the idea on the Ideas page, or let you start that routine in your settings.`;
   }
 
   #beginIdea(idea: Idea, routineId: string, trigger: "manual" | "idea"): Run {
@@ -1544,7 +1563,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       db.updateRun(run.id, { folder, model: model ?? "default" });
       const { connections } = routine;
-      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), confirm: (wants, reason, input) => confirm(reason, input, wants, "your GitHub repository"), standing: () => standing(db), takeIn: this.updater?.pulls?.hands({ runId: run.id, routineId: run.routineId }) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
+      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), confirm: (wants, reason, input) => confirm(reason, input, wants, "your GitHub repository"), standing: () => standing(db), takeIn: this.updater?.pulls?.hands({ runId: run.id, routineId: run.routineId }) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change"), hands: this.#ideaHands(run) } })).map((tool) => ({
         ...tool,
         // They look at your own folder, so a path in the copy means the same one there.
         run: (args) => tool.run(copy && tool.name !== "github_request" ? Object.fromEntries(Object.entries(args ?? {}).map(([k, v]) => [k, typeof v === "string" && path.isAbsolute(v) && isInside(v, folder) ? path.join(real.folder, path.relative(folder, path.resolve(v))) : v])) : args),

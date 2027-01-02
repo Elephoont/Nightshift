@@ -4,7 +4,7 @@
 
 ### Requirement: Start an idea once
 
-Nightshift SHALL start at most one run for each press of Start or Queue, and none while a run for that idea is active. Only the user's page can start or queue an idea. The run SHALL get the idea's current words, number and rating, and only the access its routine has.
+Nightshift SHALL start at most one run for each press of Start or Queue, and none while a run for that idea is active. Only the user's page, or an agent that the user asks in a conversation, can start or queue an idea. The run SHALL get the idea's current words, number and rating, and only the access its routine has.
 
 #### Scenario: Pressed twice
 
@@ -47,4 +47,28 @@ Nightshift SHALL save queued ideas and start them once their routine is free, on
 
 ### Requirement: Keep the user's order
 
-Nightshift SHALL save an order of open ideas that only the user changes. New, approved and reopened ideas go to the end. Editing and rating don't move an idea, and one that's given back keeps its place. Agents and Discord SHALL see open ideas in that order.
+Nightshift SHALL save an order of open ideas that only the user changes, on the page or by asking an agent in a conversation. New, approved and reopened ideas go to the end. Editing and rating don't move an idea, and one that's given back keeps its place. Agents and Discord SHALL see open ideas in that order.
+
+### Requirement: Plan the board in a conversation
+
+An agent with the ideas board SHALL be able to order, start, queue and unqueue open ideas, but only in a run that answers a message of the user in a conversation in the app or on Discord. Each change SHALL be noted in the run's log with the order or queue before and after.
+
+#### Scenario: A new order
+
+- **WHEN** the user asks for some ideas first
+- **THEN** those go to the top in that order, and the rest keep theirs
+
+#### Scenario: A wrong number
+
+- **WHEN** a number in the list is unknown, doubled or not an open idea
+- **THEN** the whole order stays as it was, and the error names that number
+
+#### Scenario: Not a conversation
+
+- **WHEN** a scheduled run, a run that an agent started, a subagent or a reply to a routine's report tries any of these
+- **THEN** Nightshift refuses, and nothing changes
+
+#### Scenario: A routine it may not start
+
+- **WHEN** the run may neither start the idea's routine nor control Nightshift
+- **THEN** it can order ideas, but not start or queue that one

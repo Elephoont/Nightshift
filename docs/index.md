@@ -15,7 +15,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Browser tools](../openspec/specs/browser-tools/spec.md) | OpenSpec: which runs get a browser, how the website rules hold for pages and what they load, which addresses stay closed, what's deleted afterwards, and who sees a screenshot |
 | [Pictures](../openspec/specs/pictures/spec.md) | OpenSpec: which pictures can go with a message, how long they're kept, how each model gets them or who's told if it can't, which files an agent may attach, and how pictures go through Discord both ways |
 | [Discord messages and presence](../openspec/specs/discord-presence/spec.md) | OpenSpec: when your inbox waits while you're at the PC, when you count as away, and what's sent anyway |
-| [Ideas board](../openspec/specs/ideas-board/spec.md) | OpenSpec: how an idea is started once, when queued ideas start or wait, and who sets the order |
+| [Ideas board](../openspec/specs/ideas-board/spec.md) | OpenSpec: how an idea is started once, when queued ideas start or wait, who sets the order, and when an agent may order, start or queue ideas for you |
 | [Pull request collaboration](../openspec/specs/pull-request-collaboration/spec.md) | OpenSpec: whose news on a pull request starts a routine, how what agents write there is marked and limited, when a merge needs your yes, how a pull request gets into Nightshift's own source, how it waits in line for that, when its author is told about a conflict, how the main Nightshift shows what others are working on and which pull requests wait too long, how one is opened from a fork and how recent its branch has to be, who's offered the ready-made routine for contributors, and what a main, a contributor's or an only used Nightshift may do |
 | [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, how it tells a timeout from a failed test, how your own changes are kept when a GitHub release is installed, when installing from an older source folder needs your yes, and when a run that should fix a failed update is tried again or ends |
 | [Release publishing](../openspec/specs/release-publishing/spec.md) | OpenSpec: what has to be right before a tested version is published on GitHub, how an interrupted one goes on, and how updates from releases are turned on |
@@ -34,7 +34,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - [Runs that wait](../README.md#runs-that-wait)
 - [Pictures in chats and replies](../README.md#pictures)
 - [Discord, also with pictures or only while you're away](../README.md#discord)
-- [Ideas: start, queue, order and rate them](../README.md#ideas)
+- [Ideas: start, queue, order and rate them, also by asking in a chat](../README.md#ideas)
 - [Review pull requests from friends](../README.md#review-pull-requests-from-friends)
 - [Work on Nightshift from your own fork, also with a ready-made routine](../README.md#work-on-nightshift-from-a-fork)
 - [See what others are working on, and which pull requests wait for you](../README.md#what-others-are-working-on)
