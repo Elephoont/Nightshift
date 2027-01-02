@@ -1,0 +1,6 @@
+- [x] Check the account and the branch of a head separately, and keep the base a plain branch.
+- [x] Save, suggest and keep the fork, and ask an earlier contributor for it.
+- [x] Hold a contributor's pull requests to the fork, and tell agents.
+- [x] Write the guide, with the token advice checked against GitHub's documentation.
+- [ ] Verify the full preinstall and restart of 1.18.63.
+- [ ] Open a real pull request from a fork.

@@ -480,8 +480,8 @@ export function createServer(d: ServerDeps): Hono {
     return ok(c);
   });
   app.put("/api/update/role", async (c) => {
-    const { role, repo } = await body(c);
-    d.updater.setStanding(role, repo);
+    const { role, repo, fork } = await body(c);
+    d.updater.setStanding(role, repo, fork);
     return ok(c);
   });
   app.put("/api/update/source", async (c) => {

@@ -62,9 +62,9 @@ const withCrLf = (data: Buffer) => Buffer.from(withLf(data).toString("latin1").r
 const short = (sha: string) => sha.slice(0, 7);
 const list = (names: string[]) => `${names.slice(0, 20).join(", ")}${names.length > 20 ? ` and ${names.length - 20} more` : ""}`;
 
-/** The repository that a folder's Git calls origin, if that's on GitHub. Read from its settings, so nothing runs. */
-export function originOf(folder: string): string | null {
-  const section = /^\[remote "origin"\]\s*\r?\n((?:[ \t]+.*\r?\n?)*)/m.exec(readFile(path.join(folder, ".git", "config")))?.[1] ?? "";
+/** The repository that a folder's Git calls origin or upstream, if that's on GitHub. Read from its settings, so nothing runs. */
+export function originOf(folder: string, remote: "origin" | "upstream" = "origin"): string | null {
+  const section = new RegExp(`^\\[remote "${remote}"\\]\\s*\\r?\\n((?:[ \\t]+.*\\r?\\n?)*)`, "m").exec(readFile(path.join(folder, ".git", "config")))?.[1] ?? "";
   return /^\s*url\s*=\s*(?:https:\/\/(?:[^/@\s]+@)?github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([\w-]+\/[\w.-]+?)(?:\.git)?\/?\s*$/im.exec(section)?.[1] ?? null;
 }
 

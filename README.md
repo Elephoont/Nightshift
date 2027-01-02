@@ -52,7 +52,7 @@ Under **Settings**, **Updates**, you choose what this copy is for:
 | **Contributor** | Someone who sends changes to the main repository as pull requests | Publish releases, take in pull requests, merge into the main repository |
 | **Main** | The one where versions are made | Nothing extra. It may publish releases and [take in pull requests](#take-in-a-pull-request) |
 
-Contributor and Main need the name of the main repository. If you enter one for **Only use it**, routines can't merge into it either. Only you can change this. Agents that can update Nightshift or manage a repository are told what it is. Changing it doesn't change any file or routine.
+Contributor and Main need the name of the main repository. A Contributor also enters their fork, their own copy of it on GitHub, and then pull requests into the main repository can only come from there, as [the guide for contributors](#work-on-nightshift-from-a-fork) explains. Nightshift suggests both from the source folder's Git if it can. A Contributor from before 1.18.63 is asked for the fork on that page, and can go on as before until it's saved. If you enter a main repository for **Only use it**, routines can't merge into it either. Only you can change this. Agents that can update Nightshift or manage a repository are told what it is. Changing it doesn't change any file or routine.
 
 An installation from before 1.18.62 isn't any of these until you choose, and its inbox asks you once. Until then it goes on as before, but it can't take in pull requests, and it doesn't merge someone else's pull request on GitHub if its own source comes from that repository.
 
@@ -380,6 +380,68 @@ It starts on pull requests that are opened after that, and on news on the ones t
 - **Whose commit it is comes from the email address in it.** If that address doesn't belong to a GitHub account, the commit counts as yours, because commits made on this PC can be like that. Anyone who may push to your repository could also enter your address. So only let people push whose code you trust.
 - **This check only covers Nightshift's GitHub tool.** A routine that may run commands such as `git push` or `gh pr merge` can change or merge things without it, and what it writes that way isn't marked or counted.
 
+### Work on Nightshift from a fork
+
+This is for a friend who adds something to Nightshift and sends it to the main repository. In the commands, replace `YOU` with your GitHub name.
+
+**Set up, once:**
+
+1. On GitHub, open `Elephoont/Nightshift` and press **Fork**.
+2. Install Git and Node 22.21 or newer. Then get your fork, and name the main repository `upstream`:
+
+   ```powershell
+   git clone https://github.com/YOU/Nightshift.git
+   cd Nightshift
+   git remote add upstream https://github.com/Elephoont/Nightshift.git
+   npm ci
+   ```
+
+3. Double-click `install.cmd` in that folder. An update keeps the routines and settings you already have.
+4. Under **Settings**, **Updates**:
+   - Check that **Source folder** is your clone.
+   - Choose **Contributor**, with `Elephoont/Nightshift` as the main repository and `YOU/Nightshift` as your fork.
+   - Leave **Update from GitHub releases** off while you have changes of your own, because a release replaces them.
+5. Under **Settings**, **GitHub**, save a token and turn on **Allow routines to manage GitHub repositories**. It has to be a classic token with only the scope `public_repo`. On GitHub it's under **Settings**, **Developer settings**, **Personal access tokens**, **Tokens (classic)**. A fine-grained one can't write to a public repository that isn't yours.
+
+   **A classic token reaches more than this one repository.** Whoever has it can change code, issues and pull requests in every public repository that you may write to, and comment on any other. It doesn't reach private ones. So give it an end date, and delete it on GitHub when you stop. Nightshift only lets a routine use it for the repository you enter for that routine.
+6. Sign Git in on this PC, because it doesn't use that token. Git for Windows opens a sign-in in your browser at the first `git push`.
+7. Create a routine for the work:
+   - **Folder:** your clone, with **Work directly in the folder**. In a copy, its commits would be thrown away.
+   - **GitHub repository management:** the **main** repository, `Elephoont/Nightshift`, and not your fork, because that's where pull requests are opened.
+   - **Commands:** let it ask you for `git push *`, at least at first.
+
+**For each change:**
+
+1. Start a new branch from the newest main. One branch per feature:
+
+   ```powershell
+   git fetch upstream
+   git switch -c my-feature --no-track upstream/main
+   ```
+
+2. Make the change, with a test for it. Leave the version number as it is, because the main Nightshift sets it. `npm test` runs the tests and `npm run typecheck` checks the types. To try it in your own Nightshift, press **Install** under **Settings**, **Updates**. That installs what's in the folder at that moment.
+3. Commit it and push the branch to your fork: `git push -u origin my-feature`
+4. Have the routine open the pull request with `create_pull`: `YOU:my-feature` as `head` and `main` as `base`. You can also do it on GitHub.
+
+**What happens then:** the pull request is reviewed, and comments on it can come from an AI. If the owner of the main Nightshift says yes, it's [taken into its source](#take-in-a-pull-request), tested and published with the next version. It isn't merged on GitHub. It's closed with a comment that says which version has it, and the commit on main names you. So **Closed** doesn't mean it was turned down.
+
+**Make the first one tiny,** such as a typo, to see that everything works. Small pull requests are also quicker to review and rarely conflict.
+
+**To get a new version while you have changes,** commit them first. Then run this on your branch and press **Install**:
+
+```powershell
+git fetch upstream
+git merge upstream/main
+```
+
+If Git reports a conflict, solve it in the files it names, or go back with `git merge --abort`. Once everything of yours is in a release, switch to main with `git switch main`, run the same two commands, and press **Install**. You can turn release updates on again then.
+
+If the pull request can't be opened:
+
+- **It has to come from its fork:** the head needs your name in front, as `YOU:my-feature`.
+- **GitHub refused this pull request:** the branch isn't pushed, has nothing that main doesn't, or has a pull request already.
+- **GitHub denied access, or couldn't find it:** usually the token is a fine-grained one, or lacks `public_repo`.
+
 ### Take in a pull request
 
 This is for the one Nightshift whose source folder new versions come from. That folder usually has work in it that isn't committed yet, so a merge on GitHub wouldn't reach it, and the next version would undo it. Instead, a routine that manages the repository uses `take_in_pull`:
@@ -426,6 +488,7 @@ This is off until you turn it on, and each routine can have one repository.
 | Labels | List, create, and set those of an issue or pull request |
 | Releases | List, read, and publish a version of Nightshift that was tested and installed on this PC |
 
+- **A pull request can come from a fork** if the routine gives its head as `owner:branch`. The branch it goes into is always one of the repository you entered.
 - **It doesn't ask you before each change,** except before it merges [someone else's code](#review-pull-requests-from-friends) and when it has written several times in a row. To limit what it can do, limit the token.
 - **A merge and a review name the exact commit** that the routine looked at, so they're refused if the pull request has changed since.
 - **It can read what anyone wrote there.** The choice under **From whom** only goes for news.
@@ -629,7 +692,7 @@ Environment variables: `NIGHTSHIFT_PORT` (4848), `NIGHTSHIFT_LAN_PORT` (4849), `
 
 ## Develop
 
-See [Contributing](.github/CONTRIBUTING.md) for development and pull request guidance, and [Security](.github/SECURITY.md) for vulnerability reporting.
+To send changes from your own copy, follow [Work on Nightshift from a fork](#work-on-nightshift-from-a-fork). See [Contributing](.github/CONTRIBUTING.md) for development and pull request guidance, and [Security](.github/SECURITY.md) for vulnerability reporting.
 
 The Node in `runtime\node` runs everything, so it doesn't matter which version is installed on your PC. TypeScript runs directly, with no build step.
 

@@ -7,8 +7,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, test, type TestContext } from "node:test";
 import { APP_ROOT } from "../src/config.ts";
+import { type ConnectionContext, CONNECTIONS } from "../src/connections.ts";
 import { GITHUB_MANAGE, type GitHubHands, manageGitHubRepo, type TakesIn } from "../src/github-management.ts";
-import { aboutRole, setStanding, standing } from "../src/role.ts";
+import { aboutRole, setStanding, standing, standingSettings } from "../src/role.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
@@ -185,7 +186,7 @@ gitTest("a conflict, another commit, a source that isn't level and a role that m
   await refused(agreed, /has changed since the user said yes/);
   await refused(w.pull({ "src/new.ts": "theirs\n" }), /conflicts.*src\/new\.ts/);
 
-  setStanding(n.db, "contributor", repo);
+  setStanding(n.db, "contributor", repo, "friend/app");
   await refused(moved, /isn't the main Nightshift/);
   n.db.setSetting("role", "");
   await refused(moved, /hasn't been chosen yet/);
@@ -390,13 +391,13 @@ test("each role has its own limits, and one that wasn't chosen has none of them"
     return manageGitHubRepo(repo, () => ({ repo, token: "secret-token" }), operation, { number: 7, sha: shaA, version: "1.0.0", body: "x" }, fake.send, () => { throw new Error("no kept file"); }, hands).then(() => `sent ${fake.sent}`, (e: Error) => e.message);
   };
   try {
-    assert.deepEqual(standing(db), { role: "use", repo: null }, "a new installation isn't the main one");
+    assert.deepEqual(standing(db), { role: "use", repo: null, fork: null }, "a new installation isn't the main one");
     assert.match(await use("publish_release"), /only used here and isn't the main one, so it can't publish/);
     assert.equal(await use("merge_pull"), "sent /pulls/7/merge", "another repository isn't its business");
     assert.throws(() => setStanding(db, "contributor", ""), /main repository first/);
     assert.throws(() => setStanding(db, "main", "nonsense"), /owner\/repository/);
     assert.throws(() => setStanding(db, "owner", repo), /Choose/);
-    setStanding(db, "contributor", "ME/App");
+    setStanding(db, "contributor", "ME/App", "friend/app");
     assert.match(await use("publish_release"), /contributor's, so it can't publish/);
     assert.match(await use("merge_pull"), /contributor's, so it can't merge into the main repository/);
     setStanding(db, "main", repo);
@@ -408,9 +409,70 @@ test("each role has its own limits, and one that wasn't chosen has none of them"
   } finally {
     db.close();
   }
-  assert.match(aboutRole({ role: "main", repo })!, /main Nightshift.*me\/app.*take_in_pull/);
-  assert.match(aboutRole({ role: "contributor", repo })!, /contributor's.*me\/app.*can't publish/);
-  assert.equal(aboutRole({ role: null, repo: null }), null);
+  assert.match(aboutRole({ role: "main", repo, fork: null })!, /main Nightshift.*me\/app.*take_in_pull/);
+  assert.match(aboutRole({ role: "contributor", repo, fork: "friend/app" })!, /contributor's.*me\/app.*friend\/app.*head `friend:branch`.*can't publish/);
+  assert.match(aboutRole({ role: "contributor", repo, fork: null })!, /hasn't entered its fork yet.*`owner:branch`.*can't publish/);
+  assert.equal(aboutRole({ role: null, repo: null, fork: null }), null);
+});
+
+test("a contributor's pull request into the main repository comes from their fork", async () => {
+  const paths = tempPaths();
+  let db = new Db(paths.db);
+  const sent: { at: string; body: unknown }[] = [];
+  let status = 201;
+  const send = (async (url, init) => (sent.push({ at: new URL(String(url)).pathname, body: JSON.parse(String(init?.body)) }), Response.json({ number: 8 }, { status }))) as typeof fetch;
+  const open = (head: string, into = repo) => manageGitHubRepo(into, () => ({ repo: into, token: "secret-token" }), "create_pull", { title: "Add a thing", body: "Why", head, base: "main" }, send, undefined, { standing: () => standing(db) });
+  const goes = async (head: string, into = repo) => {
+    sent.length = 0;
+    await open(head, into);
+    assert.deepEqual(sent, [{ at: `/repos/${into}/pulls`, body: { title: "Add a thing", body: "Why", head, base: "main" } }]);
+  };
+  const refused = async (head: string, why: RegExp) => {
+    sent.length = 0;
+    await assert.rejects(open(head), why);
+    assert.deepEqual(sent, []);
+  };
+  const described = () => JSON.stringify(CONNECTIONS.find((c) => c.id === GITHUB_MANAGE)!.tools({ githubManagement: () => ({ repo, token: "secret-token" }), githubHands: { standing: () => standing(db) } } as ConnectionContext));
+  try {
+    assert.throws(() => setStanding(db, "contributor", repo), /Enter your fork/);
+    for (const wrong of ["friend", "friend/app/x", "https://github.com/friend/app", "friend:app"]) assert.throws(() => setStanding(db, "contributor", repo, wrong), /Enter your fork/);
+    for (const same of [repo, "ME/App", "me/other"]) assert.throws(() => setStanding(db, "contributor", repo, same), /can't belong to me/);
+    assert.equal(standing(db).role, "use", "nothing is saved halfway");
+
+    setStanding(db, "contributor", repo, " friend/app ");
+    await goes("friend:feature");
+    await goes("Friend:feature/one");
+    for (const head of ["feature", "me:feature", "stranger:feature"]) await refused(head, /from its fork friend\/app.*friend:branch/);
+    await refused("friend:a:b", /Invalid GitHub branch/);
+    await goes("feature", "friend/app"); // within the fork it's up to them
+    assert.match(described(), /always its fork friend\/app, so give friend:branch/);
+    assert.deepEqual(standingSettings(standing(db)), { thisNightshiftIs: "contributor", mainRepository: repo, fork: "friend/app", headOfItsPullRequests: "friend:branch" });
+    status = 422;
+    await assert.rejects(open("friend:feature"), /HTTP 422.*friend:feature was pushed/);
+    status = 201;
+
+    db.close();
+    db = new Db(paths.db);
+    assert.deepEqual(standing(db), { role: "contributor", repo, fork: "friend/app" }, "after a restart");
+    setStanding(db, "contributor", repo, "friend/renamed");
+    for (const role of ["main", "use"]) {
+      setStanding(db, role, repo);
+      assert.deepEqual(standing(db), { role, repo, fork: "friend/renamed" }, "kept for later");
+      await goes("feature");
+      await goes("friend:feature");
+      assert.doesNotMatch(described() + aboutRole(standing(db)) + JSON.stringify(standingSettings(standing(db))), /friend/);
+    }
+    for (const role of ["", "contributor"]) {
+      // From before there were roles, or before there were forks.
+      db.setSetting("role", role);
+      db.setSetting("forkRepo", "");
+      await goes("feature");
+      await goes("friend:feature");
+    }
+    assert.deepEqual(standingSettings(standing(db)), { thisNightshiftIs: "contributor", mainRepository: repo, fork: "not entered yet", headOfItsPullRequests: "owner:branch" });
+  } finally {
+    db.close();
+  }
 });
 
 test("an installation from before is asked once, and goes on as it was until then", async () => {
@@ -423,12 +485,19 @@ test("an installation from before is asked once, and goes on as it was until the
   const runner = new Runner({ paths, db, routines: new Routines(paths) } as RunnerDeps);
   const updater = new Updater({ paths, db, runner, routines: new Routines(paths), app: APP_ROOT, source: APP_ROOT, installed: true });
   try {
-    assert.deepEqual(updater.standing, { role: null, repo: null });
+    assert.deepEqual(updater.standing, { role: null, repo: null, fork: null });
     updater.started();
     updater.started();
     assert.deepEqual(db.inbox().map((i) => i.title), ["What is this Nightshift for?"]);
-    updater.setStanding("contributor", repo);
-    assert.deepEqual(updater.look().standing.role, "contributor");
+    const clone = tempDir();
+    fs.mkdirSync(path.join(clone, ".git"));
+    fs.writeFileSync(path.join(clone, "package.json"), '{ "name": "nightshift-personal", "version": "1.0.0" }');
+    fs.writeFileSync(path.join(clone, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/friend/app.git\n[remote "upstream"]\n\turl = https://github.com/me/app.git\n');
+    updater.setSource(clone);
+    const { origin, upstream } = updater.look().standing;
+    assert.deepEqual([origin, upstream, updater.standing.fork], ["friend/app", "me/app", null], "only suggested");
+    updater.setStanding("contributor", repo, "friend/app");
+    assert.deepEqual([updater.standing.role, updater.standing.fork], ["contributor", "friend/app"]);
   } finally {
     updater.close();
     db.close();
@@ -442,6 +511,7 @@ test("the repository of the source comes from its Git settings", () => {
   for (const [url, name] of [["https://github.com/me/app.git", "me/app"], ["https://github.com/me/app", "me/app"], ["git@github.com:me/my.app.git", "me/my.app"], ["https://example.com/me/app", null]]) {
     fs.writeFileSync(path.join(at, ".git", "config"), `[core]\n\tbare = false\n[remote "other"]\n\turl = https://github.com/x/y\n[remote "origin"]\n\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n[branch "main"]\n\tremote = origin\n`);
     assert.equal(originOf(at), name);
+    assert.equal(originOf(at, "upstream"), null);
   }
 });
 
