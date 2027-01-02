@@ -2,6 +2,16 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.60
+
+Source only for now. Its full preinstall tests and installation aren't confirmed yet.
+
+- You can send pictures to an agent through Discord: up to 5 PNG, JPEG or WebP pictures with a message, also without words. This works in the channel for chatting, in its threads and in direct messages, with a question, a reply to a report, an answer, or a note after `run`. The tests use a pretend Discord and pretend models, and nobody has tried it with the real ones yet. See [Discord](../README.md#discord), [`src/discord.ts`](../src/discord.ts), [the tests](../test/discord-pictures.test.ts) and [the pictures spec](../openspec/specs/pictures/spec.md).
+- Each picture can have 3.7 MB, because Discord's pictures aren't made smaller first. If one is too big or can't be loaded, your words and the other pictures still go along. The bot says which one is missing and why, and the agent gets a link to it. Other files, and pictures in a message that you reply to, are links too. A direct message with only a file now reaches the agent. Before, the bot ignored it.
+- Nightshift loads these pictures only from Discord's own file hosts, without the bot's token, and doesn't follow redirects. If everything is paused, the bot may only tell you things or someone else wrote the message, it loads none. See [`src/discord-files.ts`](../src/discord-files.ts).
+- Pictures that an agent attaches come right after its answer or report on Discord, each with its description and without a sound. They also come when you ask for a `report`, and wait with a report that's kept back while you're at the PC. The log in your server and the overview only say how many there are. In a server, the bot needs the permission **Attach Files**. If Discord doesn't take a picture, a line says that it's only in Nightshift. See [`src/board.ts`](../src/board.ts).
+- If the connection fails between a report and its pictures, the next try goes on from there. The bot now also tries again after 15 seconds if Discord is busy or has an error of its own, and not only if the network fails. Entries for the log in your server still wait for the next change. See [`src/discord.ts`](../src/discord.ts).
+
 ## 1.18.59
 
 It includes the changes listed under 1.18.58, which was never installed.
@@ -42,7 +52,7 @@ It includes the changes listed under 1.18.55, which was never installed. Only te
 
 Source only. This version failed preinstall testing and was not installed. Its changes are part of 1.18.56.
 
-- You can send pictures to an agent: in a chat, a reply to a report, a note for the next run or an answer to a question. Press **Add pictures**, or paste or drop them. Up to 5 PNG, JPEG or WebP pictures go with a message, also without words, and large ones are made smaller first. This doesn't work through Discord yet. See [Pictures](../README.md#pictures), [`ui/pictures.js`](../ui/pictures.js), [`src/pictures.ts`](../src/pictures.ts), [the page test](../test/pictures-page.test.ts) and [the pictures spec](../openspec/specs/pictures/spec.md).
+- You can send pictures to an agent: in a chat, a reply to a report, a note for the next run or an answer to a question. Press **Add pictures**, or paste or drop them. Up to 5 PNG, JPEG or WebP pictures go with a message, also without words, and large ones are made smaller first. Pictures through Discord came with 1.18.60. See [Pictures](../README.md#pictures), [`ui/pictures.js`](../ui/pictures.js), [`src/pictures.ts`](../src/pictures.ts), [the page test](../test/pictures-page.test.ts) and [the pictures spec](../openspec/specs/pictures/spec.md).
 - Claude, Codex and Gemini get the pictures in the message. Antigravity only takes words there, so its agent opens them with the new tool `view_pictures`. A run can only open pictures from its own conversation. If a model can't see a picture, the agent is told not to guess what's on it, and a line under the picture tells you. The line also says if Antigravity didn't open one. The tests use pretend models, and no real model has been sent a picture this way yet. See [`src/runner.ts`](../src/runner.ts) and [the tests](../test/pictures.test.ts).
 - An agent can show you up to 10 picture files in a run with the new tool `attach_picture`. The routine's rules for reading files decide about each one, and a rule that asks also asks here. Screenshots that the run took in its own browser don't need that, and those of other runs are refused. Nightshift copies the file, so the picture stays if the original is deleted. See [`src/policy.ts`](../src/policy.ts).
 - Pictures show small in the chat, in the inbox and on the run's page. Select one to see it larger or save it.

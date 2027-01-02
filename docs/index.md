@@ -13,7 +13,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Command rules](../openspec/specs/command-rules/spec.md) | OpenSpec: how quotes and git's own options count for the rules that allow, ask or refuse a command |
 | [Native CLI tools](../openspec/specs/native-cli-tools/spec.md) | OpenSpec: how a routine's runs on Claude can use Claude Code's own file and web search, when such a search is refused, and when runs on Codex or Antigravity get the web search of that program |
 | [Browser tools](../openspec/specs/browser-tools/spec.md) | OpenSpec: which runs get a browser, how the website rules hold for pages and what they load, which addresses stay closed, what's deleted afterwards, and who sees a screenshot |
-| [Pictures](../openspec/specs/pictures/spec.md) | OpenSpec: which pictures can go with a message, how long they're kept, how each model gets them or who's told if it can't, and which files an agent may attach |
+| [Pictures](../openspec/specs/pictures/spec.md) | OpenSpec: which pictures can go with a message, how long they're kept, how each model gets them or who's told if it can't, which files an agent may attach, and how pictures go through Discord both ways |
 | [Discord messages and presence](../openspec/specs/discord-presence/spec.md) | OpenSpec: when your inbox waits while you're at the PC, when you count as away, and what's sent anyway |
 | [Pull request collaboration](../openspec/specs/pull-request-collaboration/spec.md) | OpenSpec: whose news on a pull request starts a routine, how what agents write there is marked and limited, and when a merge needs your yes |
 | [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, how it tells a timeout from a failed test, and when a run that should fix a failed update is tried again or ends |
@@ -30,7 +30,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - [What starts a routine](../README.md#what-starts-a-routine)
 - [Runs that wait](../README.md#runs-that-wait)
 - [Pictures in chats and replies](../README.md#pictures)
-- [Discord, also only while you're away](../README.md#discord)
+- [Discord, also with pictures or only while you're away](../README.md#discord)
 - [Ideas and how hard they are](../README.md#ideas)
 - [Review pull requests from friends](../README.md#review-pull-requests-from-friends)
 - [Let a routine manage a GitHub repository](../README.md#let-a-routine-manage-a-repository)
