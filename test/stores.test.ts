@@ -97,7 +97,20 @@ test("schedule: on time, late, slept through several, clock changes", () => {
 test("schedules are put into words, however they were written", async () => {
   const { describeSchedule, describeStart, parseSchedule, toCron } = await import(String(new URL("../ui/schedule.js", import.meta.url)));
   const local = (text: string) => text.replace(/^(\w.*) at (\d\d):(\d\d)$/, (_, days, h, m) => `${days} at ${new Date(2026, 0, 1, +h, +m).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
-  const words = { "0 9 * * MON": "Mondays at 09:00", "0 9 * * 1": "Mondays at 09:00", "30 7 * * mon-fri": "Weekdays at 07:30", "5 18 * * 7": "Sundays at 18:05", "0 * * * *": "Every hour", " 0  9 * * * ": "Every day at 09:00", "0 9 * * MON,WED": "Custom: 0 9 * * MON,WED", "0 9 1 * *": "Custom: 0 9 1 * *" };
+  const words = {
+    "0 9 * * MON": "Mondays at 09:00",
+    "0 9 * * 1": "Mondays at 09:00",
+    "30 7 * * mon-fri": "Weekdays at 07:30",
+    "5 18 * * 7": "Sundays at 18:05",
+    "0 * * * *": "Every hour",
+    " 0  9 * * * ": "Every day at 09:00",
+    "0 9 * * MON,WED": "Mondays and Wednesdays at 09:00",
+    "20 */2 * * *": "Every 2 hours at :20",
+    "7,37 * * * *": "Every hour at :07 and :37",
+    "0 9,17 * * 1-5": `Weekdays at ${new Date(2026, 0, 1, 9, 0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} and ${new Date(2026, 0, 1, 17, 0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+    "30 9-17/2 * * 1-5": `Weekdays every 2 hours from ${new Date(2026, 0, 1, 9, 30).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} to ${new Date(2026, 0, 1, 17, 30).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+    "0 9 1 * *": "Custom schedule",
+  };
   for (const [cron, text] of Object.entries(words)) assert.equal(describeSchedule(cron), local(text));
   assert.equal(describeSchedule(null), "Only when you start it");
   assert.equal(describeStart({ schedule: "0 * * * *", after: "a", afterName: "Backup", watch: { folder: null, files: "*.csv" } }), "Every hour, and after Backup finishes, and when *.csv files change in its own folder");

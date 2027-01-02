@@ -21,6 +21,8 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   for (const [n, words] of [[1, long], [2, "Short."]] as const) db.prepare("INSERT INTO runs (id, routineId, routineName, trigger, status, model, createdAt, startedAt, endedAt, provider, thread, reply, summary) VALUES (?, 'ask-claude', 'Ask Claude', 'chat', 'succeeded', '', ?, ?, ?, 'claude', ?, 'Hello', ?)").run(`chat-${n}`, 1_000 + n, 1_000 + n, 2_000 + n, `app-${n}`, words);
   const longId = Number(db.prepare("SELECT id FROM inbox WHERE title = 'A long report'").get()!.id);
   for (let i = 0; i < 12; i++) db.prepare("INSERT INTO events (runId, at, kind, text, detail) VALUES ('run-5', ?, 'tool', 'Read', '{}')").run(1_000 + i);
+  const subagentMd = "Checked `currentPermissions()` and `ownOutput` in `C:\\Users\\example\\very\\long\\nested\\directory\\path\\with\\many\\segments\\browser-rules.test.ts` and [a long documentation reference](https://example.com/some/very/long/path/that/keeps/going/for/wrapping/tests).\n\n| Function | Notes |\n| --- | --- |\n| `currentPermissions()` | Checked against `ownOutput` in `C:\\Users\\example\\very\\long\\nested\\directory\\path\\file.ts` |";
+  db.prepare("INSERT INTO events (runId, at, kind, text, detail, agent) VALUES ('run-5', 2000, 'text', ?, NULL, 'Cover live browser rules')").run(subagentMd);
   db.close();
 
   const first = await app.api("GET", "/runs");
@@ -126,4 +128,36 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   await page.look(`location.hash = "#/runs/run-5"`);
   await has("the log", `!!document.querySelector('main input[type="checkbox"]') && location.hash === "#/runs/run-5" && !document.querySelector("select.answer")`);
   assert.deepEqual(await looks('input[type="checkbox"]', ...boxes), box);
+
+  // Subagent Markdown keeps inline code readable (not one character per line) and wraps long paths inside its column.
+  for (const width of [2_560, 1_280, 390]) {
+    await page.size(width, 900);
+    const wrap = await page.look(`(() => {
+      const box = document.querySelector(".by-subagent");
+      const boxRect = box.getBoundingClientRect();
+      const codes = [...box.querySelectorAll("code")].filter((c) => c.textContent === "currentPermissions()" || c.textContent === "ownOutput");
+      const minCodeHeight = Math.min(...codes.map((c) => c.getBoundingClientRect().height));
+      const maxCodeHeight = Math.max(...codes.map((c) => c.getBoundingClientRect().height));
+      const badOverflow = box.scrollWidth - box.clientWidth;
+      return { count: codes.length, minCodeHeight, maxCodeHeight, badOverflow, boxRight: Math.round(boxRect.right), inner: innerWidth };
+    })()`);
+    assert.ok(wrap.count >= 4, `subagent inline code present at ${width}`);
+    assert.ok(wrap.maxCodeHeight <= 40, `inline code stays readable at ${width}: ${JSON.stringify(wrap)}`);
+    assert.ok(wrap.badOverflow <= 1, `subagent output stays within column at ${width}: ${JSON.stringify(wrap)}`);
+  }
+  // Inline ProviderLabel sits on the surrounding line height and baseline without overflowing or double spacing.
+  const labelStyle = await page.look(`(() => {
+    const p = document.createElement("p");
+    p.innerHTML = 'Your <span class="provider-label"><svg viewBox="0 0 24 24" width="14" height="14"><path d="M4 12h16"/></svg>Claude</span> plan';
+    document.querySelector("main").appendChild(p);
+    const label = p.querySelector(".provider-label");
+    const svg = p.querySelector("svg");
+    const lRect = label.getBoundingClientRect(), pRect = p.getBoundingClientRect(), sRect = svg.getBoundingClientRect();
+    const res = { display: getComputedStyle(label).display, verticalAlign: getComputedStyle(label).verticalAlign, heightDiff: Math.abs(lRect.height - pRect.height), svgCenterDiff: Math.abs((sRect.top + sRect.height / 2) - (pRect.top + pRect.height / 2)) };
+    p.remove();
+    return res;
+  })()`);
+  assert.equal(labelStyle.display, "inline");
+  assert.equal(labelStyle.verticalAlign, "baseline");
+  assert.ok(labelStyle.svgCenterDiff <= 4, JSON.stringify(labelStyle));
 });

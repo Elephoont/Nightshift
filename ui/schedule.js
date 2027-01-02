@@ -58,6 +58,95 @@ export function describeStart({ schedule, after, afterName, afterWhen, watch, pc
   return line[0].toUpperCase() + line.slice(1);
 }
 
+const joinWords = (items) => (items.length <= 1 ? items[0] ?? "" : items.length === 2 ? `${items[0]} and ${items[1]}` : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`);
+
+function normalizeDow(part) {
+  return part.replace(/[a-z]{3}/gi, (d) => {
+    const n = DAYS.findIndex((day) => day.slice(0, 3).toLowerCase() === d.toLowerCase());
+    return n < 0 ? d : String(n);
+  }).replace(/\b7\b/g, "0");
+}
+
+function parseNums(field, min, max) {
+  if (/^\d+$/.test(field)) {
+    const n = Number(field);
+    return n >= min && n <= max ? [n] : null;
+  }
+  if (/^\d+(,\d+)+$/.test(field)) {
+    const nums = [...new Set(field.split(",").map(Number))].sort((a, b) => a - b);
+    return nums.every((n) => n >= min && n <= max) ? nums : null;
+  }
+  return null;
+}
+
+function describeDow(raw) {
+  if (raw === "*") return "Every day";
+  const norm = normalizeDow(raw);
+  if (norm === "1-5") return "Weekdays";
+  if (norm === "0,6" || norm === "6,0") return "Weekends";
+  if (/^[0-6]-[0-6]$/.test(norm)) {
+    const [a, b] = norm.split("-").map(Number);
+    return a < b ? `${DAYS[a]}s through ${DAYS[b]}s` : null;
+  }
+  const nums = parseNums(norm, 0, 6);
+  if (!nums) return null;
+  if (nums.length === 2 && nums[0] === 0 && nums[1] === 6) return "Weekends";
+  if (nums.length === 5 && nums.join(",") === "1,2,3,4,5") return "Weekdays";
+  return joinWords(nums.map((d) => `${DAYS[d]}s`));
+}
+
+const atMinutes = (mins) => (mins.length === 1 && mins[0] === 0 ? "" : ` at ${joinWords(mins.map((m) => `:${two(m)}`))}`);
+
+function describeCustom(raw) {
+  const parts = raw.trim().split(/\s+/);
+  if (parts.length !== 5) return "Custom schedule";
+  const [minRaw, hourRaw, dom, month, dowRaw] = parts;
+  if (dom !== "*" || month !== "*") return "Custom schedule";
+  const dayLabel = describeDow(dowRaw);
+  if (!dayLabel) return "Custom schedule";
+  const dayPrefix = dayLabel === "Every day" ? "" : `${dayLabel} `;
+  const lowerDay = dayLabel === "Every day" ? "" : `${dayLabel[0].toLowerCase()}${dayLabel.slice(1)} `;
+
+  let m;
+  if ((m = /^\*\/(\d{1,2})$/.exec(minRaw)) && hourRaw === "*") {
+    const step = Number(m[1]);
+    if (step >= 1 && step <= 59) return step === 1 ? `${dayPrefix}${dayPrefix ? "e" : "E"}very minute` : `${dayPrefix}${dayPrefix ? "e" : "E"}very ${step} minutes`;
+    return "Custom schedule";
+  }
+
+  const mins = parseNums(minRaw, 0, 59);
+  if (!mins) return "Custom schedule";
+
+  if (hourRaw === "*") {
+    return `${dayPrefix}${dayPrefix ? "e" : "E"}very hour${atMinutes(mins)}`;
+  }
+
+  if ((m = /^\*\/(\d{1,2})$/.exec(hourRaw))) {
+    const step = Number(m[1]);
+    if (step >= 1 && step <= 23) return `${dayPrefix}${dayPrefix ? "e" : "E"}very ${step === 1 ? "hour" : `${step} hours`}${atMinutes(mins)}`;
+    return "Custom schedule";
+  }
+
+  const hours = parseNums(hourRaw, 0, 23);
+  if (hours) {
+    const times = [];
+    for (const h of hours) for (const min of mins) times.push(clock(`${two(h)}:${two(min)}`));
+    return `${dayLabel} at ${joinWords(times)}`;
+  }
+
+  if ((m = /^(\d{1,2})-(\d{1,2})(?:\/(\d{1,2}))?$/.exec(hourRaw)) && mins.length === 1) {
+    const [start, end, step] = [Number(m[1]), Number(m[2]), m[3] ? Number(m[3]) : 1];
+    if (start >= 0 && start <= end && end <= 23 && step >= 1 && step <= 23) {
+      const from = clock(`${two(start)}:${two(mins[0])}`);
+      const to = clock(`${two(end)}:${two(mins[0])}`);
+      const every = step === 1 ? "every hour" : `every ${step} hours`;
+      return `${lowerDay ? `${dayLabel} ${every}` : every[0].toUpperCase() + every.slice(1)} from ${from} to ${to}`;
+    }
+  }
+
+  return "Custom schedule";
+}
+
 export function describeSchedule(cron) {
   const s = parseSchedule(cron);
   switch (s.kind) {
@@ -66,6 +155,6 @@ export function describeSchedule(cron) {
     case "daily": return `Every day at ${clock(s.time)}`;
     case "weekdays": return `Weekdays at ${clock(s.time)}`;
     case "weekly": return `${DAYS[s.day]}s at ${clock(s.time)}`;
-    default: return `Custom: ${cron}`;
+    default: return describeCustom(cron);
   }
 }
