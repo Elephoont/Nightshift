@@ -10,22 +10,44 @@ import { type Difficulty, PROVIDER_CHOICES, type Provider, type ProviderChoice, 
 
 export const NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Antigravity" };
 
+export const DEFAULT_PROVIDER_ORDER: readonly Provider[] = ["claude", "codex", "antigravity", "gemini"];
+
 export interface ProviderSettings {
   provider: ProviderChoice;
   /** The model Codex uses, or null for its own default. */
   codexModel: string | null;
+  /** User preference order for automatic selection and fallback across all four providers. */
+  order: Provider[];
 }
 
-const DEFAULTS: ProviderSettings = { provider: "claude", codexModel: null };
+const DEFAULTS: ProviderSettings = { provider: "claude", codexModel: null, order: [...DEFAULT_PROVIDER_ORDER] };
 
-export const providerSettings = (db: Db): ProviderSettings => ({ ...DEFAULTS, ...JSON.parse(db.setting("providers") ?? "{}") });
+function normalizeOrder(value: unknown): Provider[] {
+  if (!Array.isArray(value) || value.length !== DEFAULT_PROVIDER_ORDER.length) return [...DEFAULT_PROVIDER_ORDER];
+  const seen = new Set(value);
+  return DEFAULT_PROVIDER_ORDER.every((p) => seen.has(p)) ? (value as Provider[]) : [...DEFAULT_PROVIDER_ORDER];
+}
+
+export const providerSettings = (db: Db): ProviderSettings => {
+  const saved = JSON.parse(db.setting("providers") ?? "{}");
+  return { ...DEFAULTS, ...saved, order: normalizeOrder(saved.order) };
+};
 
 export function parseProviderSettings(r: Reader): ProviderSettings {
-  r.known("provider", "codexModel");
-  const settings = { provider: r.oneOf("provider", PROVIDER_CHOICES, "claude"), codexModel: r.optional("codexModel") };
-  if (settings.codexModel && (isClaudeModel(settings.codexModel) || /^gemini-/i.test(settings.codexModel))) r.fail("codexModel", "must be an OpenAI model");
+  r.known("provider", "codexModel", "order");
+  const provider = r.oneOf("provider", PROVIDER_CHOICES, "claude");
+  const codexModel = r.optional("codexModel");
+  if (codexModel && (isClaudeModel(codexModel) || /^gemini-/i.test(codexModel))) r.fail("codexModel", "must be an OpenAI model");
+  const rawOrder = r.list("order");
+  let order = [...DEFAULT_PROVIDER_ORDER];
+  if (rawOrder.length) {
+    const seen = new Set(rawOrder);
+    if (rawOrder.length !== DEFAULT_PROVIDER_ORDER.length || !DEFAULT_PROVIDER_ORDER.every((p) => seen.has(p))) {
+      r.fail("order", "must list all four providers once each");
+    } else order = [...rawOrder] as Provider[];
+  }
   r.done();
-  return settings;
+  return { provider, codexModel, order };
 }
 
 const isClaudeModel = (model: string) => /^(claude|fable|opus|sonnet|haiku)/i.test(model);
@@ -134,8 +156,9 @@ export const suitsAntigravity = (task: Task): boolean => sizeOf(task) === "small
 const hasRoomForSmall = (agy: Standing | undefined): boolean => available(agy) && !agy.lacks && (roomLeft(agy) ?? 0) > ROOM_FOR_SMALL + ROUNDING;
 
 /** Who can work right now and suits it best. The Gemini API only if nobody on a plan can, and if you turned that on. */
-function choose(now: Standings, task: Task, except?: Provider): Choice | null {
-  const all = PLANS.flatMap((provider) => {
+function choose(now: Standings, task: Task, except?: Provider, order: readonly Provider[] = DEFAULT_PROVIDER_ORDER): Choice | null {
+  const plans = order.filter((p): p is OnPlan => p !== "gemini");
+  const all = plans.flatMap((provider) => {
     const standing = now[provider];
     if (provider === except || !available(standing)) return [];
     const room = roomLeft(standing);
@@ -198,50 +221,52 @@ function describe(now: Standings, task: Task): string {
 }
 
 /** Who rated the task and what that did to the choice, as the next sentence. Empty without a rating. */
-function ratingNote(now: Standings, task: Task, chosen: Provider): string {
+function ratingNote(now: Standings, task: Task, chosen: Provider, order: readonly Provider[] = DEFAULT_PROVIDER_ORDER): string {
   if (!task.rating) return "";
   const rated = `. Rated ${inShort(task.rating, "you")}`;
   if (task.ownModel) return `${rated}, which doesn't count because the routine has its own model`;
-  const without = choose(now, { ...task, rating: undefined })?.provider ?? whoWaits(now);
+  const without = choose(now, { ...task, rating: undefined }, undefined, order)?.provider ?? whoWaits(now, order);
   if (without !== chosen) return `${rated}. Without that, it would be ${NAMES[without]}`;
   const stays = sizeOf(task) !== "small" || chosen === "antigravity" ? "" : available(now.antigravity) ? `, but Antigravity isn't known to have more than ${percent(ROOM_FOR_SMALL)} left` : ", but Antigravity can't work right now";
   return `${rated}${stays || ", which made no difference"}`;
 }
 
 /** Who does a run right now, and why. */
-export function routeProvider(choice: ProviderChoice, now: Standings, task: Task = ANY_TASK): Route {
+export function routeProvider(choice: ProviderChoice, now: Standings, task: Task = ANY_TASK, order: readonly Provider[] = DEFAULT_PROVIDER_ORDER): Route {
   if (choice !== "auto") return { provider: choice, note: null, detail: null };
-  const { provider, why } = choose(now, task) ?? { provider: whoWaits(now), why: "nobody can work right now" };
-  const rooms = PLANS.flatMap((p) => {
+  const plans = order.filter((p): p is OnPlan => p !== "gemini");
+  const { provider, why } = choose(now, task, undefined, order) ?? { provider: whoWaits(now, order), why: "nobody can work right now" };
+  const rooms = plans.flatMap((p) => {
     const standing = now[p];
     if (!standing?.ready) return [];
     const room = roomLeft(standing);
     return [`${NAMES[p]} ${room === null ? "unknown" : room < 0 ? "used up" : percent(room)}`];
   });
-  return { provider, note: `Runs on ${NAMES[provider]}, chosen automatically: ${why}${ratingNote(now, task, provider)}${rooms.length ? `. Room left: ${rooms.join(", ")}` : ""}`, detail: describe(now, task) };
+  return { provider, note: `Runs on ${NAMES[provider]}, chosen automatically: ${why}${ratingNote(now, task, provider, order)}${rooms.length ? `. Room left: ${rooms.join(", ")}` : ""}`, detail: describe(now, task) };
 }
 
 /** Whose limit a run waits for, or who it's tried on anyway, if nobody can work. */
-function whoWaits(now: Standings): Provider {
+function whoWaits(now: Standings, order: readonly Provider[] = DEFAULT_PROVIDER_ORDER): Provider {
   if (!now.claude.ready && !now.codex.ready) {
     if (now.antigravity?.ready && now.antigravity.plan?.blockedUntil) return "antigravity";
     if (now.gemini?.ready && now.gemini.plan?.blockedUntil) return "gemini";
   }
-  return !now.claude.ready && now.codex.ready ? "codex" : "claude";
+  const plans = order.filter((p): p is OnPlan => p !== "gemini");
+  return plans.find((p) => now[p]?.ready) ?? (!now.claude.ready && now.codex.ready ? "codex" : "claude");
 }
 
-export const pickProvider = (choice: ProviderChoice, now: Standings, task?: Task): Provider => routeProvider(choice, now, task).provider;
+export const pickProvider = (choice: ProviderChoice, now: Standings, task?: Task, order: readonly Provider[] = DEFAULT_PROVIDER_ORDER): Provider => routeProvider(choice, now, task, order).provider;
 
 /** Where an Auto run that was turned away before doing any work can go. */
-export function goToOther(from: Provider, why: "limit" | "signin", now: Standings, task: Task = ANY_TASK): { to: Provider; until: number | null } | null {
+export function goToOther(from: Provider, why: "limit" | "signin", now: Standings, task: Task = ANY_TASK, order: readonly Provider[] = DEFAULT_PROVIDER_ORDER): { to: Provider; until: number | null } | null {
   // API access has no saved sign-in refusal, so a rejected key cannot safely be retried by switching.
   if (from === "gemini" && why === "signin") return null;
-  const ready = choose(now, task, from);
+  const ready = choose(now, task, from, order);
   if (ready) return { to: ready.provider, until: null };
   // With every available account limited, keep the existing quota wait. For a refused sign-in,
   // a known reset on a signed-in account gives the run somewhere to go.
   if (why === "limit") return null;
-  for (const to of ["claude", "codex", "antigravity"] as const) {
+  for (const to of order.filter((p): p is OnPlan => p !== "gemini")) {
     const standing = now[to];
     const until = standing?.plan?.blockedUntil;
     if (to !== from && standing?.ready && until) return { to, until };

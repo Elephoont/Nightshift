@@ -4,13 +4,17 @@ export type Provider = "claude" | "codex" | "gemini" | "antigravity";
 export const PROVIDER_CHOICES = ["claude", "codex", "gemini", "antigravity", "auto"] as const;
 export type ProviderChoice = (typeof PROVIDER_CHOICES)[number];
 
+/** Per-provider concurrency and daily token limits. */
+export interface ProviderLimits {
+  runsAtOnce: number;
+  /** Stop starting runs on this provider once it has used this many tokens today. 0 = no cap. */
+  dailyTokens: number;
+}
+
 /** What goes for every routine unless it says otherwise. */
-export interface ClaudeSettings {
+export interface ClaudeSettings extends ProviderLimits {
   /** A short name such as "sonnet", a full model id, or null for whatever your plan starts with. */
   model: string | null;
-  runsAtOnce: number;
-  /** Stop starting runs once they've used this many tokens today. 0 = no cap. */
-  dailyTokens: number;
 }
 
 /** What Anthropic last said about your plan's limits. It comes along with the answers to runs. */

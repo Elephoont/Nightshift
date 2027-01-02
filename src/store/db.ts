@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Picture } from "../pictures.ts";
-import type { FileChange, Idea, IdeaStatus, InboxItem, InboxKind, Run, RunEvent, RunEventKind, Trigger } from "../types.ts";
+import type { FileChange, Idea, IdeaStatus, InboxItem, InboxKind, Provider, Run, RunEvent, RunEventKind, Trigger } from "../types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -233,10 +233,12 @@ export class Db {
     return this.#get<{ at: number | null }>("SELECT MAX(createdAt) at FROM runs WHERE routineId = ? AND trigger = ?", routineId, trigger)?.at ?? 0;
   }
 
-  /** Tokens used since local midnight. */
-  tokensToday(): number {
+  /** Tokens used since local midnight, across all providers or for one provider. */
+  tokensToday(provider?: Provider): number {
     const midnight = new Date().setHours(0, 0, 0, 0);
-    return this.#get<{ n: number }>("SELECT COALESCE(SUM(tokensIn + tokensOut), 0) n FROM runs WHERE startedAt >= ?", midnight)!.n;
+    return provider
+      ? this.#get<{ n: number }>("SELECT COALESCE(SUM(tokensIn + tokensOut), 0) n FROM runs WHERE startedAt >= ? AND provider = ?", midnight, provider)!.n
+      : this.#get<{ n: number }>("SELECT COALESCE(SUM(tokensIn + tokensOut), 0) n FROM runs WHERE startedAt >= ?", midnight)!.n;
   }
 
   spentSince(at: number): Spent[] {
