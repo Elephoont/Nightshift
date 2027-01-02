@@ -20,6 +20,7 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   db.prepare("INSERT INTO inbox (kind, title, body, at, runId, routineId, routineName) VALUES ('report', 'A report', '## Start\n\nSome **words**.', ?, 'run-5', 'odd', 'Odd')").run(Date.now());
   for (const [n, words] of [[1, long], [2, "Short."]] as const) db.prepare("INSERT INTO runs (id, routineId, routineName, trigger, status, model, createdAt, startedAt, endedAt, provider, thread, reply, summary) VALUES (?, 'ask-claude', 'Ask Claude', 'chat', 'succeeded', '', ?, ?, ?, 'claude', ?, 'Hello', ?)").run(`chat-${n}`, 1_000 + n, 1_000 + n, 2_000 + n, `app-${n}`, words);
   const longId = Number(db.prepare("SELECT id FROM inbox WHERE title = 'A long report'").get()!.id);
+  for (let i = 0; i < 12; i++) db.prepare("INSERT INTO events (runId, at, kind, text, detail) VALUES ('run-5', ?, 'tool', 'Read', '{}')").run(1_000 + i);
   db.close();
 
   const first = await app.api("GET", "/runs");
@@ -101,4 +102,25 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
     assert.deepEqual([widths[0][0], widths[1][0]], [false, true]);
     assert.equal(widths[0][1], widths[1][1], "a page that scrolls is as wide as one that doesn't");
   }
+
+  // Every answer in a routine's rules looks the same, whatever it is, and so does every box to tick on any page.
+  const { id } = await app.api("POST", "/routines", { name: "Rules", instructions: "x", folder: "sandbox", permissions: { ownFolder: { read: "allow", change: "ask" }, files: [], elsewhere: { read: "refuse", change: "ask" }, commands: [{ match: "git log *", answer: "ask" }], otherCommands: "refuse", sites: [], otherSites: "ask" } });
+  await page.size(1_280, 900);
+  await page.look(`location.hash = "#/routines/${id}/edit"`);
+  await has("the form", `document.querySelectorAll("select.answer").length >= 7`);
+  const looks = (selector: string, ...what: string[]) => page.look(`[...new Set([...document.querySelectorAll(${JSON.stringify(selector)})].map((e) => { const s = getComputedStyle(e); return ${JSON.stringify(what)}.map((w) => s.getPropertyValue(w)).join(" "); }))]`);
+  assert.deepEqual((await looks("select.answer", "padding", "height")).length, 1);
+  const boxes = ["appearance", "width", "height", "border-radius"];
+  const box = await looks('input[type="checkbox"]', ...boxes);
+  assert.deepEqual(box, ["none 16px 16px 4px"]);
+  if (await page.look(`CSS.supports("appearance", "base-select")`)) {
+    const list = 'select[aria-label="Its own folder: read"]';
+    await page.click(list);
+    await has("the open list", `document.querySelector('${list}').matches(":open")`);
+    await page.click(`${list} option[value="ask"]`);
+    await has("the choice", `document.querySelector('${list}').value === "ask" && document.querySelector('${list}').classList.contains("ask")`);
+  }
+  await page.look(`location.hash = "#/runs/run-5"`);
+  await has("the log", `!!document.querySelector('main input[type="checkbox"]') && location.hash === "#/runs/run-5" && !document.querySelector("select.answer")`);
+  assert.deepEqual(await looks('input[type="checkbox"]', ...boxes), box);
 });
