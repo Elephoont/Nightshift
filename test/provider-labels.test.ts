@@ -103,7 +103,7 @@ test("the board shows how hard an idea is, and saving the form only makes a rati
   const rating = (more: object = {}) => JSON.stringify({ level: "small", by: "Planner", why: "One file.", ...more });
   const raised = (level: string) => ({ raised: { level, why: "It failed.", by: "Nightshift" } });
   assert.equal(shown({ rating: null }), null);
-  assert.match(shown({ rating: rating() }), /<b>Small<\/b> for an agent, rated by Planner: One file\./);
+  assert.match(shown({ rating: rating() }), /<b>Small<\/b> for an agent, rated by Planner: <span class="difficulty-why">One file\.<\/span>/);
   assert.doesNotMatch(shown({ rating: rating() }), /Counts as/);
   assert.match(shown({ rating: rating({ by: null, ...raised("medium") }) }), /rated by you[\s\S]*Counts as <b>medium<\/b> from now on\. It failed\./);
   assert.doesNotMatch(shown({ rating: rating({ level: "large", ...raised("medium") }) }), /Counts as/, "only if that's harder");

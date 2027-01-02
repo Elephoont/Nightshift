@@ -523,17 +523,30 @@ function Difficulty({ rating }) {
   const { level, by, why, raised } = JSON.parse(rating);
   const levels = Object.keys(DIFFICULTIES);
   const harder = raised && levels.indexOf(raised.level) > levels.indexOf(level);
-  return html`<div class="small"><b>${DIFFICULTIES[level]}</b> for an agent, rated by ${by ?? "you"}${why ? `: ${why}` : ""}</div>
+  return html`<div class="small"><b>${DIFFICULTIES[level]}</b> for an agent, rated by ${by ?? "you"}${why ? html`: <span class="difficulty-why">${why}</span>` : ""}</div>
     ${harder && html`<div class="small">Counts as <b>${raised.level}</b> from now on. ${raised.why}${by === null ? " To change that, edit your rating." : ""}</div>`}`;
 }
 
+/** Keeps a textarea fitted to its content across browsers, on open and while typing. */
+const fitTextarea = (el) => {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+};
+
 /** For a new idea, or to change the words or the rating of one that's there. */
-function IdeaForm({ idea, routines, close }) {
+function IdeaForm({ idea, routines, defaultRoutine, close }) {
   const was = idea?.rating ? JSON.parse(idea.rating) : null;
   const blank = { title: idea?.title ?? "", about: idea?.about ?? "", routineId: idea?.routineId ?? "", level: was?.level ?? "", why: was?.why ?? "" };
   const [f, setF] = useState(blank);
   const [picked, setPicked] = useState(false);
   const [busy, setBusy] = useState(false);
+  const aboutRef = useRef(null);
+  const whyRef = useRef(null);
+  useEffect(() => {
+    fitTextarea(aboutRef.current);
+    fitTextarea(whyRef.current);
+  }, [f.about, f.why, f.level]);
   const typed = (key) => (e) => setF({ ...f, [key]: e.target.value });
   const save = async (e) => {
     e.preventDefault();
@@ -551,12 +564,13 @@ function IdeaForm({ idea, routines, close }) {
     close();
   };
   const choices = routines.filter((r) => r.approved);
+  const fallbackName = defaultRoutine ? (routines.find((r) => r.id === defaultRoutine)?.name ?? "a routine that's gone") : "Ask Claude";
   return html`<form onSubmit=${save}>
     <${Field} label="Idea"><input value=${f.title} maxlength="200" placeholder="What should be done some day" onInput=${typed("title")} /><//>
-    <${Field} label="Description"><textarea rows="3" maxlength="5000" value=${f.about} placeholder="What a routine needs to know to do it" onInput=${typed("about")}></textarea><//>
-    <${Field} label="For"><select value=${f.routineId} onChange=${typed("routineId")}><option value="">Any routine it fits</option>${f.routineId && !choices.some((r) => r.id === f.routineId) && html`<option value=${f.routineId}>A routine that's gone</option>`}${choices.map((r) => html`<option key=${r.id} value=${r.id}>${r.name}</option>`)}</select><//>
+    <${Field} label="Description"><textarea ref=${aboutRef} class="auto-size" rows="2" maxlength="5000" value=${f.about} placeholder="What a routine needs to know to do it" onInput=${(e) => { typed("about")(e); fitTextarea(e.target); }}></textarea><//>
+    <${Field} label="For"><select value=${f.routineId} onChange=${typed("routineId")}><option value="">Any routine it fits (${fallbackName})</option>${f.routineId && !choices.some((r) => r.id === f.routineId) && html`<option value=${f.routineId}>A routine that's gone</option>`}${choices.map((r) => html`<option key=${r.id} value=${r.id}>${r.name}</option>`)}</select><//>
     <${Field} label="Difficulty for an agent" hint="Automatic goes by this when a routine is started for the idea. Small tasks can go to Antigravity first, and large ones stay with Claude or Codex while those can work. Your rating goes before an agent's."><select value=${f.level} onChange=${typed("level")}><option value="">Not rated</option>${Object.entries(DIFFICULTIES).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}</select><//>
-    ${f.level && html`<${Field} label="Why (optional)"><input value=${f.why} maxlength="300" onInput=${typed("why")} /><//>`}
+    ${f.level && html`<${Field} label="Why (optional)"><textarea ref=${whyRef} class="auto-size" rows="2" maxlength="300" value=${f.why} onInput=${(e) => { typed("why")(e); fitTextarea(e.target); }}></textarea><//>`}
     ${was?.raised && html`<${Check} checked=${picked} set=${setPicked} label="Use this rating as it is" hint=${`A run found it harder since, so it counts as ${was.raised.level} until you say otherwise.`} />`}
     <div class="row"><button class="main" type="submit" disabled=${busy || !f.title.trim()}>${idea ? "Save" : "Add idea"}</button>${idea && html`<button type="button" onClick=${close}>Cancel</button>`}</div>
   </form>`;
@@ -588,7 +602,7 @@ function IdeaWork({ idea: { status, queuedAt, work }, blind }) {
     ${run && html`<div class="small">Its last run ended without finishing it (${STATUS[run.status].toLowerCase()}). ${link}</div>`}`;
 }
 
-function IdeaCard({ idea, routines, first, last }) {
+function IdeaCard({ idea, routines, defaultRoutine, first, last, picking, picked, togglePick }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const { work } = idea;
@@ -615,10 +629,10 @@ function IdeaCard({ idea, routines, first, last }) {
   const blind = !!doer && !doer.problems.length && !seesBoard(doer);
   const [label, tone] = open && active(work.run ?? {}) ? [STATUS[work.run.status], work.run.status === "running" ? "running" : "waiting"] : open && idea.queuedAt ? ["Queued", "waiting"] : IDEA[idea.status];
   const past = idea.status === "done" || idea.status === "dropped";
-  if (editing) return html`<div class="card"><${IdeaForm} idea=${idea} routines=${routines} close=${() => setEditing(false)} /></div>`;
+  if (editing) return html`<div class="card"><${IdeaForm} idea=${idea} routines=${routines} defaultRoutine=${defaultRoutine} close=${() => setEditing(false)} /></div>`;
   return html`<div class="card ${idea.status === "suggested" ? "approval" : ""}">
     <div class="item"><div>
-      <div class="title">${idea.title}</div>
+      <div class="title">${picking && open && html`<input type="checkbox" style=${{ marginRight: "8px", verticalAlign: "middle" }} aria-label=${`Select idea ${idea.id}`} checked=${picked} onChange=${() => togglePick(idea.id)} />`}${idea.title}</div>
       <div class="small soft">${idea.byName ? html`Suggested by <a href="#/runs/${idea.byRun}">${idea.byName}</a>` : "Added by you"}, ${when(idea.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}${idea.routineId ? `. Only for ${target?.name ?? "a routine that's gone"}` : ""}</div>
       ${idea.runId && (idea.status === "taken" || idea.status === "done") && html`<div class="small">${idea.status === "done" ? "Done by" : "Taken by"} ${idea.takenName}. <a href="#/runs/${idea.runId}">See the run</a></div>`}
       ${work && html`<${IdeaWork} idea=${idea} blind=${blind} />`}
@@ -674,25 +688,62 @@ function Ideas({ state: { routines } }) {
   const [find, setFind] = useState("");
   const [routine, setRoutine] = useState("");
   const [level, setLevel] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState([]);
+  const [assignTo, setAssignTo] = useState("");
+  const [assignBusy, setAssignBusy] = useState(false);
+  const defaultRoutine = b?.defaultRoutine ?? "";
+  const approved = routines.filter((r) => r.approved);
   const shown = (b?.ideas ?? []).filter((i) => matches(find, i.title, i.about) && (!routine || i.routineId === routine) && (!level || (i.rating ? JSON.parse(i.rating).level : "none") === level));
+  const openShown = shown.filter((i) => i.status === "open");
   const gone = (b?.ideas ?? []).filter((i) => i.status === "dropped").length;
-  return html`<${Head} title="Ideas"><button class="main" onClick=${() => setAdding(true)}>New idea</button><//>
+  // Only what you can see and is still open gets assigned.
+  const chosen = picked.filter((id) => openShown.some((i) => i.id === id));
+  const filter = (set) => (e) => {
+    set(e.target.value);
+    setPicked([]);
+  };
+  const togglePick = (id) => setPicked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  const changeDefault = async (e) => {
+    const routineId = e.target.value || null;
+    const saved = await act("PUT", "/ideas/default-routine", { routineId });
+    if (saved) toast(routineId ? `Unassigned ideas now go to ${approved.find((r) => r.id === routineId)?.name ?? "that routine"}.` : "Unassigned ideas now go to Ask Claude.");
+  };
+  const runBulkAssign = async () => {
+    if (!chosen.length || assignBusy) return;
+    setAssignBusy(true);
+    const done = await act("POST", "/ideas/assign", { ids: chosen, routineId: assignTo || null });
+    setAssignBusy(false);
+    if (!done) return;
+    toast(`Assigned ${done.count} ${done.count === 1 ? "idea" : "ideas"}.`);
+    setPicked([]);
+    setPicking(false);
+  };
+  return html`<${Head} title="Ideas"><div class="row">${openShown.length > 0 && html`<button onClick=${() => { setPicking(!picking); setPicked([]); }}>${picking ? "Done assigning" : "Bulk assign"}</button>`}<button class="main" onClick=${() => setAdding(true)}>New idea</button></div><//>
     <p class="soft">Things that a routine could do some day. A routine that sees this board can take an idea that fits its task, and no two can take the same one. What routines suggest waits for your approval first.</p>
     <p class="soft"><b>Start</b> has an idea done now. <b>Queue</b> has it start by itself once its routine is free. Open ideas are in your order, and queued ones start in that order too.</p>
     ${!routines.some(seesBoard) && html`<div class="note">No routine sees this board yet. Edit a routine and turn on <b>Ideas board</b> to let it take ideas.</div>`}
-    ${adding && html`<${Modal} title="New idea" close=${() => setAdding(false)}><${IdeaForm} routines=${routines} close=${() => setAdding(false)} /><//>`}
+    ${adding && html`<${Modal} title="New idea" close=${() => setAdding(false)}><${IdeaForm} routines=${routines} defaultRoutine=${defaultRoutine} close=${() => setAdding(false)} /><//>`}
     ${b?.others && html`<${OthersWork} others=${b.others} />`}
     ${!b ? html`<${Missing} error=${error} />` : html`<div class="find">
-      <input type="search" aria-label="Find an idea" placeholder="Find an idea" value=${find} onInput=${(e) => setFind(e.target.value)} />
-      <select aria-label="Routine" value=${routine} onChange=${(e) => setRoutine(e.target.value)}><option value="">For any routine</option>${routines.map((r) => html`<option key=${r.id} value=${r.id}>Only for ${r.name}</option>`)}</select>
-      <select aria-label="Difficulty" value=${level} onChange=${(e) => setLevel(e.target.value)}><option value="">Any difficulty</option>${Object.entries(DIFFICULTIES).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}<option value="none">Not rated</option></select>
+      <input type="search" aria-label="Find an idea" placeholder="Find an idea" value=${find} onInput=${filter(setFind)} />
+      <select aria-label="Routine" value=${routine} onChange=${filter(setRoutine)}><option value="">For any routine</option>${routines.map((r) => html`<option key=${r.id} value=${r.id}>Only for ${r.name}</option>`)}</select>
+      <select aria-label="Difficulty" value=${level} onChange=${filter(setLevel)}><option value="">Any difficulty</option>${Object.entries(DIFFICULTIES).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}<option value="none">Not rated</option></select>
+      <select aria-label="Default for unassigned ideas" title="Where unassigned ideas go when started or queued" value=${defaultRoutine} onChange=${changeDefault}><option value="">Unassigned → Ask Claude</option>${defaultRoutine && !approved.some((r) => r.id === defaultRoutine) && html`<option value=${defaultRoutine}>Unassigned → A routine that's gone</option>`}${approved.map((r) => html`<option key=${r.id} value=${r.id}>Unassigned → ${r.name}</option>`)}</select>
       ${gone > 0 && html`<label class="small"><input type="checkbox" checked=${dropped} onChange=${(e) => setDropped(e.target.checked)} /> Show dropped (${gone})</label>`}</div>
+    ${picking && html`<div class="card row" style=${{ marginBottom: "14px", flexWrap: "wrap", alignItems: "center" }}>
+      <span class="small"><b>${chosen.length}</b> selected</span>
+      <button type="button" onClick=${() => setPicked(openShown.map((i) => i.id))}>Select all shown (${openShown.length})</button>
+      <button type="button" disabled=${!chosen.length} onClick=${() => setPicked([])}>Clear</button>
+      <select aria-label="Assign selected ideas to" style=${{ width: "auto", minWidth: "200px" }} value=${assignTo} onChange=${(e) => setAssignTo(e.target.value)}><option value="">Any routine it fits</option>${approved.map((r) => html`<option key=${r.id} value=${r.id}>${r.name}</option>`)}</select>
+      <button class="main" type="button" disabled=${!chosen.length || assignBusy} onClick=${runBulkAssign}>Assign</button>
+    </div>`}
     <div class="board">${BOARD.filter(([status]) => status !== "dropped" || dropped).map(([status, title]) => {
       const ideas = shown.filter((i) => i.status === status);
       const some = all[status] ? ideas : ideas.slice(0, 10);
       const part = !!(find || routine || level); // moving past ideas that aren't shown would look as if nothing happened
       return html`<section class="column" key=${status}><h2>${title} <span class="n">${ideas.length}</span></h2>
-        ${some.map((i) => html`<${IdeaCard} key=${i.id} idea=${i} routines=${routines} first=${part || i === ideas[0]} last=${part || i === ideas.at(-1)} />`)}
+        ${some.map((i) => html`<${IdeaCard} key=${i.id} idea=${i} routines=${routines} defaultRoutine=${defaultRoutine} first=${part || i === ideas[0]} last=${part || i === ideas.at(-1)} picking=${picking} picked=${picked.includes(i.id)} togglePick=${togglePick} />`)}
         ${!ideas.length && html`<p class="small soft">Nothing here.</p>`}
         ${some.length < ideas.length && html`<button onClick=${() => setAll({ ...all, [status]: true })}>Show all ${ideas.length}</button>`}</section>`;
     })}</div>`}`;

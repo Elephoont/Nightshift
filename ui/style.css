@@ -118,6 +118,8 @@ input:not([type]), input[type="text"], input[type="search"], input[type="passwor
   font: inherit; width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text);
 }
 textarea { resize: vertical; min-height: 72px; }
+textarea.auto-size { field-sizing: content; overflow-y: hidden; min-height: 44px; }
+.difficulty-why { white-space: pre-line; }
 .ask textarea { field-sizing: content; max-height: 40vh; }
 textarea.mono, input.mono { font-family: var(--mono); font-size: 13px; }
 ::placeholder { color: var(--soft); opacity: 0.75; }

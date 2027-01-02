@@ -18,7 +18,7 @@ import { chatChannel } from "./chat.ts";
 import { type Discord, discordServer, discordSettings, discordUser, parseUser } from "./discord.ts";
 import { friendsWork } from "./friends.ts";
 import type { GitHub } from "./github.ts";
-import { deleteIdea, rankIdea, saveIdea, setIdea } from "./ideas.ts";
+import { assignIdeas, deleteIdea, rankIdea, saveIdea, setIdea } from "./ideas.ts";
 import type { Link } from "./link.ts";
 import { LAN_PORT,type Outside } from "./network.ts";
 import { type SecretName, type Secrets } from "./secrets.ts";
@@ -415,7 +415,25 @@ export function createServer(d: ServerDeps): Hono {
   });
 
   // Ideas
-  app.get("/api/ideas", (c) => c.json({ ideas: d.db.ideas().map((i) => ({ ...i, work: i.status === "open" || i.status === "taken" ? d.runner.ideaWork(i) : null })), others: friendsWork(d.db, (...pull) => d.updater.handles(...pull)) }));
+  app.get("/api/ideas", (c) => c.json({
+    defaultRoutine: d.db.setting("defaultIdeaRoutine") || null,
+    ideas: d.db.ideas().map((i) => ({ ...i, work: i.status === "open" || i.status === "taken" ? d.runner.ideaWork(i) : null })),
+    others: friendsWork(d.db, (...pull) => d.updater.handles(...pull)),
+  }));
+  app.put("/api/ideas/default-routine", async (c) => {
+    const raw = (await body(c)).routineId;
+    const routineId = typeof raw === "string" && raw ? raw : null;
+    if (routineId && !d.routines.load(routineId)) throw new ValidationError(["That routine doesn't exist any more."]);
+    d.db.setSetting("defaultIdeaRoutine", routineId ?? "");
+    d.runner.emit("change");
+    return c.json({ defaultRoutine: routineId });
+  });
+  app.post("/api/ideas/assign", async (c) => {
+    const data = await body(c);
+    const count = assignIdeas(d.db, d.routines, data.ids, data.routineId);
+    d.runner.emit("change");
+    return c.json({ count });
+  });
   app.post("/api/ideas/:id/start", async (c) => {
     const id = Number(c.req.param("id"));
     const run = d.runner.startIdea(id, (await body(c)).queue !== true);

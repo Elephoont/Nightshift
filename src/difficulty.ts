@@ -20,7 +20,7 @@ const isHarder = (a: Difficulty, b: Difficulty): boolean => DIFFICULTIES.indexOf
 export function checkRating(level: unknown, why: unknown, by: string | null): Rating {
   if (!DIFFICULTIES.includes(level as Difficulty)) throw new ValidationError([`A difficulty can be ${DIFFICULTIES.join(", ")}.`]);
   if (why !== undefined && why !== null && typeof why !== "string") throw new ValidationError(["The reason for a difficulty must be text."]);
-  const words = (why ?? "").replace(/\s+/g, " ").trim();
+  const words = (why ?? "").replace(/\r\n?/g, "\n").split("\n").map((line) => line.replace(/[^\S\n]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
   if (!words && by !== null) throw new ValidationError(["Say in a sentence why it has that difficulty."]);
   if (words.length > LONGEST_WHY) throw new ValidationError([`The reason for a difficulty is limited to ${LONGEST_WHY} characters.`]);
   return { level: level as Difficulty, why: words, by };
@@ -41,10 +41,11 @@ export function inShort(rating: Rating, you: string): string {
   return `${rating.level} by ${by}${now === rating.level ? "" : `, but counts as ${now} now`}`;
 }
 
-/** The same with the reasons. */
+/** The same with the reasons, in one line. */
 export function inFull(rating: Rating, you: string): string {
-  const { why, raised } = rating;
-  return `${inShort(rating, you)}${why ? `. Why: ${why}` : ""}${raised && levelOf(rating) !== rating.level ? `${/[.!?]$/.test(why) ? "" : "."} Why it counts as harder: ${raised.why}` : ""}`;
+  const { raised } = rating;
+  const why = rating.why.replace(/\s+/g, " ");
+  return `${inShort(rating, you)}${why ? `. Why: ${why}` : ""}${raised && levelOf(rating) !== rating.level ? `${/[.!?]$/.test(why) ? "" : "."} Why it counts as harder: ${raised.why.replace(/\s+/g, " ")}` : ""}`;
 }
 
 /** Signs of work with a lot to keep in mind. One of them can be a passing remark, two are taken seriously. */
