@@ -26,6 +26,7 @@ See [README.md](README.md) to use it.
 | A browser for runs | The Chrome or Edge on the PC, controlled over a pipe, with a proxy of its own per run (`src/browser.ts`) | No extra package, and no port that another program could use to control it. The proxy sees every connection a page makes, looks the name up itself and connects only to an address it checked. |
 | Pictures | Files in the data folder under names of their own, with a row that says which message they belong to (`src/pictures.ts`). Their type comes from their bytes. No SVG. | The page only ever gets them by id, and an agent only those of its own conversation, so sending one gives no access to any folder. An SVG can hold scripts. |
 | Pictures on Antigravity | The agent opens them with Nightshift's `view_pictures` | Version 1.6.7 refuses pictures in a message, but passes on what a tool gives back. |
+| Pictures on Discord | Loaded only for your own messages, from Discord's file hosts, without the bot's token and without following redirects (`src/discord-files.ts`). What an agent attached follows its report, one message each | A message can claim anything about a file. With a message and a key for each, a failed connection goes on where it broke off, and one picture that Discord refuses doesn't hold up the rest. |
 | Port | 4848 | The default. `NIGHTSHIFT_PORT` changes it. |
 
 ## Where to add things

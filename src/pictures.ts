@@ -90,6 +90,7 @@ export function inspect(data: Buffer): { type: PictureType; width: number; heigh
 }
 
 const megabytes = (n: number) => `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")} MB`;
+export const tooBig = (most: number) => new ValidationError([`That picture is too big. The limit is ${megabytes(most)}.`]);
 const clean = (name: string) => name.replace(/[\p{C}\s]+/gu, " ").trim().slice(0, 300);
 
 /** Where a picture belongs. */
@@ -109,7 +110,7 @@ export class Pictures {
   }
 
   #save(data: Buffer, name: string, most: { bytes: number; side: number }, more: Partial<Picture> = {}): Picture {
-    if (data.length > most.bytes) throw new ValidationError([`That picture is too big. The limit is ${megabytes(most.bytes)}.`]);
+    if (data.length > most.bytes) throw tooBig(most.bytes);
     const shape = inspect(data);
     if (!shape) throw new ValidationError(["That isn't a PNG, JPEG or WebP picture, or it's damaged."]);
     if (Math.max(shape.width, shape.height) > most.side) throw new ValidationError([`That picture is ${shape.width} x ${shape.height} pixels. Each side can have ${most.side.toLocaleString("en-US")} at most.`]);
@@ -172,7 +173,7 @@ export class Pictures {
     try {
       const about = fs.statSync(file);
       if (!about.isFile()) throw new ValidationError(["That isn't a file."]);
-      if (about.size > MOST_ATTACHED_BYTES) throw new ValidationError([`That picture is too big. The limit is ${megabytes(MOST_ATTACHED_BYTES)}.`]);
+      if (about.size > MOST_ATTACHED_BYTES) throw tooBig(MOST_ATTACHED_BYTES);
       data = fs.readFileSync(file);
     } catch (e) {
       if (e instanceof ValidationError) throw e;
@@ -188,6 +189,11 @@ export class Pictures {
   /** What belongs to a run: what you sent with it, also in notes that it read, and what its agent attached. */
   ofRun(runId: string): Picture[] {
     return this.#db.pictures({ runs: [runId] });
+  }
+
+  /** Only what its agent attached for you. */
+  attachedBy(runId: string): Picture[] {
+    return this.ofRun(runId).filter((p) => !p.fromUser);
   }
 
   /** All of a conversation, oldest first, with the notes that wait for its next run. */

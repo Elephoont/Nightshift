@@ -106,7 +106,12 @@ function written(db: Db, routines: LoadedRoutine[], paused: boolean, active: Act
     .sort((a, b) => a.time - b.time)
     .slice(0, most.next)
     .map((r) => `- **${cut(r.name, most.name)}** ${at(r.time)}`);
-  const last = db.recentRuns(20).filter((r) => r.endedAt).slice(0, most.last).map((r) => `- ${r.status === "succeeded" && r.needsUser ? "⚠️" : (MARKS[r.status] ?? "❌")} ${cut((r.status === "succeeded" ? r.headline : r.error) ?? r.status, most.text)} (${cut(r.routineName, most.name)}, ${at(r.endedAt!)})`);
+  // Others may see this channel, so it only says how many pictures there are.
+  const pictures = (r: Run) => {
+    const n = db.pictures({ runs: [r.id] }).filter((p) => !p.fromUser).length;
+    return n ? `, ${n} ${n === 1 ? "picture" : "pictures"}` : "";
+  };
+  const last = db.recentRuns(20).filter((r) => r.endedAt).slice(0, most.last).map((r) => `- ${r.status === "succeeded" && r.needsUser ? "⚠️" : (MARKS[r.status] ?? "❌")} ${cut((r.status === "succeeded" ? r.headline : r.error) ?? r.status, most.text)} (${cut(r.routineName, most.name)}, ${at(r.endedAt!)}${pictures(r)})`);
 
   return [
     "🌙 **Nightshift, live**",

@@ -195,7 +195,7 @@ const VIEW = {
 
 const ATTACH = {
   name: "attach_picture",
-  description: `Show the user a picture file, such as a screenshot or a chart you made. It appears with your report and is copied, so the file can go afterwards. PNG, JPEG or WebP, up to ${ATTACHED_PER_RUN} in a run. It needs the same permission as reading that file.`,
+  description: `Show the user a picture file, such as a screenshot or a chart you made. It appears with your report and is copied, so the file can go afterwards. If your report also goes to Discord, the picture goes along. PNG, JPEG or WebP, up to ${ATTACHED_PER_RUN} in a run. It needs the same permission as reading that file.`,
   inputSchema: { type: "object", properties: { path: text("The full path of the file."), description: text("What's on it, in a sentence. It's read out to people who can't see it.") }, required: ["path", "description"] },
 };
 

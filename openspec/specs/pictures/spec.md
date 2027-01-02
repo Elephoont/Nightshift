@@ -53,6 +53,34 @@ An agent SHALL be able to attach a picture file only if the routine's rules let 
 - **WHEN** an agent tries to attach one
 - **THEN** it's refused
 
+### Requirement: Take pictures from Discord
+
+Nightshift SHALL pass on pictures that the user attaches on Discord, in direct messages and in conversations, after the same checks as the message itself. It SHALL load them only from Discord's file hosts over HTTPS, without the bot's token, without following redirects, and with a limit on time and on the bytes that really arrive. Messages of one conversation SHALL stay in order.
+
+#### Scenario: One picture can't go along
+
+- **WHEN** one of several is too large, not a picture, one too many or can't be loaded
+- **THEN** the words and the others still go, that one stays a link, and the bot says which and why
+
+#### Scenario: The message is refused
+
+- **WHEN** everything is paused, the routine is busy or someone else wrote the message
+- **THEN** no copy of its pictures stays behind
+
+### Requirement: Send attached pictures with their report
+
+What an agent attached SHALL follow its report on Discord, with its description, only where that report goes and only when it goes. The server log and the overview SHALL only say how many there are.
+
+#### Scenario: The connection fails halfway
+
+- **WHEN** the report arrived and a picture didn't, or its answer was lost
+- **THEN** the next try goes on from there, and nothing comes twice
+
+#### Scenario: Discord refuses a file
+
+- **WHEN** a picture is too big for Discord or the bot may not attach files
+- **THEN** the report still arrives, and a line says that the picture is in Nightshift
+
 ### Requirement: Show them where the message is
 
 Conversations and run pages SHALL show pictures with a text that describes them, and open them larger with a way to save them. This SHALL work with the keyboard and at 390 pixels.
