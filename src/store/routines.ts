@@ -8,7 +8,7 @@ import { CONNECTIONS } from "../connections.ts";
 import { type Paths, readFile, writeFile } from "../config.ts";
 import { GITHUB_MANAGE, parseGitHubRepo } from "../github-management.ts";
 import { isInside, isName, isOddPath } from "../policy.ts";
-import { AFTER_WHEN, type Answer, CHANGES, type FileAnswers, GITHUB_EVENTS, type GitHubTrigger, type MatchRule, PC_EVENTS, type PcTrigger, type Permissions, PROVIDER_CHOICES, type Routine, type Watch } from "../types.ts";
+import { AFTER_WHEN, type Answer, CHANGES, type FileAnswers, GITHUB_EVENTS, GITHUB_FROM, type GitHubTrigger, type MatchRule, PC_EVENTS, type PcTrigger, type Permissions, PROVIDER_CHOICES, type Routine, type Watch } from "../types.ts";
 import { Reader, ValidationError } from "./validate.ts";
 
 export const MEMORY_LIMIT = 8_000;
@@ -64,13 +64,21 @@ function parsePc(r: Reader): PcTrigger {
 }
 
 function parseGitHub(r: Reader): GitHubTrigger {
-  r.known("repo", "events", "from");
+  r.known("repo", "events", "from", "people", "skipOwn");
   // People paste the address of the page.
   const repo = r.text("repo").replace(/^(https?:\/\/)?(www\.)?github\.com\//i, "").replace(/(\.git)?\/?$/, "");
   if (repo && !/^[\w-]+\/[\w.-]+$/.test(repo)) r.fail("repo", "must be the owner and the name, like octocat/hello-world");
   const events = r.list("events");
   if (!events.length || events.some((e) => !(GITHUB_EVENTS as readonly string[]).includes(e))) r.fail("events", `needs at least one of: ${GITHUB_EVENTS.join(", ")}`);
-  return { repo, events: GITHUB_EVENTS.filter((e) => events.includes(e)), from: r.oneOf("from", ["members", "anyone"] as const, "members") };
+  const from = r.oneOf("from", GITHUB_FROM, "members");
+  const people = [...new Map(r.list("people").map((p) => p.replace(/^(https?:\/\/)?(www\.)?github\.com\//i, "").replace(/^@|\/$/g, "")).map((p) => [p.toLowerCase(), p])).values()];
+  const wrong = people.filter((p) => p.length > 50 || !/^[a-z\d]([a-z\d_-]*[a-z\d])?(\[bot\])?$/i.test(p));
+  if (wrong.length) r.fail("people", `can only have names of GitHub accounts, like octocat, not ${wrong.join(", ")}`);
+  if (people.length > 20) r.fail("people", "can have 20 names at most");
+  if (from === "named" && !people.length) r.fail("people", "needs at least one GitHub account");
+  const skipOwn = r.bool("skipOwn", false);
+  // The last two are only there if they count, so that what was saved before them still reads the same.
+  return { repo, events: GITHUB_EVENTS.filter((e) => events.includes(e)), from, ...(from === "named" && { people }), ...(skipOwn && { skipOwn }) };
 }
 
 export function parseRoutine(id: string, raw: unknown, instructions: string, dataDir: string): Routine {

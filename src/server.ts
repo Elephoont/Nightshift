@@ -637,12 +637,14 @@ export function createServer(d: ServerDeps): Hono {
     return ok(c);
   });
 
-  /** Ready to fill in the form with. The folder is left for you to choose. */
+  /** Ready to fill in the form with. The folder is left for you to choose, and so are a repository and people on GitHub. */
+  const unfilled = ({ github, githubManageRepo }: Routine) => ({ github: github && { ...github, repo: "", ...(github.people && { people: [] }) }, githubManageRepo: githubManageRepo && "" });
   app.get("/api/templates", (c) =>
     c.json(
       templates().flatMap(({ id, title, about, settings, instructions }) => {
         try {
-          return [{ id, title, about, routine: { ...d.routines.check({ name: title, ...settings }, instructions), folder: settings.folder === "sandbox" ? "sandbox" : "" } }];
+          const routine = d.routines.check({ name: title, ...settings }, instructions);
+          return [{ id, title, about, routine: { ...routine, ...unfilled(routine), folder: settings.folder === "sandbox" ? "sandbox" : "" } }];
         } catch (e) {
           console.error(`Skipped the template ${id}: ${(e as Error).message}`);
           return [];

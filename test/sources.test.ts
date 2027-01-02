@@ -233,12 +233,12 @@ describe("past sessions", () => {
 
 test("every template makes a routine that only reads", () => {
   const all = templates();
-  assert.deepEqual(all.map((t) => t.id), ["dependency-check", "git-summary", "workflow-review"]);
+  assert.deepEqual(all.map((t) => t.id), ["dependency-check", "git-summary", "review-pull-requests", "workflow-review"]);
   for (const t of all) {
     const routine = parseRoutine(t.id, { name: t.title, ...t.settings }, t.instructions, "C:\\data");
     const { ownFolder, elsewhere, files, otherCommands, commands, otherSites, sites } = routine.permissions;
     assert.deepEqual([ownFolder, elsewhere.change, otherCommands, commands, otherSites, sites], [{ read: "allow", change: "refuse" }, "refuse", "refuse", [], "refuse", []], t.id);
-    assert.ok(files.every((f) => f.change === "refuse") && routine.connections.length && routine.schedule, t.id);
+    assert.ok(files.every((f) => f.change === "refuse") && routine.connections.length && (routine.schedule || routine.github), t.id);
   }
   const own = tempDir();
   put(path.join(own, "good.yaml"), "title: T\nabout: A\ninstructions: Do it");

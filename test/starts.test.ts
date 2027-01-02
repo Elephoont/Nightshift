@@ -367,6 +367,11 @@ console.log(JSON.stringify({ name: "vps", at: Date.now(), everyMinutes: 5, check
   test("says what's wrong with a trigger", async () => {
     await assert.rejects(create("Bad", "x", { github: { repo: "nope", events: ["issues"] } }), /octocat/);
     await assert.rejects(create("Bad", "x", { github: { repo: "a/b", events: [] } }), /at least one/);
+    const named = (...people: string[]) => ({ github: { repo: "a/b", events: ["updates"], from: "named", people } });
+    await assert.rejects(create("Bad", "x", named()), /at least one GitHub account/);
+    await assert.rejects(create("Bad", "x", named("-x", "ok")), /like octocat, not -x\./);
+    const friends = await create("Friends", "x", { ...named("@Octocat", "octocat", "https://github.com/some-bot[bot]"), enabled: false });
+    assert.deepEqual((await app.api("GET", `/routines/${friends}`)).github, { repo: "a/b", events: ["updates"], from: "named", people: ["octocat", "some-bot[bot]"] });
     await assert.rejects(create("Bad", "x", { pc: { event: "close" } }), /blender/);
     const id = await create("Pasted", "x", { github: { repo: "https://github.com/a/b.git", events: ["pulls"] }, enabled: false });
     assert.equal((await app.api("GET", `/routines/${id}`)).github.repo, "a/b");

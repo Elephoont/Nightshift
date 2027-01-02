@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { type GitHubPosts, marked, MAX_SIGNED, sign } from "./github-posts.ts";
 import { describeRelease, GitHubError, type KeptRelease, publishRelease } from "./release-publish.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
@@ -206,6 +207,43 @@ export interface GitHubManagementAccess {
   token: string;
 }
 
+/** What needs more than GitHub: the user's yes, and the count of what agents wrote. Without them, what depends on them is refused. */
+export interface GitHubHands {
+  confirm?(wants: string, reason: string, input: object): Promise<boolean>;
+  posts?: GitHubPosts;
+}
+
+interface Account {
+  id?: unknown;
+  login?: unknown;
+}
+
+interface Pull {
+  number?: unknown;
+  title?: unknown;
+  state?: unknown;
+  merged?: unknown;
+  mergeable?: unknown;
+  changed_files?: unknown;
+  html_url?: unknown;
+  user?: Account | null;
+  head?: { sha?: unknown; label?: unknown; repo?: { full_name?: unknown } | null };
+  base?: { ref?: unknown };
+}
+
+interface Written {
+  id?: unknown;
+  body?: unknown;
+  user?: Account | null;
+  created_at?: unknown;
+  submitted_at?: unknown;
+}
+
+/** Names and titles come from others. Nothing in them may look like a line of Nightshift's own. */
+const oneLine = (value: unknown, max = 300) => String(value ?? "unknown").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, max);
+
+const SHOWN_FILES = 100;
+
 /** Bind the run to its starting repository, checking saved settings again before every request. */
 export function githubManagementAccess(db: Db, routines: Routines, id: string, startRepo: string | null, getToken?: () => string | null) {
   return (): GitHubManagementAccess | undefined => {
@@ -235,6 +273,7 @@ export async function manageGitHubRepo(
   send: typeof fetch = fetch,
   /** The file Nightshift kept of a version it tested and installed. It throws if there's none that may be published. */
   keptRelease?: (version: string) => KeptRelease,
+  hands: GitHubHands = {},
 ): Promise<unknown> {
   const parsedRepo = parseGitHubRepo(approvedRepo);
   if (!parsedRepo) throw new Error("Invalid approved GitHub repository.");
@@ -270,7 +309,7 @@ export async function manageGitHubRepo(
       if (response.status === 401) throw new Error("GitHub rejected the token. Check GitHub Settings.");
       if (response.status === 403) throw new GitHubError("GitHub denied access. Check token permissions, repository policy and rate limits.", 403);
       if (response.status === 404) throw new GitHubError("GitHub could not find the resource or the token cannot access it.", 404);
-      throw new Error(`GitHub request failed (HTTP ${response.status}).`);
+      throw new GitHubError(`GitHub request failed (HTTP ${response.status}).`, response.status);
     }
     if (response.status === 204) return null;
     try {
@@ -296,6 +335,95 @@ export async function manageGitHubRepo(
     if (state !== "open" && state !== "closed" && state !== "all") throw new Error("Invalid GitHub list state.");
     return { state };
   };
+
+  /** The number of the account that the token belongs to. Agents write as this one, and so does the user. */
+  const ownId = async (): Promise<number> => {
+    const { id } = (await request("/user") ?? {}) as Account;
+    if (typeof id !== "number") throw new Error("GitHub didn't say whose token this is.");
+    return id;
+  };
+  const readPull = async (pull: number): Promise<Pull> => {
+    const found = await request(`${root}/pulls/${pull}`) as Pull | null;
+    if (found?.number !== pull || typeof found.head?.sha !== "string") throw new Error("GitHub did not return that pull request.");
+    return found;
+  };
+  /** Nobody judges or merges something else than what they looked at. */
+  const checkHead = (pull: Pull, head: string) => {
+    if (pull.state !== "open" || pull.merged === true) throw new Error(`Pull request #${pull.number} isn't open any more.`);
+    if (String(pull.head!.sha).toLowerCase() !== head.toLowerCase()) throw new Error(`Pull request #${pull.number} has changed. Its head is now ${oneLine(pull.head!.sha, 64)}. Look at the new commits first.`);
+  };
+
+  /** When the user last wrote on a pull request themselves, so without the mark that agents' texts get. */
+  const userWrote = async (pull: number, since: number): Promise<number> => {
+    const me = await ownId();
+    const from = new Date(since).toISOString();
+    let newest = 0;
+    for (const [key, path, filter] of [["c", "issues", "comments"], ["l", "pulls", "comments"], ["r", "pulls", "reviews"]] as const) {
+      // If there's more than this, the user is asked, which is never wrong.
+      for (let page: number | null = 1; page !== null && page <= 5;) {
+        const query = new URLSearchParams({ per_page: "100", page: String(page), ...(filter === "comments" && { since: from }) });
+        const found = await request(`${root}/${path}/${pull}/${filter}?${query}`, "GET", undefined, { page, perPage: 100 }) as { pagination: { nextPage: number | null }; items: Written[] };
+        for (const x of Array.isArray(found.items) ? found.items : []) {
+          const at = Date.parse(String(x.created_at ?? x.submitted_at));
+          if (at > newest && x.user?.id === me && !marked(x.body) && !hands.posts!.has(repo, pull, key + x.id)) newest = at;
+        }
+        page = found.pagination.nextPage;
+      }
+    }
+    return newest;
+  };
+
+  /** Everything an agent writes on a pull request goes through here: it's marked and counted. */
+  const write = async (kind: "c" | "r", pull: number, send: (signed: (body: string) => string) => Promise<unknown>): Promise<unknown> => {
+    if (!hands.posts) throw new Error("Nightshift can't count what agents write on pull requests here, so nothing was posted.");
+    const place = await hands.posts.reserve(repo, pull, {
+      userWrote: (since) => userWrote(pull, since),
+      askForMore: async (times) => !!(await hands.confirm?.(
+        `write more on pull request #${pull}`, `Nightshift's agents have written ${times} times in a row on this pull request, and you haven't written there since. With your yes they can do so up to ${times} times more.`,
+        { repository: repo, "pull request": `https://github.com/${repo}/pull/${pull}`, "what it wants to write now": field(args.body, "body", MAX_SIGNED) },
+      )),
+    });
+    let made: Written | null;
+    try {
+      made = await send(sign) as Written | null;
+    } catch (error) {
+      // Only if GitHub itself said no. Otherwise it may be there.
+      if (error instanceof GitHubError && error.status >= 400 && error.status < 500) place.undo();
+      throw error;
+    }
+    place.done(kind + String(made?.id), Date.parse(String(made?.created_at ?? made?.submitted_at)));
+    return made;
+  };
+  const prText = () => {
+    const body = field(args.body, "body", MAX_SIGNED);
+    if (!body.trim()) throw new Error("It needs a text, in body.");
+    return body;
+  };
+
+  /** Someone else's code, or from who knows where, is only merged once the user has said yes to exactly this commit. */
+  const askToMerge = async (pull: Pull, head: string, how: string) => {
+    checkHead(pull, head);
+    if (pull.mergeable === false) throw new Error("This pull request has conflicts, so it can't be merged. The user wasn't asked.");
+    const files = await request(`${root}/pulls/${pull.number}/files?per_page=${SHOWN_FILES}`) as { filename?: unknown; previous_filename?: unknown; status?: unknown; additions?: unknown; deletions?: unknown }[];
+    if (!Array.isArray(files)) throw new Error("GitHub did not return a pull file list.");
+    const more = Number(pull.changed_files) - files.length;
+    const base = oneLine(pull.base?.ref);
+    const yes = await hands.confirm?.(
+      `merge pull request #${pull.number} by ${oneLine(pull.user?.login, 60)}`,
+      "This code comes from someone else or from a fork. Your yes is only for this exact commit. If more commits come, you're asked again.",
+      {
+        title: oneLine(pull.title), author: oneLine(pull.user?.login, 60), from: oneLine(pull.head?.label ?? "a repository that's gone"), into: `${base} of ${repo}`, commit: head, method: how,
+        address: `https://github.com/${repo}/pull/${pull.number}`,
+        files: [...files.map((f) => `${oneLine(f.filename, 500)}${f.previous_filename ? ` (was ${oneLine(f.previous_filename, 500)})` : ""}: ${oneLine(f.status, 20)}, +${Number(f.additions)} -${Number(f.deletions)}`), ...(more > 0 ? [`and ${more} more, which you can see on GitHub`] : [])],
+      },
+    );
+    if (!yes) throw new Error("The user didn't approve this merge, so nothing was merged. Don't try it another way.");
+    // Answering can take long. GitHub checks the commit again itself, but not the branch it goes into.
+    const now = await readPull(number(pull.number));
+    checkHead(now, head);
+    if (oneLine(now.base?.ref) !== base) throw new Error("The pull request goes into another branch now than the one the user said yes to, so nothing was merged.");
+  };
+
   switch (operation) {
     case "read_repo": return request(root);
     case "list_branches": return list("/branches");
@@ -336,23 +464,57 @@ export async function manageGitHubRepo(
         ...(resource === "pulls" && args.base !== undefined && { base: branch(args.base) }),
       });
     }
-    case "create_comment":
-      return request(`${root}/issues/${number(args.number)}/comments`, "POST", { body: field(args.body, "body", 65_536) });
-    case "update_comment":
-      return request(`${root}/issues/comments/${number(args.comment)}`, "PATCH", { body: field(args.body, "body", 65_536) });
+    case "create_comment": {
+      const on = number(args.number);
+      const body = field(args.body, "body", 65_536);
+      const post = (text: string) => request(`${root}/issues/${on}/comments`, "POST", { body: text });
+      const issue = await request(`${root}/issues/${on}`) as { number?: unknown; pull_request?: unknown } | null;
+      if (issue?.number !== on) throw new Error("GitHub did not return that issue or pull request.");
+      if (!issue.pull_request) return post(body);
+      const text = prText();
+      return write("c", on, (signed) => post(signed(text)));
+    }
+    case "update_comment": {
+      const path = `${root}/issues/comments/${number(args.comment)}`;
+      const body = field(args.body, "body", 65_536);
+      const comment = await request(path) as { html_url?: unknown } | null;
+      // The mark stays, or an agent's text would pass for the user's.
+      const onIssue = typeof comment?.html_url === "string" && /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+#/i.test(comment.html_url);
+      return request(path, "PATCH", { body: onIssue ? body : sign(prText()) });
+    }
+    case "list_review_comments": return list(`/pulls/${number(args.number)}/comments`);
+    case "create_review": {
+      const on = number(args.number);
+      const head = sha(args.sha);
+      if (args.event !== "comment" && args.event !== "request_changes") throw new Error("A review can comment or request_changes, in event. Approving is up to the user.");
+      const event = args.event === "comment" ? "COMMENT" : "REQUEST_CHANGES";
+      const text = prText();
+      const pull = await readPull(on);
+      checkHead(pull, head);
+      if (event === "REQUEST_CHANGES" && pull.user?.id === await ownId()) throw new Error("GitHub doesn't let an account request changes on its own pull request. Use the event comment.");
+      return write("r", on, (signed) => request(`${root}/pulls/${on}/reviews`, "POST", { commit_id: head, event, body: signed(text) }));
+    }
     case "create_pull":
       if (args.draft !== undefined && typeof args.draft !== "boolean") throw new Error("Invalid GitHub draft flag.");
       return request(`${root}/pulls`, "POST", {
         ...fields(args, ["body"]), title: field(args.title, "title", 256),
         head: branch(args.head), base: branch(args.base), draft: args.draft,
       });
-    case "merge_pull":
-      if (args.method !== undefined && args.method !== "merge" && args.method !== "squash" && args.method !== "rebase") {
+    case "merge_pull": {
+      const { method } = args;
+      if (method !== undefined && method !== "merge" && method !== "squash" && method !== "rebase") {
         throw new Error("Invalid GitHub merge method.");
       }
-      return request(`${root}/pulls/${number(args.number)}/merge`, "PUT", {
-        sha: sha(args.sha), merge_method: args.method,
-      });
+      const on = number(args.number);
+      const head = sha(args.sha);
+      const pull = await readPull(on);
+      // If it isn't clear whose it is, it counts as someone else's.
+      const me = await ownId().catch(() => null);
+      const from = pull.head?.repo?.full_name;
+      const own = me !== null && pull.user?.id === me && typeof from === "string" && from.toLowerCase() === repo.toLowerCase();
+      if (!own) await askToMerge(pull, head, method ?? "merge");
+      return request(`${root}/pulls/${on}/merge`, "PUT", { sha: head, merge_method: method });
+    }
     case "ready_pull": {
       const pull = number(args.number);
       if (pull > 2_147_483_647) throw new Error("Invalid GitHub pull request number.");

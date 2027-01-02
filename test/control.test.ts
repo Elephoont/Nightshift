@@ -52,6 +52,16 @@ describe("what gives a routine more access", () => {
     some(grant("Owner/Repo"), grant("Owner/Other"), /Owner\/Other/);
   });
 
+  test("whose texts on GitHub it reads", () => {
+    const from = (from: string, ...people: string[]) => placed({ github: { repo: "me/app", events: ["pulls", "updates"], from, people } });
+    some(placed({}), from("named", "friend"), /what these people write.*: friend$/m);
+    some(from("named", "friend"), from("named", "Friend", "other"), /: other$/m);
+    some(from("named", "friend"), from("anyone"), /what strangers write/);
+    none(from("named", "friend", "other"), from("named", "FRIEND"));
+    none(from("anyone"), from("named", "friend"));
+    none(from("named", "friend"), from("members"));
+  });
+
   test("everything else, and new routines", () => {
     const was = placed({ changes: "ask", createRoutines: "ask", connections: ["git", "runs"] });
     none(was, placed({ changes: "never", createRoutines: "refuse", connections: ["runs"], schedule: "0 9 * * 1", model: "haiku", limits: { minutes: 90 } }));

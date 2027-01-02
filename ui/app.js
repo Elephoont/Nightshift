@@ -734,7 +734,7 @@ function RoutineForm({ id, initial, state, draft }) {
     when: parseSchedule(initial.schedule),
     watching: !!initial.watch, watch: { folder: initial.watch?.folder ?? "", files: initial.watch?.files ?? "", gapMinutes: initial.watch?.gapMinutes ?? 60 },
     onPc: !!initial.pc, pc: { event: initial.pc?.event ?? "idle", idleMinutes: initial.pc?.idleMinutes ?? 15, program: initial.pc?.program ?? "", gapMinutes: initial.pc?.gapMinutes ?? 60 },
-    onGitHub: !!initial.github, github: initial.github ?? { repo: "", events: ["issues"], from: "members" },
+    onGitHub: !!initial.github, github: initial.github ?? { repo: "", events: ["issues"], from: "members" }, people: (initial.github?.people ?? []).join(", "),
     onSpare: !!initial.spare, spare: initial.spare ?? { gapHours: 24 },
   }));
   const [problems, setProblems] = useState([]);
@@ -754,13 +754,13 @@ function RoutineForm({ id, initial, state, draft }) {
     e.preventDefault();
     const body = {
       name: f.name, instructions: f.instructions, schedule: toCron(f.when), after: f.after || null, afterWhen: f.afterWhen, enabled: f.enabled,
-      pc: f.onPc ? { ...f.pc, program: ["close", "crash"].includes(f.pc.event) ? f.pc.program.trim() || null : null } : null, github: f.onGitHub ? f.github : null, spare: f.onSpare ? f.spare : null, web: f.web,
+      pc: f.onPc ? { ...f.pc, program: ["close", "crash"].includes(f.pc.event) ? f.pc.program.trim() || null : null } : null, github: f.onGitHub ? { ...f.github, people: f.github.from === "named" ? f.people.split(/[\s,;]+/).filter(Boolean) : [] } : null, spare: f.onSpare ? f.spare : null, web: f.web,
       watch: f.watching ? { folder: f.watch.folder.trim() || null, files: f.watch.files.trim() || null, gapMinutes: f.watch.gapMinutes } : null, ifMissed: f.ifMissed,
       provider: f.provider || null, model: f.model || null, folder: f.own ? f.path : "sandbox", changes: f.changes, notify: f.notify, limits: f.limits,
       connections: f.connections, githubManageRepo: f.connections.includes("github-manage") ? f.githubManageRepo?.trim() || null : null, createRoutines: f.createRoutines, updates: f.updates, starts: f.starts.filter((s) => others.some((r) => r.id === s)), cliTools: f.cliTools, browser: f.browser,
       permissions: { ...f.permissions, files: f.permissions.files.filter((r) => r.path.trim()), commands: f.permissions.commands.filter((r) => r.match.trim()), sites: f.permissions.sites.filter((r) => r.match.trim()) },
     };
-    const missing = [f.when.kind === "custom" && !body.schedule && "Enter a cron expression, or pick another schedule.", f.own && !f.path.trim() && "Enter the folder it should work in."].filter(Boolean);
+    const missing = [f.when.kind === "custom" && !body.schedule && "Enter a cron expression, or pick another schedule.", f.own && !f.path.trim() && "Enter the folder it should work in.", body.connections.includes("github-manage") && !body.githubManageRepo && "Enter the GitHub repository it may manage, or untick GitHub repository management."].filter(Boolean);
     if (missing.length) return setProblems(missing), top.current.scrollIntoView();
     try {
       const saved = id ? (await api("PUT", `/routines/${id}`, body), { id }) : await api("POST", "/routines", body);
@@ -808,9 +808,12 @@ function RoutineForm({ id, initial, state, draft }) {
         <${Check} checked=${f.onGitHub} set=${(onGitHub) => set({ onGitHub })} label="When something new happens on GitHub" hint=${state.github.hasToken ? "Nightshift looks every 5 minutes. The routine gets the issue, the changes in the pull request or the end of the build's log." : "Without a token it only sees public repositories, every 20 minutes, and no build logs. You can enter one under Settings."} />
         ${f.onGitHub && html`<div class="cols">
           <${Field} label="Repository"><input class="mono" value=${f.github.repo} placeholder="owner/name" onInput=${(e) => github({ repo: e.target.value })} /><//>
-          <${Field} label="From whom" hint="What strangers write can try to mislead a routine."><select value=${f.github.from} onChange=${(e) => github({ from: e.target.value })}><option value="members">Only people who work on it</option><option value="anyone">Anyone</option></select><//>
+          <${Field} label="From whom" hint="What strangers write can try to mislead a routine."><select value=${f.github.from} onChange=${(e) => github({ from: e.target.value })}><option value="members">Only people who work on it</option><option value="named">Also people I name</option><option value="anyone">Anyone</option></select><//>
+          ${f.github.from === "named" && html`<${Field} label="GitHub accounts" hint="Their usernames, with commas between them. If someone gives up their name, another person can take it."><input class="mono" value=${f.people} placeholder="octocat, hubot" onInput=${(e) => set({ people: e.target.value })} /><//>`}
         </div>
-        <div class="row small" style=${{ margin: "0 0 14px 24px" }}>${[["issues", "New issues"], ["pulls", "New pull requests"], ["failures", "Failed builds"]].map(([key, label]) => html`<label><input type="checkbox" checked=${f.github.events.includes(key)} onChange=${(e) => github({ events: e.target.checked ? [...f.github.events, key] : f.github.events.filter((x) => x !== key) })} /> ${label}</label>`)}</div>`}
+        <div class="row small" style=${{ margin: "0 0 14px 24px" }}>${[["issues", "New issues"], ["pulls", "New pull requests"], ["updates", "New commits, comments and reviews on open pull requests"], ["failures", "Failed builds"]].map(([key, label]) => html`<label><input type="checkbox" checked=${f.github.events.includes(key)} onChange=${(e) => github({ events: e.target.checked ? [...f.github.events, key] : f.github.events.filter((x) => x !== key) })} /> ${label}</label>`)}</div>
+        ${f.github.events.some((e) => e === "pulls" || e === "updates") && html`<div style=${{ marginLeft: "24px" }}><${Check} checked=${!!f.github.skipOwn} set=${(skipOwn) => github({ skipOwn })} label="Leave out pull requests from my own account" hint="The account of the token under Settings. What you write on someone else's pull request still counts." /></div>`}
+        ${f.github.events.includes("updates") && html`<small class="hint" style=${{ margin: "0 0 14px 24px" }}>What Nightshift's own agents write there never starts it. One pull request starts it 12 times in 24 hours at most, and later news waits.</small>`}`}
         <${Check} checked=${f.onSpare} set=${(onSpare) => set({ onSpare })} label="When there's plan left over" hint="For work that can wait. It runs in the last hour of your 5-hour limit or the last day of your weekly one, if enough is left and nothing else is running. It stops at 80% of the 5-hour limit and 90% of the weekly one." />
         ${f.onSpare && html`<div class="cols"><${Field} label="At most once every" hint="Hours"><input type="number" min="1" value=${f.spare.gapHours} onInput=${(e) => set({ spare: { gapHours: e.target.valueAsNumber } })} /><//></div>${["antigravity", "gemini"].includes(f.provider ?? state.codex.provider) && html`<div class="note">This never starts it on ${providerChoiceLabel(f.provider ?? state.codex.provider)}, which doesn't tell Nightshift how much is left. Pick Claude, Codex or Automatic under Who does the work, or another way to start it.</div>`}`}
         <${Check} checked=${f.web} set=${(web) => set({ web })} label="When another program asks" hint="For scripts, a Stream Deck or home automation. You find its address on the routine's page once it's saved." />

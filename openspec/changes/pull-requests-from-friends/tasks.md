@@ -1,0 +1,7 @@
+- [x] Who counts, and news on open pull requests (`test/github-pulls.test.ts`)
+- [x] Mark, both limits, and reviews (`test/github-pulls.test.ts`)
+- [x] Ask before merging, also in a real run with a pretend model (`test/github-pulls.test.ts`)
+- [x] Form and template, also at 390 pixels (`test/github-form.test.ts`)
+- [x] More access through control asks the user (`test/control.test.ts`)
+- [x] Update the README and PLAN
+- [ ] Try it with a real friend's pull request

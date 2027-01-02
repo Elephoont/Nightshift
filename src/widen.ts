@@ -87,5 +87,10 @@ export function wider(was: Placed, now: Placed): string[] {
   if (b.browser && !a.browser) found.push("It may use a browser on the websites its rules allow, and click and type there, which can change things on them");
   if (b.web && !a.web) found.push("Other programs can start it through a web address");
   if (b.github?.from === "anyone" && a.github?.from !== "anyone") found.push("It reads what strangers write in a GitHub repository");
+  if (b.github?.from === "named" && a.github?.from !== "anyone") {
+    const known = (a.github?.people ?? []).map((p) => p.toLowerCase());
+    const more = (b.github.people ?? []).filter((p) => !known.includes(p.toLowerCase()));
+    if (more.length) found.push(`It reads what these people write in a GitHub repository: ${more.join(", ")}`);
+  }
   return found;
 }

@@ -37,7 +37,11 @@ export function toCron(s) {
 
 /** Everything that starts a routine, in one line. */
 const AFTER = { finished: "finishes", needed: "needs you", failed: "fails" };
-const NEWS = { issues: "a new issue", pulls: "a new pull request", failures: "a failed build" };
+const NEWS = { issues: "a new issue", pulls: "a new pull request", updates: "news on an open pull request", failures: "a failed build" };
+const onGitHub = ({ repo, events, from, people = [] }) => {
+  const by = { named: `, by people who work on it or by ${people.join(", ") || "accounts you name"}`, anyone: ", by anyone" }[from] ?? "";
+  return `on ${events.map((e) => NEWS[e]).join(" or ")} in ${repo || "a GitHub repository"}${by}`;
+};
 const onPc = (pc) => ({ idle: `when nobody has used this PC for ${pc.idleMinutes} minutes`, unlock: "when you unlock this PC", close: `when ${pc.program} closes`, crash: `when ${pc.program ?? "a program"} crashes` })[pc.event];
 
 export function describeStart({ schedule, after, afterName, afterWhen, watch, pc, github, spare, web }) {
@@ -46,7 +50,7 @@ export function describeStart({ schedule, after, afterName, afterWhen, watch, pc
     after && `after ${afterName ?? "a routine that's gone"} ${AFTER[afterWhen ?? "finished"]}`,
     watch && `when ${watch.files ? `${watch.files} files` : "files"} change in ${watch.folder ?? "its own folder"}`,
     pc && onPc(pc),
-    github && `on ${github.events.map((e) => NEWS[e]).join(" or ")} in ${github.repo}`,
+    github && onGitHub(github),
     spare && "when there's plan left over",
     web && "when another program asks",
   ].filter(Boolean);

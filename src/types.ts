@@ -104,13 +104,19 @@ export interface PcTrigger {
   gapMinutes: number;
 }
 
-export const GITHUB_EVENTS = ["issues", "pulls", "failures"] as const;
+/** "updates" is what happens on open pull requests: new commits, comments and reviews. */
+export const GITHUB_EVENTS = ["issues", "pulls", "updates", "failures"] as const;
+export const GITHUB_FROM = ["members", "named", "anyone"] as const;
 export interface GitHubTrigger {
   /** owner/name */
   repo: string;
   events: (typeof GITHUB_EVENTS)[number][];
-  /** "members" leaves out what strangers write in a public repository. */
-  from: "members" | "anyone";
+  /** "members" leaves out what strangers write in a public repository. "named" is members and "people". */
+  from: (typeof GITHUB_FROM)[number];
+  /** Only with "named": names of GitHub accounts. */
+  people?: string[];
+  /** Leaves out pull requests from the account that the token belongs to. Only there if it's on. */
+  skipOwn?: true;
 }
 
 export interface Routine {

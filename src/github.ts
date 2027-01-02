@@ -1,5 +1,6 @@
 // Starts routines when something new happens in a GitHub repository. GitHub can't reach this PC, so
 // Nightshift asks it every few minutes. It only reads.
+import { GitHubPosts, marked } from "./github-posts.ts";
 import type { Secrets } from "./secrets.ts";
 import type { Db } from "./store/db.ts";
 import type { GitHubTrigger } from "./types.ts";
@@ -11,6 +12,23 @@ const IN_DETAIL = 5;
 const LOG_LINES = 100;
 const LONGEST = 30_000;
 const MEMBERS = ["OWNER", "MEMBER", "COLLABORATOR"];
+/** Pull requests with news that it reads in one look. Each takes three questions. The rest comes next time. */
+const FOLLOWED_AT_ONCE = 5;
+/** How often news on one open pull request starts a routine in 24 hours, so that two AIs can't keep each other busy. */
+export const FOLLOWS_A_DAY = 12;
+const DAY = 86_400_000;
+/** GitHub may show something a little later than the time it gives it. What was seen already is known by its id. */
+const OVERLAP = 2 * 60_000;
+
+/** An open pull request, as it was when its news was last read. */
+interface Followed {
+  updated: string;
+  head: string;
+  /** On GitHub's clock. What was written before this isn't news. */
+  at: number;
+  /** When its news started the routine, in the last 24 hours. */
+  starts: number[];
+}
 
 interface State {
   /** What it was looking for. Something else starts afresh. */
@@ -18,13 +36,31 @@ interface State {
   /** GitHub's own clock when it first looked. Anything older isn't news. */
   since: number;
   seen: string[];
+  /** The rest is only there if it follows open pull requests. When it last looked, on GitHub's clock. */
+  looked?: number;
+  pulls?: Record<string, Followed>;
+  posts?: string[];
 }
 
 interface Item {
   key: string;
   at: number;
   line: string;
+  /** For news on an open pull request: its number. */
+  pull?: number;
+  /** Whether its text is here already, so that it costs no question. */
+  here?: boolean;
   detail(): Promise<string>;
+}
+
+interface Following {
+  items: Item[];
+  pulls: Record<string, Followed>;
+}
+
+interface Me {
+  token: string;
+  id: number;
 }
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[cut short]` : text);
@@ -37,9 +73,12 @@ export class GitHub {
   readonly #busy = new Set<string>();
   /** Why a routine's repository can't be followed right now. */
   readonly trouble = new Map<string, string>();
+  readonly #posts: GitHubPosts;
+  #me: Me | null = null;
 
   constructor(db: Db, secrets: Secrets) {
     this.#db = db;
+    this.#posts = new GitHubPosts(db);
     this.#secrets = secrets;
   }
 
@@ -68,39 +107,129 @@ export class GitHub {
     return ((await response.json()) as { login: string }).login;
   }
 
-  async #look(t: GitHubTrigger): Promise<{ items: Item[]; now: number }> {
+  /** The account of the token, by its number, because a name can change hands. Null without a token. */
+  async #whose(): Promise<number | null> {
+    const token = this.#secrets.get("github");
+    if (!token) return null;
+    if (this.#me?.token !== token) {
+      const { id } = (await (await this.#ask("/user")).json()) as { id?: unknown };
+      if (typeof id !== "number") throw new Error("GitHub didn't say whose token this is.");
+      this.#me = { token, id };
+    }
+    return this.#me.id;
+  }
+
+  /** The newest of a list that GitHub only gives oldest first: its first page, and the last two if there are more. */
+  async #newest(path: string): Promise<any[]> {
+    const first = await this.#ask(`${path}&per_page=100`);
+    const last = Number(/[?&]page=(\d+)[^>]*>\s*;\s*rel="last"/.exec(first.headers.get("link") ?? "")?.[1] ?? 1);
+    const pages = [(await first.json()) as any[]];
+    for (const page of new Set([Math.max(last - 1, 1), last])) if (page > 1) pages.push((await (await this.#ask(`${path}&per_page=100&page=${page}`)).json()) as any[]);
+    return pages.flat();
+  }
+
+  #diff = async (repo: string, pull: number) => clip(await (await this.#ask(`${repo}/pulls/${pull}`, "application/vnd.github.diff")).text(), 12_000);
+
+  /**
+   * What's new on open pull requests. A pull request's own time changes with every commit, comment and review, so
+   * the list that it has to ask for anyway says which ones to look at.
+   */
+  async #follow(t: GitHubTrigger, open: any[], saved: State | null, now: number, welcome: (x: any) => boolean): Promise<Following> {
+    const repo = `/repos/${t.repo}`;
+    const items: Item[] = [];
+    const pulls: Record<string, Followed> = {};
+    const me = await this.#whose();
+    const changed: any[] = [];
+    for (const p of open) {
+      const head = String(p.head?.sha ?? "");
+      if (!saved) {
+        pulls[p.number] = { updated: p.updated_at, head, at: now, starts: [] };
+        continue;
+      }
+      // One that wasn't there last time was opened or reopened since.
+      const was = saved.pulls?.[p.number] ?? { updated: "", head, at: saved.looked ?? now, starts: [] };
+      const starts = was.starts.filter((at) => Date.now() - at < DAY);
+      pulls[p.number] = { ...was, starts };
+      if ((was.updated !== p.updated_at || was.head !== head) && starts.length < FOLLOWS_A_DAY) changed.push(p);
+    }
+    const written = (p: any, key: string, x: any, time: string, line: string) => {
+      const at = Date.parse(time);
+      if (!(at >= pulls[p.number].at) || saved?.posts?.includes(key) || !welcome(x)) return;
+      const mine = me !== null && x.user?.id === me;
+      if (mine && (marked(x.body) || this.#posts.has(t.repo, p.number, key))) return;
+      items.push({
+        key, at, pull: p.number, here: true, detail: async () => clip(x.body || "It has no text.", 3_000),
+        line: `${line} by ${x.user?.login}${mine ? " (the user's own account)" : ""} on pull request #${p.number}, "${p.title}" (${x.html_url})`,
+      });
+    };
+    // Those that waited longest go first, so that a busy one can't keep the others waiting.
+    for (const p of changed.reverse().slice(0, FOLLOWED_AT_ONCE)) {
+      const was = pulls[p.number];
+      const head = String(p.head?.sha ?? "");
+      const since = new Date(was.at).toISOString();
+      const [comments, inline, reviews] = await Promise.all([
+        this.#newest(`${repo}/issues/${p.number}/comments?since=${since}`), this.#newest(`${repo}/pulls/${p.number}/comments?since=${since}`), this.#newest(`${repo}/pulls/${p.number}/reviews?`),
+      ]);
+      for (const c of comments) written(p, `c${c.id}`, c, c.created_at, "New comment");
+      for (const c of inline) written(p, `l${c.id}`, c, c.created_at, `New comment in ${c.path}${c.line ? `, line ${c.line},` : ""}`);
+      for (const r of reviews) {
+        // Comments in the code come with a review that says nothing itself. One that isn't sent yet has no time.
+        if (!r.submitted_at || (r.state === "COMMENTED" && !r.body)) continue;
+        written(p, `r${r.id}`, r, r.submitted_at, `New review (${String(r.state).toLowerCase().replaceAll("_", " ")})`);
+      }
+      if (was.head !== head) {
+        items.push({
+          key: `h${p.number}:${head}`, at: Date.parse(p.updated_at), pull: p.number, line: `New commits on pull request #${p.number} by ${p.user?.login}, now at ${head}: ${p.title} (${p.html_url})`,
+          detail: async () => `All its changes as they are now:\n\n${await this.#diff(repo, p.number)}`,
+        });
+      }
+      pulls[p.number] = { ...was, updated: p.updated_at, head, at: Math.max(was.at, Date.parse(p.updated_at) - OVERLAP) };
+    }
+    return { items: [...new Map(items.map((i) => [i.key, i])).values()], pulls };
+  }
+
+  async #look(t: GitHubTrigger, saved: State | null): Promise<{ items: Item[]; now: number; news: Item[]; pulls?: Record<string, Followed> }> {
     const repo = `/repos/${t.repo}`;
     const items: Item[] = [];
     let now = 0;
     const list = async (path: string) => {
       const response = await this.#ask(path);
-      now = Date.parse(response.headers.get("date") ?? "") || Date.now();
+      // The first answer's time, so that nothing falls between two questions.
+      now ||= Date.parse(response.headers.get("date") ?? "") || Date.now();
       return (await response.json()) as any;
     };
-    const welcome = (x: any) => t.from === "anyone" || MEMBERS.includes(x.author_association);
+    const named = (t.people ?? []).map((p) => p.toLowerCase());
+    const isNamed = (user: any) => named.includes(String(user?.login ?? "").toLowerCase());
+    const welcome = (x: any) => t.from === "anyone" || MEMBERS.includes(x.author_association) || isNamed(x.user);
+    let following: Following | undefined;
     if (t.events.includes("issues")) {
       for (const i of await list(`${repo}/issues?state=open&sort=created&direction=desc&per_page=50`)) {
         if (i.pull_request || !welcome(i)) continue;
         items.push({ key: `i${i.number}`, at: Date.parse(i.created_at), line: `New issue #${i.number} by ${i.user?.login}: ${i.title} (${i.html_url})`, detail: async () => clip(i.body ?? "It has no text.", 6_000) });
       }
     }
-    if (t.events.includes("pulls")) {
-      for (const p of await list(`${repo}/pulls?state=open&sort=created&direction=desc&per_page=50`)) {
-        if (!welcome(p)) continue;
+    const follows = t.events.includes("updates");
+    if (t.events.includes("pulls") || follows) {
+      // A new one is also one of the last that changed, so one list is enough for both.
+      const all: any[] = await list(`${repo}/pulls?state=open&sort=${follows ? "updated" : "created"}&direction=desc&per_page=${follows ? 100 : 50}`);
+      const me = t.skipOwn ? await this.#whose() : null;
+      const open = all.filter((p) => welcome(p) && (me === null || p.user?.id !== me));
+      for (const p of t.events.includes("pulls") ? open : []) {
         items.push({
           key: `p${p.number}`, at: Date.parse(p.created_at), line: `New pull request #${p.number} by ${p.user?.login}, from ${p.head?.label} into ${p.base?.ref}: ${p.title} (${p.html_url})`,
-          detail: async () => `${clip(p.body ?? "It has no text.", 3_000)}\n\nIts changes:\n\n${clip(await (await this.#ask(`${repo}/pulls/${p.number}`, "application/vnd.github.diff")).text(), 12_000)}`,
+          detail: async () => `${clip(p.body ?? "It has no text.", 3_000)}\n\nIts changes:\n\n${await this.#diff(repo, p.number)}`,
         });
       }
+      if (follows) following = await this.#follow(t, open, saved, now, welcome);
     }
     if (t.events.includes("failures")) {
       for (const r of (await list(`${repo}/actions/runs?status=failure&per_page=30`)).workflow_runs ?? []) {
         // A run for someone's fork builds what a stranger wrote.
-        if (t.from === "members" && r.head_repository?.full_name?.toLowerCase() !== r.repository?.full_name?.toLowerCase()) continue;
+        if (t.from !== "anyone" && !isNamed(r.head_repository?.owner) && r.head_repository?.full_name?.toLowerCase() !== r.repository?.full_name?.toLowerCase()) continue;
         items.push({ key: `r${r.id}:${r.run_attempt}`, at: Date.parse(r.updated_at), line: `The build "${r.name}" failed on ${r.head_branch}, at the commit "${String(r.head_commit?.message ?? "").split("\n")[0]}" (${r.html_url})`, detail: () => this.#log(repo, r.id) });
       }
     }
-    return { items, now };
+    return { items, now, news: following?.items ?? [], pulls: following?.pulls };
   }
 
   async #log(repo: string, run: number): Promise<string> {
@@ -129,18 +258,32 @@ export class GitHub {
     this.#nextLook.set(id, now + (this.#secrets.get("github") ? EVERY : EVERY_WITHOUT));
     try {
       const what = JSON.stringify(t);
-      const { items, now: theirs } = await this.#look(t);
+      const known: State | null = JSON.parse(this.#db.setting(`github:${id}`) || "null");
+      const saved = known?.what === what ? known : null;
+      const { items, now: theirs, news: followed, pulls } = await this.#look(t, saved);
       this.trouble.delete(id);
-      const saved: State | null = JSON.parse(this.#db.setting(`github:${id}`) || "null");
-      const save = (state: State) => this.#db.setSetting(`github:${id}`, JSON.stringify(state));
-      if (saved?.what !== what) return save({ what, since: theirs, seen: items.map((i) => i.key) });
-      const fresh = items.filter((i) => !saved.seen.includes(i.key) && i.at >= saved.since).sort((a, b) => a.at - b.at);
-      if (!fresh.length) return;
-      const details = await Promise.all(fresh.slice(0, IN_DETAIL).map(async (i) => `## ${i.line}\n\n${await i.detail().catch((e) => `(${(e as Error).message})`)}`));
-      const rest = fresh.slice(IN_DETAIL).map((i) => `- ${i.line}`);
+      if (saved && !this.#db.setting(`github:${id}`)) return; // paused meanwhile, see forget()
+      const save =(state: State) => this.#db.setSetting(`github:${id}`, JSON.stringify(state));
+      if (!saved) return save({ what, since: theirs, seen: items.map((i) => i.key), ...(pulls && { looked: theirs, pulls, posts: [] }) });
+      const unseen = items.filter((i) => !saved.seen.includes(i.key) && i.at >= saved.since);
+      const fresh = [...unseen, ...followed].sort((a, b) => a.at - b.at);
+      if (!fresh.length) {
+        if (pulls) save({ ...saved, looked: theirs, pulls });
+        return;
+      }
+      let asked = 0;
+      const inFull = new Set(fresh.filter((i) => i.here || ++asked <= IN_DETAIL));
+      const details = await Promise.all([...inFull].map(async (i) => `## ${i.line}\n\n${await i.detail().catch((e) => `(${(e as Error).message})`)}`));
+      const rest = fresh.filter((i) => !inFull.has(i)).map((i) => `- ${i.line}`);
       const news = clip([`In ${t.repo} on GitHub:`, ...details, ...(rest.length ? [`## Also new\n\n${rest.join("\n")}`] : [])].join("\n\n"), LONGEST);
       // If it's busy, the same things are still new next time.
-      if (start(news)) save({ ...saved, seen: [...saved.seen, ...fresh.map((i) => i.key)].slice(-500) });
+      if (!start(news)) return;
+      for (const pull of new Set(followed.map((i) => i.pull!))) pulls![pull].starts.push(Date.now());
+      save({
+        ...saved, seen: [...saved.seen, ...unseen.map((i) => i.key)].slice(-500),
+        // On their own, so that a long discussion can't push out the rest.
+        ...(pulls && { looked: theirs, pulls, posts: [...(saved.posts ?? []), ...followed.map((i) => i.key)].slice(-500) }),
+      });
     } catch (e) {
       this.trouble.set(id, (e as Error).message);
     } finally {

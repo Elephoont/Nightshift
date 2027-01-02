@@ -138,7 +138,7 @@ You can combine these, or use none and start it by hand.
 - **Files that change** in a folder, or only those that match a pattern such as `*.csv`. It starts once the folder has been quiet for a minute, and is told which files changed. Its own changes don't count, and neither do changes made while Nightshift is closed or paused.
 
 - **Something on this PC:** nobody uses it for a while, you unlock it, or a program closes or crashes. Nightshift looks every 5 seconds.
-- **News on GitHub:** a new issue, a new pull request or a failed build. The routine gets the text of the issue, the changes in the pull request or the end of the build's log. See [GitHub](#github).
+- **News on GitHub:** a new issue, a new pull request, new commits, comments and reviews on an open pull request, or a failed build. The routine gets the text of the issue, the changes in the pull request or the end of the build's log. See [GitHub](#github).
 - **Plan left over.** For work that can wait. It runs in the last hour of your 5-hour limit or the last day of your weekly one, if enough is left and nothing else is running, one routine at a time. It stops at 80% of the 5-hour limit and 90% of the weekly one. Nightshift only hears how much is left when a routine runs, so at least one has to run some other way. **At most once every** sets the hours between two of these runs. With **Automatic**, a run that stops right away because nothing is left over any more doesn't count towards that.
 - **Another program.** The routine gets its own address. Opening it starts the routine, so a script, a Stream Deck or home automation can do that. Add `&text=` or POST some text to pass something on. Anyone with the address can start the routine, so treat it like a password. Other devices can only use it if you allow that, see [Other devices](#other-devices).
 - **You, from Discord or a chat.** See [Discord](#discord) and [Chat](#chat).
@@ -331,7 +331,24 @@ Without a token, Nightshift looks at public repositories every 20 minutes. With 
 
 Nightshift uses this token to look for news and, if you turn that on, to [let routines manage a repository](#let-a-routine-manage-a-repository). It isn't passed on to Git or GitHub CLI, so a routine that pushes commits needs Git to be signed in on this PC.
 
-A routine that starts on news only gets issues and pull requests from people who work on the repository, unless you choose **Anyone**. What strangers write can try to mislead a routine, so give such a routine few permissions.
+A routine that starts on news only gets what people who work on the repository write. Under **From whom** you can also choose **Also people I name**, for friends who send pull requests from a fork, or **Anyone**. What others write can try to mislead a routine, so give such a routine few permissions.
+
+### Review pull requests from friends
+
+A routine can review a friend's pull request on GitHub, discuss it there with them or their AI, and ask you before it's merged.
+
+1. Under **Settings**, **GitHub**, save a token that may write to Issues and Pull requests, and to Contents for merging. Turn on **Allow routines to manage GitHub repositories**.
+2. Under **Routines**, **New routine**, pick **Review pull requests**.
+3. Enter the repository twice, under **When it runs** and under **What it may do**, and your friends' GitHub usernames. Save it.
+
+It starts on pull requests that are opened after that, and on news on the ones that are open. It has no commands, no websites and no files of yours, and it's told never to run a friend's code. Whether the code works has to come from GitHub's own checks.
+
+- **Who counts** goes for both the pull request's author and the author of each comment or review. A stranger's comment on a friend's pull request doesn't start it. The routine can still read that comment once it runs.
+- **Everything a routine writes on a pull request is marked.** Nightshift adds a line that says an AI wrote it, because you and your routines share one GitHub account. Marked comments from your account never start a routine. A mark that someone else copied doesn't count. Descriptions of pull requests aren't marked.
+- **Two AIs can't go on forever.** After 3 comments or reviews in a row on one pull request, Nightshift asks you before the next. It also goes on once you write there yourself. If you say no or don't answer, it doesn't ask about that pull request again for a day. There are never more than 10 in 24 hours. These numbers are for all routines together. News on one pull request starts a routine 12 times in 24 hours at most, and later news waits.
+- **Merging waits for your yes** if the pull request comes from a fork or from another account, or if it isn't clear where it comes from. You see its title, author, files and commit. Your yes only counts for that commit. Without an answer, nothing is merged. Reply to the report to have it ask again.
+- **Your own pull requests,** from your account and a branch of the repository itself, are merged without asking.
+- **This check only covers Nightshift's GitHub tool.** A routine that may run commands such as `git push` or `gh pr merge` can change or merge things without it, and what it writes that way isn't marked or counted.
 
 ### Let a routine manage a repository
 
@@ -346,13 +363,13 @@ This is off until you turn it on, and each routine can have one repository.
 | Repository | Read its details, branches, and the checks and statuses of a commit |
 | Issues | List, read, create, edit, close and reopen |
 | Comments on issues and pull requests | List, write and edit |
-| Pull requests | List, read, see changed files and reviews, create, edit, close, reopen, mark a draft as ready, and merge |
+| Pull requests | List, read, see changed files and reviews, review (comment or request changes, never approve), create, edit, close, reopen, mark a draft as ready, and merge |
 | Labels | List, create, and set those of an issue or pull request |
 | Releases | List, read, and publish a version of Nightshift that was tested and installed on this PC |
 
-- **It doesn't ask you before each change,** merges included. To limit what it can do, limit the token.
-- **A merge names the exact commit** that the routine looked at, so GitHub refuses it if the pull request has changed since.
-- **It can read what anyone wrote there.** The choice between people who work on the repository and **Anyone** only goes for news.
+- **It doesn't ask you before each change,** except before it merges [someone else's code](#review-pull-requests-from-friends) and when it has written several times in a row. To limit what it can do, limit the token.
+- **A merge and a review name the exact commit** that the routine looked at, so they're refused if the pull request has changed since.
+- **It can read what anyone wrote there.** The choice under **From whom** only goes for news.
 - **Long answers are shortened** to save tokens. Nightshift marks shortened results. From 1.18.20, shortened comment and file pages prioritize identifiers and body or patch excerpts. Lists come in pages of up to 20. A routine can ask for the next page, for fewer results with more detail, or for only open or closed issues and pull requests.
 - **Read comments and patches in chunks (1.18.20 and later).** In `github_request`, use `read_comment_body` with the comment ID in `comment` from `list_comments`. For `read_pull_file_patch`, pass the pull request `number`, the exact `filename`, and the same `page` and `per_page` used in `list_pull_files`. A file marked `patchAvailable: false` has no patch supplied by GitHub.
 - **Recover a filename from a shortened file list (1.18.21 tool guidance).** Run `list_pull_files` for the same pull request with `per_page: 1`. Start at `(original page - 1) × original per_page + 1` and check up to the original page size. For example, page 2 with `per_page: 20` covers single-file pages 21–40. Once the filename appears, use it exactly as returned and pass that single-file `page` and `per_page: 1` to `read_pull_file_patch`.
