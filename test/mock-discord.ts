@@ -24,6 +24,10 @@ export async function startMockDiscord() {
   let socket: Duplex | null = null;
   let ids = 5000;
   let sequence = 0;
+  /** Whether the bot has said who it is on this connection. Before that, it gets no events. */
+  let ready = false;
+  /** What happened in this session, by number. The real Discord sends what a bot missed once it's back, so this does too. */
+  const past: { s: number; text: string }[] = [];
   const mock = {
     url: "", sent, callbacks, hellos, token: "good-token-good-token", closed: false,
     /** The bot itself, and its slash commands. */
@@ -52,7 +56,10 @@ export async function startMockDiscord() {
       return socket !== null;
     },
     event(t: string, d: object) {
-      write(JSON.stringify({ op: 0, t, s: ++sequence, d }));
+      const s = ++sequence;
+      const text = JSON.stringify({ op: 0, t, s, d });
+      past.push({ s, text });
+      if (ready) write(text);
     },
     say(content: string, more: object = {}): string {
       const id = String(++ids);
@@ -157,8 +164,10 @@ export async function startMockDiscord() {
     Object.assign(old, { content: body.content, buttons });
     json(200, { id: old.id });
   });
+  server.keepAliveTimeoutBuffer = 60_000; // see main.ts
   server.on("upgrade", (req, s) => {
     socket = s;
+    ready = false;
     const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
     s.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     s.on("error", () => {});
@@ -182,6 +191,10 @@ export async function startMockDiscord() {
           hellos.push({ op, ...d });
           // 4014: it asked to read messages and may not.
           if (op === 2 && d.intents & (1 << 15) && (mock.refuses || !(mock.flags & (1 << 19)))) return void s.end(Buffer.from([0x88, 2, 4014 >> 8, 4014 & 255]));
+          // A new session starts with nothing. One that's picked up again first gets what it missed.
+          if (op === 2) past.length = 0;
+          else for (const missed of past.filter((e) => e.s > d.seq)) write(missed.text);
+          ready = true;
           mock.event(op === 2 ? "READY" : "RESUMED", op === 2 ? { session_id: "s1", resume_gateway_url: mock.url.replace("http", "ws") } : {});
         }
       }

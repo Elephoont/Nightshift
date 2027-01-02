@@ -27,6 +27,9 @@ function describeFailure(data, printed) {
   const error = data.details?.error;
   const cause = error?.cause ?? error;
   let message = String(cause?.message ?? cause ?? "No error was given.");
+  // "fetch failed" and the like only say what happened in the error behind them.
+  const behind = cause?.cause?.code ?? cause?.cause?.message;
+  if (behind) message += ` (${behind})`;
   let stack = String(cause?.stack ?? "");
   // A file that fails as a whole only has its error in what it printed.
   if (/^test failed$/i.test(message) && printed) {

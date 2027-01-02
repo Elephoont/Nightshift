@@ -1,6 +1,6 @@
 // Routines that start other routines. You choose which ones each may start. Two routines may start each
 // other in turn, so what keeps them from going on forever is here: your plan, and a number per day.
-import { FULL, windowOf } from "./spare.ts";
+import { FULL } from "./spare.ts";
 import type { Db } from "./store/db.ts";
 import { ValidationError } from "./store/validate.ts";
 import type { Plan, Run, Trigger, Wait } from "./types.ts";
@@ -21,17 +21,19 @@ const DAY = 86_400_000;
 /** Limits don't always start again to the second. */
 const MARGIN = 60_000;
 
-type Windows = Pick<Plan, "windows"> | null;
+/** Antigravity doesn't always say when a limit starts again. */
+type Windows = { windows: { name: string; used: number; resetsAt: number | null }[] } | null;
 
 const NAMES: Record<string, string> = { five_hour: "5-hour limit", seven_day: "Weekly limit" };
 const clock = (at: number) => new Date(at).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
 /** When a run may start that a routine asks for: null for now, or a time. Throws if it shouldn't at all. */
 export function startTime(plan: Windows, wait: boolean, now = Date.now()): number | null {
-  const [five, week] = [windowOf(plan, "five_hour", now), windowOf(plan, "seven_day", now)];
-  if (week && week.used >= FULL.seven_day) throw new ValidationError([`${Math.round(week.used * 100)}% of the user's weekly limit is used up, and the rest is for them. It starts again ${clock(week.resetsAt)}. Leave it at that and say so in your report.`]);
-  if (wait) return five ? five.resetsAt + MARGIN : null;
-  if (five && five.used >= FULL.five_hour) throw new ValidationError([`${Math.round(five.used * 100)}% of the user's 5-hour limit is used up, and the rest is for them. Set wait_for_limit to true to have it start when the limit starts again, ${clock(five.resetsAt)}.`]);
+  const windowOf = (name: keyof typeof FULL) => plan?.windows.find((w) => w.name === name && (w.resetsAt === null || w.resetsAt > now));
+  const [five, week] = [windowOf("five_hour"), windowOf("seven_day")];
+  if (week && week.used >= FULL.seven_day) throw new ValidationError([`${Math.round(week.used * 100)}% of the user's weekly limit is used up, and the rest is for them. ${week.resetsAt ? `It starts again ${clock(week.resetsAt)}` : "It isn't known when it starts again"}. Leave it at that and say so in your report.`]);
+  if (wait && five?.resetsAt) return five.resetsAt + MARGIN;
+  if (five && five.used >= FULL.five_hour) throw new ValidationError([`${Math.round(five.used * 100)}% of the user's 5-hour limit is used up, and the rest is for them. ${five.resetsAt ? `Set wait_for_limit to true to have it start when the limit starts again, ${clock(five.resetsAt)}.` : "It isn't known when it starts again, so waiting for it isn't possible. Leave it at that and say so in your report."}`]);
   return null;
 }
 
@@ -59,10 +61,12 @@ export function checkStarts(runs: Pick<Run, "trigger" | "createdAt">[], now = Da
 }
 
 /** For the agent that decides whether to go on. */
-export function planText(plan: (Windows & Pick<Plan, "at">) | null, now = Date.now(), provider: "Claude" | "Codex" = "Claude"): string {
-  const known = (plan?.windows ?? []).filter((w) => w.resetsAt > now);
-  if (!plan || !known.length) return `Nothing is known about the user's limits right now. ${provider} only mentions them now and then.`;
-  const lines = known.map((w) => `- ${NAMES[w.name] ?? w.name}: ${Math.round(w.used * 100)}% used, starts again ${clock(w.resetsAt)}`);
+export function planText(plan: (Windows & Pick<Plan, "at"> & { blockedUntil?: number | null }) | null, now = Date.now(), provider: "Claude" | "Codex" | "Antigravity" = "Claude"): string {
+  const known = (plan?.windows ?? []).filter((w) => w.resetsAt === null || w.resetsAt > now);
+  const blocked = plan?.blockedUntil && plan.blockedUntil > now ? plan.blockedUntil : null;
+  if (!plan || (!known.length && !blocked)) return `Nothing is known about the user's limits right now. ${provider} only mentions them now and then.`;
+  const lines = known.map((w) => `- ${NAMES[w.name] ?? w.name}: ${Math.round(w.used * 100)}% used, ${w.resetsAt ? `starts again ${clock(w.resetsAt)}` : "and it isn't known when it starts again"}`);
+  if (blocked) lines.push(`- Used up: it can't be used until ${clock(blocked)}`);
   return [...lines, "", `As of ${clock(plan.at)}. It covers everything the user does with ${provider}. Routines can't start others from ${FULL.five_hour * 100}% of the 5-hour limit or ${FULL.seven_day * 100}% of the weekly one.`].join("\n");
 }
 

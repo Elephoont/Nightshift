@@ -148,7 +148,7 @@ export interface Routine {
   updates: Answer;
   /** Ids of the routines its agent may start whenever it wants. */
   starts: string[];
-  /** Whether Claude runs and their subagents may also use Grep, Glob and WebSearch. Off unless turned on. */
+  /** Whether Claude runs and their subagents may also use Grep, Glob and WebSearch, and those on Codex and Antigravity their web search. Off unless turned on. */
   cliTools: boolean;
   limits: Limits;
   notify: Notify;
@@ -231,6 +231,27 @@ export interface Run {
   changes: ChangeState | null;
   /** It ended without ever having reached Claude, so its agent did nothing. */
   unreached: boolean;
+  /** How hard its task is, as JSON (see RunRating). Automatic goes by it. */
+  rating?: string | null;
+}
+
+export type Difficulty = "small" | "medium" | "large";
+
+/** How hard something is for a coding agent (see difficulty.ts). */
+export interface Rating {
+  level: Difficulty;
+  why: string;
+  /** The routine whose agent rated it, or Nightshift. Null if you did. */
+  by: string | null;
+  /** What it turned out to be at least, after a run that didn't manage or whose agent found out. It only counts if that's harder. */
+  raised?: Omit<Rating, "raised"> & { by: string };
+}
+
+export interface RunRating extends Rating {
+  /** The idea that the run is about. */
+  idea?: number;
+  /** Whether the raise comes from the run before it. */
+  passedOn?: boolean;
 }
 
 export interface AddedNote {
@@ -312,6 +333,8 @@ export interface Idea {
   runId: string | null;
   /** What that routine wrote when it finished or gave it back. */
   note: string | null;
+  /** How hard it is, as JSON (see Rating). Null if nobody said. */
+  rating: string | null;
   changedAt: number;
 }
 

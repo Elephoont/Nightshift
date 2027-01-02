@@ -2,9 +2,29 @@
 
 ## Requirements
 
+### Requirement: Claude goes first below 80% used
+
+Automatic SHALL choose Claude when it can work and less than 80% of its tightest known limit is used, however much room others have. This does not apply to a routine with a model of another maker, a pinned provider, a conversation or interrupted run that another provider has, plan left over, or a small task that Antigravity has clearly enough room for.
+
+#### Scenario: Claude has used 79% of its tightest limit
+
+- **WHEN** Codex and Antigravity have far more room
+- **THEN** Automatic selects Claude, and the log says that it goes first below 80%
+- **AND** the run starts without waiting for a new report from Antigravity, unless it goes on with a conversation that Antigravity has
+
+#### Scenario: Claude has used 80% or more, or its room is unknown
+
+- **WHEN** Automatic chooses a provider
+- **THEN** task fit and room decide
+
+#### Scenario: Claude turned the run away
+
+- **WHEN** Claude refuses a run for its limit or sign-in before work starts
+- **THEN** the run goes to another provider and not back to Claude
+
 ### Requirement: Automatic chooses by task fit and room
 
-Automatic SHALL choose between ready Claude, Codex and Antigravity at dispatch by the routine's structured settings and the room in each provider's tightest limit. It SHALL prefer Claude when suitable candidates are within 10 points.
+When Claude does not go first, Automatic SHALL choose between ready Claude, Codex and Antigravity at dispatch by the routine's structured settings and the room in each provider's tightest limit. It SHALL prefer Claude when suitable candidates are within 10 points.
 
 #### Scenario: Claude is nearly out
 
@@ -23,6 +43,17 @@ Automatic SHALL choose between ready Claude, Codex and Antigravity at dispatch b
 - **AND** with several full limits the block lasts until the latest reset, and a missing reset is not invented
 - **AND** both sentences ("80% left, resets in 2h") and its table with the word before the number and a full reset time can be read
 
+#### Scenario: Antigravity's report lacks one of its two limits
+
+- **WHEN** its report gives only the 5-hour or only the weekly limit for the model that would run
+- **THEN** the limit it gives counts, and the detail of the choice names the missing one and shows the start of the report
+
+#### Scenario: A routine wants to start another one
+
+- **WHEN** Antigravity would do the other routine's work
+- **THEN** its known limits count for whether that routine may start, as Claude's and Codex's do
+- **AND** the agent can see them, or why they're unknown
+
 #### Scenario: Antigravity couldn't say whether it's signed in
 
 - **WHEN** a check of Antigravity took too long or failed without an answer, and it has been used here before
@@ -38,6 +69,37 @@ Automatic SHALL choose between ready Claude, Codex and Antigravity at dispatch b
 
 - **WHEN** any provider on a plan can still work
 - **THEN** Automatic does not select the Gemini API, also with its opt-in enabled
+
+### Requirement: Automatic goes by how hard a task is
+
+A run that an agent starts SHALL keep the difficulty it was given: that of the idea if the user rated it, or else the agent's, or else the idea's. Automatic SHALL go by it, and a pinned provider, a routine's own model, a conversation or interrupted run, plan left over and the opt-in of the paid API SHALL keep their rules.
+
+#### Scenario: A small task
+
+- **WHEN** Antigravity can work and is known to have more than 30% left of both its limits
+- **THEN** it goes first, also while Claude has used less than 80%, and the run waits for a new report from it if the last one is old
+- **AND** otherwise the choice is the same as without a rating
+
+#### Scenario: A large task
+
+- **WHEN** Claude or Codex can work
+- **THEN** Antigravity is not chosen
+
+#### Scenario: Nobody rated it
+
+- **WHEN** a run is started without a rating
+- **THEN** Nightshift may take it for medium or large by its words, and never for small
+
+#### Scenario: A small task was too much
+
+- **WHEN** a run with a small task fails or hits one of its own limits after it began, or its agent says that the task is harder
+- **THEN** the next try counts as at least medium, and the run at hand keeps its provider
+- **AND** a rating by the user stays visible as it was, can't be raised by an agent, and can be given again to undo this
+
+#### Scenario: The choice is explained
+
+- **WHEN** Automatic chooses for a run with a rating
+- **THEN** the log's line says what it was rated, by whom, and whether that changed the choice
 
 ### Requirement: Automatic explains its choice
 

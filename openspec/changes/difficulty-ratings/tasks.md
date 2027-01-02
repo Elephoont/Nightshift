@@ -1,0 +1,6 @@
+- [x] Save a rating with ideas and runs, and open older databases.
+- [x] Let the user set, change and clear it on the board, and agents give one without overruling the user.
+- [x] Route by it, wait for Antigravity's report where it decides, and explain it in the log.
+- [x] Count a small task as medium after a run that didn't manage.
+- [x] Make the tests that failed under load reliable, and run an update's tests on half of the cores.
+- [x] Update the README and the routing spec.

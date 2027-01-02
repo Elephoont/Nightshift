@@ -30,10 +30,14 @@ export interface PolicyContext {
   locked: string[];
   /** If the working folder is a copy: the folder it was made from. A run may not touch that one. */
   original?: string;
-  /** Whether this run may hand parts of its work to subagents. Only Claude's do that, and only after a check. */
+  /** Whether this run may hand parts of its work to subagents, which takes a check of the program first. */
   subagents?: boolean;
+  /** Whether those can only work one after another, because the program makes one call at a time. */
+  oneByOne?: boolean;
   /** Whether Claude runs and their subagents may also use Grep, Glob and WebSearch. */
   cliTools?: boolean;
+  /** If this run has Codex's or Antigravity's own web search, which doesn't ask: who gets the search words. */
+  ownSearch?: "OpenAI" | "Google";
 }
 
 export const MCP_SERVER = "nightshift";
@@ -114,7 +118,8 @@ const MAX_SEARCH_SCAN = 25_000;
 const SEARCH_SCAN_MS = 500;
 const isEscapingPattern = (pattern: string) =>
   isOddPath(pattern) || path.isAbsolute(pattern) || /^[\\/]|^[a-z]:/i.test(pattern) || /(?:^|[\\/{,])\.\.(?:[\\/},]|$)/.test(pattern);
-const SEARCH_HINT = `Use \`${ownTool("search_files")}\` instead, which leaves those out.`;
+const SEARCH_HINT = `Use \`${ownTool("search_files")}\` instead, which leaves those out`;
+const tooLarge = (target: string) => answer("refuse", `${target} is too large to check every file in it against your rules. Search a smaller folder, or use \`${ownTool("search_files")}\` instead`);
 const isDomainList = (value: unknown): value is string[] => Array.isArray(value) && value.every((d) => typeof d === "string");
 const isOptional = (value: unknown, kind: "string" | "number" | "boolean") => value === undefined || typeof value === kind;
 const isRemote = (p: string) => WINDOWS && /^[\\/]{2}/.test(p);
@@ -216,7 +221,7 @@ export class FilePolicy {
       if (this.#sandboxed && within(this.#own, f)) continue;
       if (within(f, at)) return answer("refuse", `${shown} contains Nightshift's data or a saved sign-in. ${SEARCH_HINT}`);
     }
-    if (this.#original && within(this.#original, at)) return answer("refuse", `${shown} contains the original folder. Use your copy, ${this.#ctx.folder}, instead, or ${ownTool("search_files")}.`);
+    if (this.#original && within(this.#original, at)) return answer("refuse", `${shown} contains the original folder. Use your copy, ${this.#ctx.folder}, instead, or ${ownTool("search_files")}`);
     if (this.#roots.some((r) => r.read !== "allow" && r.at !== at && within(r.at, at))) {
       return answer("refuse", `${shown} contains a folder or file your rules don't let you read. ${SEARCH_HINT}`);
     }
@@ -258,7 +263,7 @@ export class FilePolicy {
     const stack = [real];
     let seen = 0;
     while (stack.length) {
-      if (Date.now() > deadline) return answer("refuse", `${target} is too large to check every file against your rules. Search a smaller folder or ${SEARCH_HINT}`);
+      if (Date.now() > deadline) return tooLarge(target);
       const dir = stack.pop()!;
       const problem = dir === real ? null : this.#subtreeProblem(dir, target);
       if (problem) return problem;
@@ -269,9 +274,7 @@ export class FilePolicy {
         return answer("refuse", `Couldn't check everything inside ${target} against your rules. ${SEARCH_HINT}`);
       }
       for (const entry of entries) {
-        if (++seen > MAX_SEARCH_SCAN || Date.now() > deadline) {
-          return answer("refuse", `${target} is too large to check every file against your rules. Search a smaller folder or ${SEARCH_HINT}`);
-        }
+        if (++seen > MAX_SEARCH_SCAN || Date.now() > deadline) return tooLarge(target);
         const child = path.join(dir, entry.name);
         if (entry.isSymbolicLink()) {
           if (!childOk(child)) {
@@ -694,14 +697,19 @@ export function abilities(p: Permissions): Abilities {
   };
 }
 
+/** Whether every website is allowed without asking. Only then can something search the web that doesn't ask first. */
+export const everySite = (p: Permissions): boolean => p.otherSites === "allow" && p.sites.every((r) => r.answer === "allow");
+
 /** The same rules without changing files or running commands, for a routine that asks for less. */
 export function readOnly(p: Permissions): Permissions {
   const still = (a: FileAnswers): FileAnswers => ({ read: a.read, change: "refuse" });
   return { ...p, ownFolder: still(p.ownFolder), files: p.files.map((f) => ({ path: f.path, ...still(f) })), elsewhere: still(p.elsewhere), commands: [], otherCommands: "refuse" };
 }
 
+const LARGE_FOLDERS = "large folders, such as a project with `node_modules` in it";
+
 /** The same rules in plain words, for the prompt. Knowing them up front saves the model wasted calls. */
-export function describe(ctx: Pick<PolicyContext, "permissions" | "folder" | "cliTools">): string {
+export function describe(ctx: Pick<PolicyContext, "permissions" | "folder" | "cliTools" | "ownSearch">): string {
   const { permissions: p, folder } = ctx;
   const can = abilities(p);
   const words: Record<Answer, string> = { allow: "allowed", ask: "needs the user's approval", refuse: "refused" };
@@ -712,8 +720,8 @@ export function describe(ctx: Pick<PolicyContext, "permissions" | "folder" | "cl
   const searchLine = !ctx.cliTools
     ? `- To see what files there are, use \`${ownTool("list_files")}\`. To search inside them, use \`${ownTool("search_files")}\`.`
     : can.site
-      ? `- You may also use \`Grep\`, \`Glob\` and \`WebSearch\`, besides \`${ownTool("list_files")}\` and \`${ownTool("search_files")}\`. \`Grep\` and \`Glob\` are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let you read, or a link to one; use \`${ownTool("search_files")}\` there. \`WebSearch\` sends your search words to Anthropic and follows your website rules (\`allowed_domains\` or Any other website).`
-      : `- You may also use \`Grep\` and \`Glob\`, besides \`${ownTool("list_files")}\` and \`${ownTool("search_files")}\`. They are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let you read, or a link to one; use \`${ownTool("search_files")}\` there. \`WebSearch\` isn't available because your website rules refuse every site.`;
+      ? `- You may also use \`Grep\`, \`Glob\` and \`WebSearch\`, besides \`${ownTool("list_files")}\` and \`${ownTool("search_files")}\`. \`Grep\` and \`Glob\` are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let you read, or a link to one, and for ${LARGE_FOLDERS}; use \`${ownTool("search_files")}\` there. \`WebSearch\` sends your search words to Anthropic and follows your website rules (\`allowed_domains\` or Any other website).`
+      : `- You may also use \`Grep\` and \`Glob\`, besides \`${ownTool("list_files")}\` and \`${ownTool("search_files")}\`. They are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let you read, or a link to one, and for ${LARGE_FOLDERS}; use \`${ownTool("search_files")}\` there. \`WebSearch\` isn't available because your website rules refuse every site.`;
   return [
     "- Files (the closest folder rule wins, and a file name rule applies everywhere):",
     `  - \`${folder}\`, your working folder: ${both(p.ownFolder)}`,
@@ -723,6 +731,7 @@ export function describe(ctx: Pick<PolicyContext, "permissions" | "folder" | "cl
     ...list("Websites", p.sites, "Any other site", p.otherSites),
     "- Run one plain command at a time. Pipes, redirects, chaining and variables don't match the rules above. Characters such as ; | & < > ( ) { } are fine inside quotes, but only in everyday git commands such as log, show, diff, branch, tag, add and commit. In double quotes, $ and backticks still count as variables. Line breaks and double quotes inside an argument never match.",
     searchLine,
+    ...(ctx.ownSearch ? [`- You also have your own web search. Your search words go to ${ctx.ownSearch}, so leave out anything private. Each search counts as a tool call.`] : []),
     "- If a call is refused, don't retry it or look for a way around it. Carry on and mention it in your report.",
     ...(asks ? ["- Anything that needs approval pauses the run, possibly for a long time, so only do it if the task needs it."] : []),
   ].join("\n");

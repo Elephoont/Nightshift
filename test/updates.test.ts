@@ -17,7 +17,7 @@ import { ASSET, trackedReleasePaths } from "../src/release-update.ts";
 import { Runner } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { parseRoutine, Routines } from "../src/store/routines.ts";
-import { ITEMS, smokeReason, Updater } from "../src/updates.ts";
+import { ITEMS, smokeReason, testsAtOnce, Updater } from "../src/updates.ts";
 import { skip, startApp } from "./app.ts";
 import { permissions, tempDir, tempPaths, until } from "./helpers.ts";
 import { startMockApi } from "./mock-api.ts";
@@ -37,6 +37,10 @@ function setUp() {
   const updater = new Updater({ paths, db, runner, routines, app, source, installed: true });
   return { app, source, paths, db, routines, runner, updater };
 }
+
+test("the tests of an update leave half of the PC free, and still run side by side on a small one", () => {
+  assert.deepEqual([1, 2, 4, 7, 16].map(testsAtOnce), [2, 2, 2, 3, 8]);
+});
 
 test("a failed update starts a routine to fix it, but not forever", async () => {
   const { source, db, routines, runner, updater } = setUp();
@@ -162,6 +166,9 @@ test("a failed test is named with its error, ahead of the ones that passed", () 
 
   const crashed = report("b.test.ts");
   assert.match(crashed, /\nfail test[\\/]b\.test\.ts \(test\/b\.test\.ts\)\n  Error: this file does not load\n  at test\/b\.test\.ts:\d+/);
+
+  write("d.test.ts", 'test("asks a server", () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("gone"), { code: "ECONNRESET" }) }); });');
+  assert.match(report("d.test.ts"), /\nfail asks a server \(test\/d\.test\.ts\)\n  fetch failed \(ECONNRESET\)\n/, "with what's behind it");
 
   const many = report("c.test.ts");
   assert.equal(many.match(/^fail one of many/gm)?.length, 5);

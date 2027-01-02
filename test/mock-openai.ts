@@ -21,11 +21,18 @@ export interface MockOpenAi {
 
 const words = (content: unknown): string => (typeof content === "string" ? content : Array.isArray(content) ? content.map((p) => p?.text ?? "").join("\n") : "");
 
-/** The same conversation as Claude would get it, which is what decide() reads. */
+/** The same conversation as Claude would get it, which is what decide() reads. Calls from one answer count as one. */
 function asMessages(input: any[]): { role: string; content: unknown; tool_calls?: unknown[] }[] {
+  const seen = new Set<string>();
   return input.flatMap((i) => {
     if (/_call_output$/.test(i.type ?? "")) return [{ role: "tool", content: words(i.output) }];
-    if (/^(function|custom_tool)_call$/.test(i.type ?? "")) return [{ role: "assistant", content: "", tool_calls: [i] }];
+    if (i.type === "web_search_call") return [{ role: "assistant", content: "", tool_calls: [i] }];
+    if (/^(function|custom_tool)_call$/.test(i.type ?? "")) {
+      const answer = String(i.call_id).split("-")[0];
+      if (seen.has(answer)) return [];
+      seen.add(answer);
+      return [{ role: "assistant", content: "", tool_calls: [i] }];
+    }
     return i.role ? [{ role: i.role, content: words(i.content) }] : [];
   });
 }
@@ -41,10 +48,20 @@ export async function startMockOpenAi(): Promise<MockOpenAi> {
     const messages = asMessages(body.input ?? []);
     const of = (role: string) => messages.filter((m) => m.role === role).map((m) => m.content).join("\n---\n");
     requests.push({ model: body.model, tools: offeredTo(body), userText: of("user"), results: of("tool") });
-    const { step, delay, fail } = decide(messages);
+    let { step, delay, fail } = decide(messages);
+    const items: object[] = [];
+    // OpenAI searches by itself while it answers, and goes on in the same answer.
+    while ("tool" in step && step.tool === "WebSearch") {
+      items.push({ type: "web_search_call", id: `ws_${++calls}`, status: "completed", action: { type: "search", query: JSON.parse(step.input).query } });
+      messages.push({ role: "assistant", content: "", tool_calls: [step] });
+      ({ step } = decide(messages));
+    }
     if (delay) await new Promise((r) => setTimeout(r, delay));
     if (fail) return void res.writeHead(fail, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: `mock: scripted ${fail}`, type: "invalid_request_error" } }));
-    answerAsOpenAi(res, "tool" in step ? callAs(body, `call_${++calls}_${Date.now()}`, step.tool, step.input) : sayAs(step.text), { in: 100, out: 10, cached: 0 });
+    const answer = `call_${++calls}_${Date.now()}`;
+    if ("tool" in step) items.push(...[step, ...(step.also ?? [])].map((c, n) => callAs(body, `${answer}-${n}`, c.tool, c.input)));
+    else items.push(sayAs(step.text));
+    answerAsOpenAi(res, items, { in: 100, out: 10, cached: 0 });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return {

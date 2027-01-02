@@ -7,7 +7,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { killTree } from "./claude.ts";
-import type { Abilities } from "./policy.ts";
+import { type Abilities, AGENT_TOOL, SUBAGENT } from "./policy.ts";
 import { ValidationError } from "./store/validate.ts";
 
 export const HANDS = ["Read", "Edit", "Write", "PowerShell", "WebFetch"];
@@ -39,6 +39,15 @@ const ALL: { name: string; needs: keyof Abilities | null; description: string; i
   },
   { name: "WebFetch", needs: "site", description: "Get the text of a web page.", inputSchema: shape({ url: text("The full address."), offset: count("The character to start from, to read on in a long page.") }, "url") },
 ];
+
+/** Starts a subagent, for a program whose own ones are switched off. It has the same name and input as Claude's. */
+export const AGENT_HAND = {
+  name: AGENT_TOOL,
+  description: "Hand a separate piece of your work to a subagent, and get back what it says last. It sees only the prompt.",
+  inputSchema: shape({ description: text("What it does, in 3 to 5 words."), prompt: text("The whole task, with everything it needs to know and what it should give back."), subagent_type: { type: "string", enum: [SUBAGENT] } }, "description", "prompt", "subagent_type"),
+  // Codex only makes calls at the same time that say this. Starting one changes nothing by itself, and each of its own calls asks.
+  annotations: { readOnlyHint: true },
+};
 
 /** The ones these rules could ever allow. */
 export const handTools = (can: Abilities) => ALL.filter((t) => !t.needs || can[t.needs]).map(({ needs: _, ...tool }) => tool);

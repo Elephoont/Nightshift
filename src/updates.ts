@@ -8,6 +8,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
@@ -41,7 +42,12 @@ const FIXES = 3;
 const FIX_WAITS = [2, 5];
 /** In bytes, more than preinstall-evidence.mjs ever writes. */
 const EVIDENCE_LIMIT = 16_384;
-const tryWords = (n: number) => `This is try ${n} of ${FIXES}.`;
+/**
+ * How many test files run side by side. Node would use nearly every core, but each file starts several programs itself.
+ * Next to your own work and other runs, that was too much, and tests failed that had nothing wrong with them.
+ */
+export const testsAtOnce = (cores = availableParallelism()): number => Math.max(2, Math.floor(cores / 2));
+const tryWords =(n: number) => `This is try ${n} of ${FIXES}.`;
 
 export type UpdateStage = "checking" | "waiting" | "installing";
 /** The run that asked for it, or null if you did. */
@@ -356,7 +362,7 @@ export class Updater {
     if (files.length) {
       const evidence = path.join(folder, ".preinstall-evidence");
       const reporter = pathToFileURL(path.join(this.#app, "src", "preinstall-evidence.mjs")).href;
-      const args = [FLAG, "--test", "--test-reporter=tap", "--test-reporter-destination=stdout",
+      const args = [FLAG, "--test", `--test-concurrency=${testsAtOnce()}`, "--test-reporter=tap", "--test-reporter-destination=stdout",
         `--test-reporter=${reporter}`, `--test-reporter-destination=${evidence}`, ...files];
       const tests = await this.#run(path.join(folder, "runtime", "node", "node.exe"), args, folder, env);
       // The reporter writes once, with a bounded summary. Evidence is optional

@@ -108,6 +108,9 @@ const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: PORT }, (i
   console.log(`${new Date().toLocaleString("sv")} Nightshift is running at ${TRAY ? `port ${port}` : address()}`);
   if (OPEN) openBrowser();
 });
+// An idle connection stays open for a minute longer than it's promised. While this program is busy for a moment, such as
+// while it ends another one, it would otherwise close connections that a request has just arrived on.
+if ("keepAliveTimeoutBuffer" in server) server.keepAliveTimeoutBuffer = 60_000;
 server.on("error", async (e: NodeJS.ErrnoException) => {
   if (e.code === "EADDRINUSE" && (await alreadyRunning())) {
     console.log("Nightshift is already running.");

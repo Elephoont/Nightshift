@@ -8,6 +8,8 @@ export interface Budget {
   tokens: number;
   /** The most tokens one step took. Later steps take at least about as many, because each reads the whole conversation again. */
   biggestStep: number;
+  /** How many are using tokens: the run itself, and each subagent that's at work now. */
+  workers: number;
 }
 
 /** Enough to finish an edit, save to memory and report. */
@@ -21,7 +23,8 @@ const number = (n: number) => Math.round(n).toLocaleString("en-US");
 /** What it's running short of, in words, or null if there's enough of everything. */
 export function runningLow(limits: Limits, used: Budget): string | null {
   const tokensLeft = limits.tokens - used.tokens;
-  const reserve = Math.max(limits.tokens * 0.2, Math.min(limits.tokens * 0.5, used.biggestStep * STEPS_TO_WRAP_UP));
+  // Each of them has to wrap up, and they all take from the same tokens. Never before half of those are used.
+  const reserve = Math.max(limits.tokens * 0.2, Math.min(limits.tokens * 0.5, used.biggestStep * STEPS_TO_WRAP_UP * used.workers));
   if (limits.tokens && tokensLeft <= reserve) return `${number(used.tokens)} of your ${number(limits.tokens)} tokens are used, and one step takes up to ${number(used.biggestStep)}`;
 
   const callsLeft = limits.toolCalls - used.toolCalls;
@@ -30,6 +33,14 @@ export function runningLow(limits: Limits, used: Budget): string | null {
   const minutes = used.worked / 60_000;
   if (limits.minutes >= FEWEST_MINUTES && limits.minutes - minutes <= Math.max(2, limits.minutes * 0.15)) return `${number(minutes)} of your ${number(limits.minutes)} minutes are used`;
   return null;
+}
+
+/**
+ * Whether the run's time goes on. It stands still while nobody works: if the run itself waits for you, or every
+ * subagent at work does. Without subagents, "ownWaits" is all there is.
+ */
+export function timeCounts(now: { ownWaits: number; subagents: number; waitingSubagents: number }): boolean {
+  return now.ownWaits === 0 && (now.waitingSubagents === 0 || now.subagents > now.waitingSubagents);
 }
 
 /** These are how a run wraps up, so they're never held back. */

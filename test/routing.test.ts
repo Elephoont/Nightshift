@@ -8,10 +8,11 @@ import { describe, test, type TestContext } from "node:test";
 import { AgyAccount, agyCliKey } from "../src/agy.ts";
 import { type AgentEvents, ClaudeTrouble } from "../src/claude.ts";
 import { CodexAccount, isOutage, runCodex } from "../src/codex.ts";
-import { agyApproval, cliKey } from "../src/probe.ts";
+import { agyApproval, codexApproval } from "../src/probe.ts";
 import { AGY_REPORT_FRESH, agyStanding, goToOther, pickProvider, routeProvider, type Standing, taskOf } from "../src/providers.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { markBlocked, savePlan } from "../src/settings.ts";
+import { startTime } from "../src/start.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
 import type { Provider, Routine, Run } from "../src/types.ts";
@@ -29,11 +30,32 @@ const reading = task();
 const files = task({ permissions: permissions(EDIT) });
 const managing = task({ connections: ["control"] });
 
-test("Claude goes first if there's little between them, and the others take over before it runs out", () => {
+test("below 80% used, Claude goes first, however much the others have left", () => {
+  const route = (claude: Standing, work = reading, codex = used(0), antigravity = used(0.03)) => routeProvider("auto", { claude, codex, antigravity }, work);
+  for (const work of [reading, files, managing, task({ model: "opus" })]) {
+    for (const claude of [used(0), used(0.79), used(0.79, 0.5), used(0.5, 0.79)]) assert.equal(route(claude, work).provider, "claude", JSON.stringify([claude.plan, work.about]));
+  }
+  for (const claude of [used(0.8), used(0.1, 0.8), used(0.81)]) assert.equal(route(claude).provider, "codex", JSON.stringify(claude.plan));
+  assert.equal(route(used(0.8), reading, used(0.92), used(0.8)).provider, "claude", "from there on, room and fit decide, and it can still win");
+  for (const claude of [unknown, full, off]) assert.equal(route(claude).provider, "codex", "not if its room is unknown, or it can't work");
+  assert.equal(route(used(0.5), task({ model: "gpt-9" })).provider, "codex", "a model of another maker");
+  assert.equal(route(used(0.5), task({ model: "gemini-4" })).provider, "antigravity");
+
+  assert.equal(route(used(0.35)).note, "Runs on Claude, chosen automatically: it goes first while less than 80% of its tightest limit is used. Room left: Claude 65%, Codex 100%, Antigravity 97%");
+  assert.match(route(used(0.796)).note!, /^Runs on Claude, .*less than 80%.*Claude just over 20%, /, "rounding doesn't contradict the reason");
+  for (const claude of [used(0.8), used(0.804)]) assert.match(route(claude).note!, /^Runs on Codex, .*: nobody is known to have more room, which counts now that Claude has used 80% or more of a limit\. Room left: Claude 20%, /);
+  assert.doesNotMatch(route(used(0.5), task({ model: "gpt-9" })).note!, /80%/);
+
+  const now = { claude: used(0.3), codex: used(0), antigravity: used(0) };
+  assert.equal(goToOther("codex", "limit", { ...now, codex: full }, files)?.to, "claude");
+  for (const why of ["limit", "signin"] as const) assert.equal(goToOther("claude", why, now, files)?.to, "codex", "a run that it turned away doesn't go back to it");
+});
+
+test("from 80% used, Claude goes first if there's little between them, and the others take over before it runs out", () => {
   const pick = (claude: Standing, codex: Standing, antigravity: Standing = off, work = reading) => pickProvider("auto", { claude, codex, antigravity, gemini: unknown }, work);
-  assert.equal(pick(used(0.5), used(0.4)), "claude", "10 points is comparable");
-  assert.equal(pick(used(0.3), used(0.2)), "claude", "also where that isn't exactly 0.1 to a computer");
-  assert.equal(pick(used(0.5), used(0.39)), "codex");
+  assert.equal(pick(used(0.85), used(0.75)), "claude", "10 points is comparable");
+  assert.equal(pick(used(0.83), used(0.73)), "claude", "also where that isn't exactly 0.1 to a computer");
+  assert.equal(pick(used(0.85), used(0.74)), "codex");
   assert.equal(pick(used(0.95), used(0.4)), "codex");
   assert.equal(pick(used(0.1, 0.95), used(0.4)), "codex", "the tightest limit counts");
   assert.equal(pick(used(0.95), off, used(0.2)), "antigravity");
@@ -46,13 +68,13 @@ test("Claude goes first if there's little between them, and the others take over
 
 test("the kind of work counts, and comes from the settings only", () => {
   const pick = (work: typeof reading, claude: Standing, codex: Standing, antigravity: Standing) => pickProvider("auto", { claude, codex, antigravity }, work);
-  assert.deepEqual([reading, files, managing].map((work) => pick(work, used(0.3), used(0.35), used(0))), ["antigravity", "claude", "claude"]);
-  assert.equal(pick(managing, used(0.3), used(0), off), "claude");
+  assert.deepEqual([reading, files, managing].map((work) => pick(work, used(0.8), used(0.85), used(0.65))), ["antigravity", "claude", "claude"]);
+  assert.equal(pick(managing, used(0.8), used(0.65), off), "claude");
   assert.equal(pick(managing, used(0.95), used(0), off), "codex", "it still spares Claude");
   for (const change of [{ createRoutines: "ask" }, { updates: "allow" }, { starts: ["other"] }] as Partial<Routine>[]) assert.deepEqual(task(change), managing);
   assert.equal(pick(task({ model: "gpt-9" }), used(0.3), used(0.45), used(0.3)), "codex");
   assert.equal(pick(task({ model: "gemini-4" }), used(0.3), used(0.3), used(0.4)), "antigravity");
-  assert.equal(pick(task({ model: "opus" }), used(0.3), used(0.05), used(0.05)), "claude");
+  assert.equal(pick(task({ model: "opus" }), used(0.8), used(0.65), used(0.65)), "claude");
   assert.equal(pick(task({ model: "opus" }), used(0.95), used(0.05), off), "codex");
 });
 
@@ -70,14 +92,14 @@ test("room that isn't known is never taken for all of it", () => {
 });
 
 test("a choice says who and why, with everyone's room and fit, and your own choice has nothing to explain", () => {
-  const now = { claude: used(0.25), codex: used(0.1, 0.35), antigravity: used(0), gemini: off };
+  const now = { claude: used(0.8), codex: used(0.1, 0.85), antigravity: used(0.65), gemini: off };
   const { provider, note, detail } = routeProvider("auto", now, files);
   assert.equal(provider, "claude");
-  assert.equal(note, "Runs on Claude, chosen automatically: it suits this work better. Room left: Claude 75%, Codex 65%, Antigravity 100%");
-  assert.match(routeProvider("auto", { ...now, claude: used(0.4) }, reading).note!, /^Runs on Antigravity, .+: nobody is known to have more room\./);
-  assert.match(routeProvider("auto", { claude: used(0.4), codex: used(0.35) }, reading).note!, /^Runs on Claude, .+: there's little between them/);
-  assert.match(detail!, /^Changing files or running commands\.\nClaude: 75% left of its 5-hour limit; suits it\nCodex: 65% left of its weekly limit; suits it\nAntigravity: 100% left of its 5-hour limit; counts as 20% less, because .+\nGemini API: off for Automatic$/);
-  assert.match(routeProvider("auto", { ...now, claude: full, codex: off }, files).note!, /nobody else can work right now\. Room left: Claude used up, Antigravity 100%$/);
+  assert.equal(note, "Runs on Claude, chosen automatically: it suits this work better, which counts now that Claude has used 80% or more of a limit. Room left: Claude 20%, Codex 15%, Antigravity 35%");
+  assert.match(routeProvider("auto", { ...now, claude: used(0.85) }, reading).note!, /^Runs on Antigravity, .+: nobody is known to have more room, which/);
+  assert.match(routeProvider("auto", { claude: used(0.85), codex: used(0.8) }, reading).note!, /^Runs on Claude, .+: there's little between them/);
+  assert.match(detail!, /^Changing files or running commands\.\nClaude: 20% left of its 5-hour limit; suits it\nCodex: 15% left of its weekly limit; suits it\nAntigravity: 35% left of its 5-hour limit; counts as 20% less, because .+\nGemini API: off for Automatic$/);
+  assert.match(routeProvider("auto", { ...now, claude: full, codex: off }, files).note!, /nobody else can work right now\. Room left: Claude used up, Antigravity 35%$/);
   assert.match(routeProvider("auto", { claude: full, codex: off, gemini: unknown }).note!, /^Runs on Gemini, chosen automatically: nobody else can work right now, and you allowed the paid API/);
   for (const pin of ["claude", "codex", "gemini", "antigravity"] as const) assert.deepEqual(routeProvider(pin, { claude: full, codex: full }), { provider: pin, note: null, detail: null });
   assert.deepEqual(goToOther("claude", "limit", { claude: full, codex: used(0.3), antigravity: used(0) }, managing), { to: "antigravity", until: null });
@@ -135,7 +157,27 @@ test("a report that can't be read is in the log's details, so its real wording c
   assert.match(detail("5-hour limit 180% left"), /limits:\n5-hour limit 180% left$/);
   const long = detail("x".repeat(600));
   assert.ok(long.endsWith(`\n${"x".repeat(500)}`));
-  for (const fine of ["5-hour limit 80% left", ""]) assert.doesNotMatch(detail(fine), /What Antigravity said/);
+  for (const fine of ["5-hour limit 80% left\nWeekly limit 90% left", ""]) assert.doesNotMatch(detail(fine), /What Antigravity said/);
+});
+
+test("a report with only one of the two limits says which one it lacks, and shows how it starts", () => {
+  const now = Date.parse("2027-01-01T22:55:00Z");
+  const weekly = "Gemini Models\tWeekly Limit Remaining\t97%\t2027-01-08T05:43:38Z";
+  const fiveHour = "Gemini Models\tFive Hour Limit Remaining\t90%\t2027-01-02T01:38:02Z";
+  const look = (report: string) => {
+    const standing = agyStanding(report, now, null, now);
+    return { standing, detail: routeProvider("auto", { claude: used(0.5), codex: off, antigravity: { ready: true, ...standing } }).detail! };
+  };
+  for (const report of [weekly, `${weekly}\n${fiveHour.replace("90%", "-")}`, `${fiveHour.replace("90%", "-")}\n${weekly}`, `${weekly}\n${fiveHour.replace("Gemini", "Claude")}`]) {
+    const { standing, detail } = look(report);
+    assert.deepEqual([standing.lacks, standing.plan!.windows.map((w) => [w.name, Math.round(w.used * 100), w.resetsAt])], ["5-hour limit", [["seven_day", 3, Date.parse("2027-01-08T05:43:38Z")]]], report);
+    assert.match(detail, /Antigravity: 97% left of its weekly limit, but its report doesn't say how much of its 5-hour limit is left; suits it/);
+    assert.ok(detail.endsWith(`\nWhat Antigravity said about its limits:\n${report}`), detail);
+  }
+  assert.match(look(fiveHour).detail, /90% left of its 5-hour limit, but its report doesn't say how much of its weekly limit is left/);
+  const both = look(`${weekly}\n${fiveHour}`);
+  assert.deepEqual([both.standing.lacks, both.standing.report], [undefined, undefined]);
+  assert.equal(look(`${weekly}\n${fiveHour.replace("01-02T01:38:02Z", "01-01T20:00:00Z")}`).standing.lacks, undefined, "one that has started again was there");
 });
 
 /** A runner where Claude and Codex count as signed in, but whose programs aren't there, so a run that goes to them ends at once. */
@@ -164,7 +206,7 @@ function fixture(t: TestContext, { codexReady = false, agy = false } = {}) {
     paths, db, routines, codex, antigravity, account: account as unknown as RunnerDeps["account"], url: () => "http://127.0.0.1:9", geminiKey: () => "mock-key",
     runGemini: ({ prompt }) => (paid.push(prompt), { finished: Promise.resolve("Paid"), async stop() {} }),
   });
-  db.setSetting("checkedAgy", agyApproval(process.execPath));
+  for (const check of ["checkedAgy", "checkedAgySubagents"]) db.setSetting(check, agyApproval(process.execPath));
   t.after(async () => {
     await runner.shutdown();
     db.close();
@@ -188,13 +230,52 @@ describe("Automatic in real runs", { skip: process.platform !== "win32" && "need
     f.plan("claude", 0.95);
     const agy = await f.ended(f.runner.queue(f.create(), "schedule"));
     assert.deepEqual([agy.status, agy.provider], ["succeeded", "antigravity"], agy.error ?? "");
-    assert.equal(agy.note, "Runs on Antigravity, chosen automatically: nobody is known to have more room. Room left: Claude 5%, Antigravity 80%");
+    assert.equal(agy.note, "Runs on Antigravity, chosen automatically: nobody is known to have more room, which counts now that Claude has used 80% or more of a limit. Room left: Claude 5%, Antigravity 80%");
     assert.match(agy.detail!, /Claude: 5% left of its 5-hour limit; suits it\nCodex: can't be used right now\nAntigravity: 80% left/);
 
     f.plan("claude", 0.15);
     const claude = await f.ended(f.runner.queue(f.create(), "manual"));
     assert.equal(claude.provider, "claude");
     assert.match(claude.note!, /^Runs on Claude, chosen automatically: .+ Room left: Claude 85%, Antigravity 80%$/);
+  });
+
+  test("at 79%, Claude goes before others with far more room, and at 80% it doesn't", async (t) => {
+    const f = fixture(t, { codexReady: true, agy: true });
+    f.plan("claude", 0.79);
+    f.plan("codex", 0.01);
+    const first = await f.ended(f.runner.queue(f.create(), "schedule"));
+    assert.deepEqual([first.provider, first.note], ["claude", "Runs on Claude, chosen automatically: it goes first while less than 80% of its tightest limit is used. Room left: Claude 21%, Codex 99%, Antigravity 80%"]);
+    f.plan("claude", 0.8);
+    assert.equal((await f.ended(f.runner.queue(f.create(), "schedule"))).provider, "codex");
+  });
+
+  test("Antigravity's limits count for who may start a routine, and an agent can see them", async (t) => {
+    const f = fixture(t, { agy: true });
+    const of = (id: string) => ((r) => (assert.ok(r?.ok), r.routine))(f.routines.load(id));
+    const pinned = of(f.create("antigravity"));
+    f.plan("claude", 0.3);
+    Object.assign(f.agyState, { usage: "5-hour limit 15% left Resets in 2h\nWeekly limit 60% left" });
+    const start = (routine = pinned, wait = false) => startTime(f.runner.planFor(routine), wait);
+    assert.throws(() => start(), /85% of the user's 5-hour limit/);
+    assert.ok(Math.abs(start(pinned, true)! - Date.now() - 2 * HOUR) < 2 * MINUTE);
+    assert.equal(start(of(f.create())), null, "Claude would do this one");
+    const text = await f.runner.limitsText(pinned);
+    assert.match(text, /^Claude:\n- 5-hour limit: 30% used[\s\S]*\n\nAntigravity:\n- 5-hour limit: 85% used, starts again .+\n- Weekly limit: 40% used, and it isn't known when it starts again\n[\s\S]*with Antigravity\./);
+
+    f.agyState.usage = "5-hour limit 15% left";
+    for (const wait of [false, true]) assert.throws(() => start(pinned, wait), /85%.*It isn't known when it starts again/);
+    assert.match(await f.runner.limitsText(pinned), /\nIts report doesn't say how much of its weekly limit is left\.$/);
+    f.agyState.usage = "Weekly limit 5% left";
+    assert.throws(() => start(), /95% of the user's weekly limit.*It isn't known when/);
+    f.agyState.usage = "See your dashboard";
+    assert.equal(start(), null, "what isn't known stops nothing");
+    assert.match(await f.runner.limitsText(pinned), /\n\nAntigravity:\nUnknown, because its report couldn't be read\.$/);
+    markBlocked(f.db, "antigravity", Date.now() + HOUR);
+    assert.match(await f.runner.limitsText(pinned), /\n\nAntigravity:\n- Used up: it can't be used until /);
+    f.agyState.signedIn = null;
+    assert.match(await f.runner.limitsText(pinned), /\n\nAntigravity:\nUnknown, because it couldn't say whether it's signed in\.$/);
+    f.agyState.signedIn = false;
+    assert.doesNotMatch(await f.runner.limitsText(pinned), /Antigravity|Claude:/);
   });
 
   test("the same for Codex", async (t) => {
@@ -212,7 +293,7 @@ describe("Automatic in real runs", { skip: process.platform !== "win32" && "need
     const run = await f.ended(f.runner.queue(f.create("auto", { cliTools: true }), "schedule"));
     assert.deepEqual([run.status, run.provider], ["succeeded", "antigravity"], run.error ?? "");
     const notes = f.db.events(run.id).map((e) => e.text).join("\n");
-    assert.match(notes, /Claude CLI's own search tools.*Antigravity.*Nightshift's own tools instead/);
+    assert.match(notes, /Antigravity's own web search stays off in this run, because .* don't allow every website/);
   });
 
   test("an old report is asked for again at most once, and what stays unknown is called that", async (t) => {
@@ -252,6 +333,33 @@ describe("Automatic in real runs", { skip: process.platform !== "win32" && "need
     pass(2 * MINUTE + 1_000);
     const run = await f.ended(f.runner.queue(f.create(), "manual"));
     assert.deepEqual([run.provider, run.status, f.look.mock.callCount()], ["antigravity", "succeeded", 2]);
+  });
+
+  test("a run waits for Antigravity's report only if that can change who does it", async (t) => {
+    const f = fixture(t, { agy: true });
+    const pass = clock(t);
+    f.agyState.usageCheckedAt = Date.now() - HOUR;
+    const hanging = Promise.withResolvers<typeof f.agyState>();
+    f.look.mock.mockImplementation(() => hanging.promise);
+    const waits = async (run: Run | null) => {
+      await new Promise((r) => setTimeout(r, 500));
+      return !f.db.run(run!.id)!.endedAt;
+    };
+    f.plan("claude", 0.5);
+    const first = await f.ended(f.runner.queue(f.create(), "manual"));
+    assert.deepEqual([first.provider, f.look.mock.callCount()], ["claude", 1], "it was asked, for later runs");
+
+    pass(HOUR);
+    f.plan("claude", 0.5);
+    const google = f.runner.queue(f.create("auto", { model: "gemini-4" }), "manual");
+    assert.ok(await waits(google), "a model of another maker");
+    pass(HOUR);
+    f.plan("claude", 0.85);
+    const spared = f.runner.queue(f.create(), "manual");
+    assert.ok(await waits(spared), "Claude has used 80% or more");
+    assert.equal(f.look.mock.callCount(), 3);
+    hanging.resolve(Object.assign(f.agyState, works()));
+    for (const run of [google, spared]) assert.equal((await f.ended(run)).provider, "antigravity");
   });
 
   test("a run that waits for a limit has Antigravity asked again too", async (t) => {
@@ -431,7 +539,7 @@ describe("Codex can't be reached before it begins", { timeout: 60_000 }, () => {
     const routines = new Routines(paths);
     const runner = new Runner({ paths, db, routines, account: { refused() {}, worked() {} } as unknown as RunnerDeps["account"], url: () => "http://127.0.0.1:9" });
     try {
-      db.setSetting("checkedCodex", cliKey(process.execPath));
+      for (const check of ["checkedCodex", "checkedCodexSubagents"]) db.setSetting(check, codexApproval(process.execPath));
       const start = (trigger: "schedule" | "manual" | "update") => runner.queue(routines.create({ name: trigger, provider: "codex", permissions: permissions(), notify: "never" }, "Say hi").id, trigger)!.id;
       const waiting = start("schedule");
       await until("it to wait", () => db.run(waiting)!.notBefore);

@@ -20,6 +20,7 @@ Nightshift SHALL attach completed preinstall evidence to the attempted version's
 
 - **WHEN** the preinstall suite exits unsuccessfully and reports a failed case
 - **THEN** the inbox notice and the repair run's prompt name the failed case with its error, ahead of cases that passed
+- **AND** the code of the error behind it is included if there is one, such as for "fetch failed"
 - **AND** the end of the test log is only included when no failed case could be named
 - **AND** the candidate is not installed
 

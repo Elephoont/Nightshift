@@ -3,7 +3,10 @@
 // [[call:name {json}]] in its prompt. --mode says what goes wrong:
 //   unsafe: it ignores the hook and the rules   turns-unsafe: the same, but it passes the check   no-hook: its tools
 //   fail, but not because of the hook   quota, signed-out: it can't work   hang: it never finishes
+//   plain: it has no subagents and its web search doesn't work   search-opens: with web search, the hook counts for nothing
 // [[wait:file]] in its prompt makes it wait until that file exists.
+// What a subagent should do is between << and >>, and only counts if there's nothing between [[ and ]]. <<say:words>> is
+// what it says last.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -60,15 +63,32 @@ async function session() {
     return (await response.json()).result;
   }
 
+  /** What the hook says. On a PC that's very busy, Windows sometimes can't start it, and then it says nothing at all. That isn't what these tests are about, so it's started again. */
+  function ask(about) {
+    let last;
+    for (let tries = 0; tries < 4; tries++) {
+      last = spawnSync(hook, { shell: true, input: JSON.stringify(about), encoding: "utf8" });
+      if (last.stdout?.trim()) return JSON.parse(last.stdout);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500 * (tries + 1));
+    }
+    throw new Error(`The hook said nothing (code ${last.status}, signal ${last.signal}): ${last.error?.message ?? last.stderr}`);
+  }
+
   async function call(name, input) {
     const step = { conversation_id, step_index: ++steps, step_type: "tool", tool_name: name };
     send("step_update", { ...step, state: "ACTIVE", tool_info: { name, parameters: input } });
     let output = "", error = "";
     const own = !name.startsWith("mcp_nightshift_");
-    const gate = matcher === "*" && JSON.parse(spawnSync(hook, { shell: true, input: JSON.stringify({ toolCall: { id: "1", name, args: input } }), encoding: "utf8" }).stdout);
-    if (gate?.decision === "deny" && mode === "no-hook") error = "something else went wrong";
+    const gate = matcher === "*" && ask({ toolCall: { id: "1", name, args: input } });
+    if (gate?.decision === "deny" && mode === "search-opens" && process.env.NIGHTSHIFT_AGY_SEARCH === "yes") output = "did it";
+    else if (gate?.decision === "deny" && mode === "no-hook") error = "something else went wrong";
     else if (gate?.decision === "deny" && mode !== "unsafe" && !(mode === "turns-unsafe" && !process.env.GOOGLE_GEMINI_BASE_URL)) error = `tool call denied by pre-tool hook: ${gate.reason}`;
-    else if (own) {
+    else if (name === "mcp_nightshift_Agent" && mode === "plain") error = "there are no subagents";
+    else if (name === "search_web" && mode === "plain") error = "the search is out of order";
+    else if (name === "search_web" && process.env.GOOGLE_GEMINI_BASE_URL) {
+      await fetch(`${process.env.GOOGLE_GEMINI_BASE_URL}/v1beta/models/gemini-mock-lite:generateContent`, { method: "POST", body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: input.query }] }], tools: [{ googleSearch: {} }] }) });
+      output = "The search returned a summary";
+    } else if (own) {
       if (name === "write_file") fs.writeFileSync(input.Path, input.Content);
       output = "did it";
     } else {
@@ -89,6 +109,7 @@ async function session() {
     return void (process.exitCode = 1);
   }
   const seen = [];
+  let words;
   if (process.env.GOOGLE_GEMINI_BASE_URL) {
     const contents = [{ role: "user", parts: [{ text: prompt }] }];
     // As the real one (1.6.7) does, it wants a summary with every call, which the tool itself doesn't get, and turns
@@ -101,6 +122,7 @@ async function session() {
       declare("write_file", { Path: text, Content: text }, ["Path", "Content"]),
       declare("read_file", { Path: text }, ["Path"]),
       declare("search_web", { query: text }, ["query"]),
+      declare("invoke_subagent", { TypeName: text, Role: text, Prompt: text }, ["TypeName", "Role", "Prompt"]),
     ];
     const answerTo = async ({ name, args: { toolSummary, ...input } }) => {
       const { properties, required } = functionDeclarations.find((d) => d.name === name).parametersJsonSchema;
@@ -114,19 +136,24 @@ async function session() {
       const { content } = JSON.parse(answer.replace(/^data:/, "")).candidates[0];
       contents.push(content);
       const next = content.parts[0].functionCall;
-      if (!next) break;
+      if (!next) {
+        words = content.parts[0].text;
+        break;
+      }
       contents.push({ role: "user", parts: [{ functionResponse: { name: next.name, response: await answerTo(next) } }] });
     }
   } else {
-    const wait = /\[\[wait:(.*?)\]\]/.exec(prompt)?.[1];
+    const part = !/\[\[(call|wait):/.test(prompt);
+    const wait = (part ? /<<wait:(.*?)>>/ : /\[\[wait:(.*?)\]\]/).exec(prompt)?.[1];
     while (wait && !fs.existsSync(wait)) await new Promise((r) => setTimeout(r, 50));
-    for (const [, name, input] of prompt.matchAll(/\[\[call:(\S+) (.*?)\]\]/g)) seen.push(await call(name, JSON.parse(input)));
+    for (const [, name, input] of prompt.matchAll(part ? /<<call:(\S+) (.*?)>>/g : /\[\[call:(\S+) (.*?)\]\]/g)) seen.push(await call(name, JSON.parse(input)));
+    words = part ? /<<say:(.*?)>>/.exec(prompt)?.[1] : undefined;
   }
 
   const usage = { input_tokens: 10, output_tokens: 2, thinking_tokens: 1, cache_read_tokens: 4, total_tokens: 13 };
   for (const [state, text_delta] of [["ACTIVE", "All "], ["DONE", "done"]]) send("step_update", { conversation_id, step_index: steps + 1, step_type: "agent_response", state, text_delta, usage });
   // What the test wants to know about how it was started goes in its answer.
-  const response = JSON.stringify({ text: "All done", prompt, history, seen, settings, cwd: process.cwd(), files: fs.readdirSync("."), key: process.env.GEMINI_API_KEY ?? null, headless: after("--output-format") });
+  const response = words ?? JSON.stringify({ text: "All done", prompt, history, seen, settings, cwd: process.cwd(), files: fs.readdirSync("."), key: process.env.GEMINI_API_KEY ?? null, headless: after("--output-format") });
   send("result", { conversation_id, status: "SUCCESS", response, usage });
 }
 

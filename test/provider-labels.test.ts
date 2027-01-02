@@ -88,6 +88,38 @@ function component(name: string, bindings: Record<string, unknown>) {
   });
 }
 
+test("the board shows how hard an idea is, and saving the form only makes a rating yours if you changed it", async () => {
+  const DIFFICULTIES = { small: "Small", medium: "Medium", large: "Large" };
+  const shown = component("Difficulty", { DIFFICULTIES });
+  const rating = (more: object = {}) => JSON.stringify({ level: "small", by: "Planner", why: "One file.", ...more });
+  const raised = (level: string) => ({ raised: { level, why: "It failed.", by: "Nightshift" } });
+  assert.equal(shown({ rating: null }), null);
+  assert.match(shown({ rating: rating() }), /<b>Small<\/b> for an agent, rated by Planner: One file\./);
+  assert.doesNotMatch(shown({ rating: rating() }), /Counts as/);
+  assert.match(shown({ rating: rating({ by: null, ...raised("medium") }) }), /rated by you[\s\S]*Counts as <b>medium<\/b> from now on\. It failed\./);
+  assert.doesNotMatch(shown({ rating: rating({ level: "large", ...raised("medium") }) }), /Counts as/, "only if that's harder");
+
+  /** What the form sends if these are its values, and whether the box for a raised one is ticked. */
+  const sent = async (given: string | null, typed: object, picked = false) => {
+    let body: any;
+    let save: any;
+    const values: unknown[] = [];
+    component("IdeaForm", {
+      DIFFICULTIES, Field: "", Check: "", toast: () => {},
+      useState: (value: any) => [values.push(value) === 1 ? { ...value, ...typed } : values.length === 2 ? picked : value, () => {}],
+      act: async (_method: string, _path: string, what: unknown) => (body = what),
+      html: (parts: TemplateStringsArray, ...given: unknown[]) => (parts[0].startsWith("<form") && (save = given[0]), ""),
+    })({ idea: { id: 1, title: "T", about: "", routineId: null, rating: given }, routines: [], close: () => {} });
+    await save({ preventDefault() {} });
+    return JSON.parse(JSON.stringify({ rating: "left alone", ...Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined)) }));
+  };
+  assert.deepEqual(await sent(rating(), { title: "New" }), { title: "New", about: "", routineId: null, rating: "left alone" });
+  assert.deepEqual((await sent(rating(), { level: "large" })).rating, { level: "large", why: "One file." });
+  assert.equal((await sent(rating(), { level: "" })).rating, null);
+  assert.equal((await sent(null, {})).rating, "left alone");
+  assert.deepEqual((await sent(rating(raised("medium")), {}, true)).rating, { level: "small", why: "One file." });
+});
+
 test("run details only show a model with its recorded provider", () => {
   const run = { provider: "claude", model: "claude-model", status: "queued", toolCalls: 0, events: [] };
   let configured = "auto";

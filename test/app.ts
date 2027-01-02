@@ -3,7 +3,8 @@ import { type ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import { findClaude } from "../src/claude.ts";
 import { APP_ROOT } from "../src/config.ts";
-import { until } from "./helpers.ts";
+import { reach } from "../src/reach.ts";
+import { clues, until } from "./helpers.ts";
 
 /** The real program, or why the tests that need it are skipped. */
 export const claude = findClaude();
@@ -30,7 +31,11 @@ export async function startApp(data: string, model = "http://127.0.0.1:9", env: 
   });
   let output = "";
   child.stdout.on("data", (d) => (output += d));
-  child.stderr.on("data", (d) => (output += d));
+  let errors = "";
+  child.stderr.on("data", (d) => ((output += d), (errors = (errors + d).slice(-300))));
+  const clue = () => (errors.trim() ? `\nThe app's last errors: ${errors.trim()}` : "");
+  clues.add(clue);
+  child.once("exit", () => clues.delete(clue));
   const [, url, token] = await until("the app to start", () => {
     if (child.exitCode !== null) throw new Error(`The app exited with code ${child.exitCode}: ${output}`);
     return /(http:\/\/127\.0\.0\.1:\d+)\/\?token=(\w+)/.exec(output);
@@ -38,7 +43,7 @@ export async function startApp(data: string, model = "http://127.0.0.1:9", env: 
   const cookie = `nightshift=${token}`;
 
   const api: TestApp["api"] = async (method, route, body) => {
-    const response = await fetch(`${url}/api${route}`, {
+    const response = await reach(`${url}/api${route}`, {
       method,
       headers: { cookie, "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),

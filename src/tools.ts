@@ -1,5 +1,6 @@
 // The tools a running agent can call, served to it over MCP (JSON-RPC on HTTP).
 import { MODELS, type Wanted } from "./create.ts";
+import { DIFFICULTIES, MEANING } from "./difficulty.ts";
 import { APPROVE_TOOL } from "./policy.ts";
 import { parseQuestions } from "./questions.ts";
 import { ValidationError } from "./store/validate.ts";
@@ -32,9 +33,18 @@ export interface RunTools {
   /** Installs a new version of Nightshift, or asks the user to. Missing unless this routine may do that. */
   update?(notes: string): string;
   /** Starts another routine, now or once the 5-hour limit starts again. Missing unless this routine may start any. */
-  start?(name: string, note: string, wait: boolean): string;
+  start?(name: string, note: string, wait: boolean, about: StartedFor): string;
+  /** Has its task count as harder from the next try on. Missing if it has no rating that can be raised. */
+  raise?(difficulty: string, why: string): string;
   /** How much of your plan is used. */
-  plan?(): string;
+  plan?(): string | Promise<string>;
+}
+
+/** What an agent says about the work that it starts a routine for. All of it can be left out. */
+export interface StartedFor {
+  idea: number | null;
+  difficulty: string | null;
+  why: string | null;
 }
 
 /** Answers a permission prompt. */
@@ -43,6 +53,8 @@ export type Gate = (args: unknown) => Promise<string>;
 /** For a program that doesn't ask by itself: every call goes through here, also of the tools below. */
 export interface Hands {
   tools: Omit<Tool, "run">[];
+  /** The only ones of the tools below that are on offer. All of them if it's left out. */
+  only?: string[];
   /** Asks, and only then does it. "own" runs one of the tools below. */
   call(name: string, args: unknown, own: () => Promise<string>): Promise<{ ok: boolean; text: string }>;
 }
@@ -163,16 +175,25 @@ const START_TOOLS = [
         name: text("The routine's name."),
         note: text("Why you're starting it and what you'd like it to do. It sees this and nothing else from you."),
         wait_for_limit: { type: "boolean", description: "True to start it when the user's 5-hour limit starts again, instead of now." },
+        idea: { type: "integer", description: "The number of the idea on the user's board that this is about, if it is. Its difficulty counts then." },
+        difficulty: { type: "string", enum: DIFFICULTIES, description: `How hard what you ask for is for a coding agent, not for a person. It helps to choose who does it, and a rating of the user's goes before yours. ${MEANING}` },
+        difficulty_why: text("Why it has that difficulty, in a sentence. Needed with a difficulty."),
       },
       required: ["name", "note"],
     },
   },
   {
     name: "plan_limits",
-    description: "How much of the 5-hour and weekly limits of the user's Claude plan is used, and when they start again. Also of Codex, if they use that.",
+    description: "How much of the 5-hour and weekly limits of the user's Claude plan is used, and when they start again. Also of Codex and Antigravity, if they use those.",
     inputSchema: { type: "object", properties: {} },
   },
 ];
+
+const RAISE = {
+  name: "raise_difficulty",
+  description: "Say that your task turns out harder for a coding agent than it was rated. This run goes on as it is, and the next try for it may be done by another provider.",
+  inputSchema: { type: "object", properties: { difficulty: { type: "string", enum: DIFFICULTIES.slice(1), description: MEANING }, why: text("What makes it harder, in a sentence.") }, required: ["difficulty", "why"] },
+};
 
 const APPROVE = {
   name: APPROVE_TOOL,
@@ -222,7 +243,8 @@ async function callTool(name: string, args: any, run: RunTools): Promise<string>
   if (name === "ask_user" && run.ask) return run.ask(parseQuestions(args?.questions));
   if (name === "message_user" && run.message) return run.message(required(args, "title"), required(args, "message"));
   if (name === "install_update" && run.update) return run.update(required(args, "notes"));
-  if (name === "start_routine" && run.start) return run.start(required(args, "name"), required(args, "note"), args.wait_for_limit === true);
+  if (name === "start_routine" && run.start) return run.start(required(args, "name"), required(args, "note"), args.wait_for_limit === true, { idea: args.idea === undefined || args.idea === null ? null : whole(args, "idea", null, Number.MAX_SAFE_INTEGER), difficulty: optional(args, "difficulty"), why: optional(args, "difficulty_why") });
+  if (name === "raise_difficulty" && run.raise) return run.raise(required(args, "difficulty"), required(args, "why"));
   if (name === "plan_limits" && run.plan) return run.plan();
   throw new ValidationError([`There's no tool called "${name}".`]);
 }
@@ -244,8 +266,11 @@ export async function handleMcp(message: any, run: RunTools, gate?: Gate, hands?
     case "tools/list":
       return reply({
         tools: [
-          ...(hands?.tools ?? []), ...TOOLS, ...run.connected.map(({ run: _, ...tool }) => tool),
-          ...(run.create ? CREATE_TOOLS : []), ...(run.ask ? [ASK] : []), ...(run.message ? [MESSAGE] : []), ...(run.update ? [UPDATE] : []), ...(run.start ? START_TOOLS : []), ...(gate ? [APPROVE] : []),
+          ...(hands?.tools ?? []),
+          ...[
+            ...TOOLS, ...run.connected.map(({ run: _, ...tool }) => tool),
+            ...(run.create ? CREATE_TOOLS : []), ...(run.ask ? [ASK] : []), ...(run.message ? [MESSAGE] : []), ...(run.update ? [UPDATE] : []), ...(run.start ? START_TOOLS : []), ...(run.raise ? [RAISE] : []),...(gate ? [APPROVE] : []),
+          ].filter((tool) => !hands?.only || hands.only.includes(tool.name)),
         ],
       });
     case "tools/call":

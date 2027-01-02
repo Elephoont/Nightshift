@@ -385,17 +385,34 @@ const IDEA = { suggested: ["Needs your approval", "waiting"], open: ["Open", ""]
 const BOARD = [["suggested", "Waiting for your approval"], ["taken", "Taken"], ["open", "Open"], ["done", "Done"], ["dropped", "Dropped"]];
 const seesBoard = (r) => !!r.connections?.includes("ideas");
 
-/** For a new idea, or to change the words of one that's there. */
+const DIFFICULTIES = { small: "Small", medium: "Medium", large: "Large" };
+
+/** How hard an idea is for an agent, who said so, and why. */
+function Difficulty({ rating }) {
+  if (!rating) return null;
+  const { level, by, why, raised } = JSON.parse(rating);
+  const levels = Object.keys(DIFFICULTIES);
+  const harder = raised && levels.indexOf(raised.level) > levels.indexOf(level);
+  return html`<div class="small"><b>${DIFFICULTIES[level]}</b> for an agent, rated by ${by ?? "you"}${why ? `: ${why}` : ""}</div>
+    ${harder && html`<div class="small">Counts as <b>${raised.level}</b> from now on. ${raised.why}${by === null ? " To change that, edit your rating." : ""}</div>`}`;
+}
+
+/** For a new idea, or to change the words or the rating of one that's there. */
 function IdeaForm({ idea, routines, close }) {
-  const blank = { title: idea?.title ?? "", about: idea?.about ?? "", routineId: idea?.routineId ?? "" };
+  const was = idea?.rating ? JSON.parse(idea.rating) : null;
+  const blank = { title: idea?.title ?? "", about: idea?.about ?? "", routineId: idea?.routineId ?? "", level: was?.level ?? "", why: was?.why ?? "" };
   const [f, setF] = useState(blank);
+  const [picked, setPicked] = useState(false);
   const [busy, setBusy] = useState(false);
   const typed = (key) => (e) => setF({ ...f, [key]: e.target.value });
   const save = async (e) => {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
-    const saved = await act(idea ? "PUT" : "POST", idea ? `/ideas/${idea.id}` : "/ideas", { ...f, routineId: f.routineId || null });
+    const { level, why, routineId, ...words } = f;
+    // Left alone, an agent's rating stays the agent's.
+    const rating = level === blank.level && why === blank.why && !picked ? undefined : level ? { level, why } : null;
+    const saved = await act(idea ? "PUT" : "POST", idea ? `/ideas/${idea.id}` : "/ideas", { ...words, routineId: routineId || null, rating });
     setBusy(false);
     if (!saved) return;
     if (idea) return close();
@@ -407,6 +424,9 @@ function IdeaForm({ idea, routines, close }) {
     <${Field} label="Idea"><input value=${f.title} maxlength="200" placeholder="What should be done some day" onInput=${typed("title")} /><//>
     <${Field} label="Description"><textarea rows="3" maxlength="5000" value=${f.about} placeholder="What a routine needs to know to do it" onInput=${typed("about")}></textarea><//>
     <${Field} label="For"><select value=${f.routineId} onChange=${typed("routineId")}><option value="">Any routine it fits</option>${f.routineId && !choices.some((r) => r.id === f.routineId) && html`<option value=${f.routineId}>A routine that's gone</option>`}${choices.map((r) => html`<option key=${r.id} value=${r.id}>${r.name}</option>`)}</select><//>
+    <${Field} label="Difficulty for an agent" hint="Automatic goes by this when a routine is started for the idea. Small tasks can go to Antigravity first, and large ones stay with Claude or Codex while those can work. Your rating goes before an agent's."><select value=${f.level} onChange=${typed("level")}><option value="">Not rated</option>${Object.entries(DIFFICULTIES).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}</select><//>
+    ${f.level && html`<${Field} label="Why (optional)"><input value=${f.why} maxlength="300" onInput=${typed("why")} /><//>`}
+    ${was?.raised && html`<${Check} checked=${picked} set=${setPicked} label="Use this rating as it is" hint=${`A run found it harder since, so it counts as ${was.raised.level} until you say otherwise.`} />`}
     <div class="row"><button class="main" type="submit" disabled=${busy || !f.title.trim()}>${idea ? "Save" : "Add idea"}</button>${idea && html`<button type="button" onClick=${close}>Cancel</button>`}</div>
   </form>`;
 }
@@ -431,6 +451,7 @@ function IdeaCard({ idea, routines }) {
       <div class="title">${idea.title}</div>
       <div class="small soft">${idea.byName ? html`Suggested by <a href="#/runs/${idea.byRun}">${idea.byName}</a>` : "Added by you"}, ${when(idea.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}${idea.routineId ? `. Only for ${target?.name ?? "a routine that's gone"}` : ""}</div>
       ${idea.runId && (idea.status === "taken" || idea.status === "done") && html`<div class="small">${idea.status === "done" ? "Done by" : "Taken by"} ${idea.takenName}. <a href="#/runs/${idea.runId}">See the run</a></div>`}
+      <${Difficulty} rating=${idea.rating} />
     </div><span class="status ${tone}">${label}</span></div>
     ${idea.about && html`<${Markdown} text=${idea.about} />`}
     ${idea.note && html`<h4>${idea.status === "done" ? "What it did" : "What the last routine that had it wrote"}</h4><${Markdown} text=${idea.note} />`}
@@ -580,7 +601,7 @@ const RulesSummary = ({ r, r: { permissions: p } }) => html`<div class="card">
   <${MatchRules} title="Websites" other="Any other website" rules=${p.sites} otherwise=${p.otherSites} />
   ${r.connections.length ? html`<p class="small">Can also use: ${connections.filter((c) => r.connections.includes(c.id)).map((c) => c.label.replace(/^[A-Z]/, (l) => l.toLowerCase())).join(", ")}.</p>` : null}
   ${r.connections.includes("github-manage") && r.githubManageRepo ? html`<p class="small">GitHub repository <code>${r.githubManageRepo}</code></p>` : null}
-  ${r.cliTools ? html`<p class="small">Claude's own search tools: on (Grep, Glob, and WebSearch where website rules allow). Only counts on Claude.</p>` : null}
+  ${r.cliTools ? html`<p class="small">The CLI's own search tools: on. On Claude that's Grep, Glob, and WebSearch where website rules allow. On Codex and Antigravity it's web search, if every website is allowed.</p>` : null}
   ${r.folder !== "sandbox" && canChange(p) ? html`<p class="small">Its changes: ${CHANGES[r.changes][0].replace(/^[A-Z]/, (l) => l.toLowerCase())}.</p>` : null}
   <p class="small">Can create other routines: ${CREATING[r.createRoutines].toLowerCase().replace(" i ", " you ")}.</p>
   ${r.updates !== "refuse" ? html`<p class="small">Can update Nightshift itself: ${{ ask: "yes, but you approve each update", allow: "yes, without asking you" }[r.updates]}.</p>` : null}
@@ -791,7 +812,7 @@ function RoutineForm({ id, initial, state, draft }) {
         ${state.connections.map(({ id: key, label, hint }) => html`<${Check} checked=${f.connections.includes(key)} set=${(on) => set({ connections: on ? [...f.connections, key] : f.connections.filter((s) => s !== key) })} label=${label} hint=${hint} />`)}
         ${f.connections.includes("github-manage") && html`<${Field} label="GitHub repository" hint="Enter owner/repository. This connection also needs GitHub repository management enabled in Settings."><input ...${text("githubManageRepo")} placeholder="owner/repository" /><//>`}
         <p style=${{ margin: "18px 0 4px" }}>The CLI's own tools</p>
-        <${Check} checked=${f.cliTools} set=${(cliTools) => set({ cliTools })} label="Let Claude runs use Grep, Glob and WebSearch" hint=${html`Adds Claude Code's built-in search alongside Nightshift's own, still checked by your rules and logged. Searches are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let it read, or a link to one.<br />WebSearch sends search words to Anthropic, counts toward your Claude plan, and follows your website rules (Any other website must be allowed or ask me, or pass matching allowed_domains).<br />Only counts on Claude for now. Automatic runs that go to another provider use Nightshift's own tools instead and say so in the log.`} />
+        <${Check} checked=${f.cliTools} set=${(cliTools) => set({ cliTools })} label="Let runs use the search tools of Claude, Codex and Antigravity" hint=${html`<strong>On Claude:</strong> adds Grep, Glob and WebSearch alongside Nightshift's own search, still checked by your rules and logged. Searches are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let it read, or a link to one, and for large folders, such as many projects with node_modules. Nightshift's own search works there.<br />WebSearch sends search words to Anthropic, counts toward your Claude plan, and follows your website rules (Any other website must be allowed or ask me, or pass matching allowed_domains).<br /><strong>On Codex:</strong> adds its web search, but only if your rules allow every website without exceptions, because Codex doesn't ask before it searches. Search words go to OpenAI. Each search is logged and counts as a tool call. Codex's own shell and file editing stay off.<br /><strong>On Antigravity:</strong> the same as on Codex, but search words go to Google. Its own tools for files, commands and web pages stay off.<br /><strong>On Gemini:</strong> changes nothing. It uses Nightshift's own tools, and the log says so.`} />
         <div style=${{ marginTop: "18px" }}><${Field} label="Can it create other routines?" hint="They work in the same folder and never get more access than this one has."><select value=${f.createRoutines} onChange=${(e) => set({ createRoutines: e.target.value })}>${Object.entries(CREATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//></div>
         <${Field} label="Can it update Nightshift itself?" hint="It installs what's in Nightshift's source folder, so give it a rule that lets it change files there. Routines it creates can't do this."><select value=${f.updates} onChange=${(e) => set({ updates: e.target.value })}>${Object.entries(UPDATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
         ${f.updates === "allow" && html`<div class="note">This gives it full control. New code runs with everything your Windows account can do, and it can change Nightshift's own rules, also the ones on this page. Nightshift runs the tests first and goes back if the new version doesn't start, but it can't notice every mistake.</div>`}
@@ -1019,7 +1040,7 @@ function CodexAccount({ codex }) {
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
     <${PlanCard} plan=${codex.plan} provider="codex" />
-    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic chooses between Claude, Codex and signed-in Antigravity each time a run starts, by the kind of work and how much of their limits is left. Claude goes first if there's little between them, and the others take over before it runs out. The paid Gemini API is only used if you allow that below and none of them can work. The log of each run says who was chosen and why."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic chooses between Claude, Codex and signed-in Antigravity each time a run starts, out of those that can work. Claude goes first while less than 80% of its tightest limit is used. From then on, or if that isn't known, it goes by the kind of work and how much each has left. A routine with a model of another maker goes by that from the start. The paid Gemini API is only used if you allow that below and none of them can work. The log of each run says who was chosen and why."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
     ${codex.provider === "codex" && a.signedIn === false && html`<div class="note bad">Routines can't run on Codex until you've signed in.</div>`}
     <${ModelField} id="codex-models" value=${model} set=${setModel} models=${a.models} blank="Codex's own default" hint="For runs on Codex." />
     <button class="main" onClick=${async () => (await save({ codexModel: model })) && toast("Saved.")}>Save model</button>`;
@@ -1260,7 +1281,7 @@ function AntigravityAccount({ antigravity: s, chosen }) {
       </div>
       <${ModelField} id="antigravity-models" value=${model} set=${setModel} models=${a.models} blank="Antigravity's own default" hint="For runs on Antigravity. A routine's own model only counts there if it starts with gemini-." />
       <button class="main" onClick=${async () => (await act("PUT", "/antigravity", { model })) && toast("Saved.")}>Save model</button>
-      <p class="small soft">Pick Antigravity directly, or let Automatic use it when it has more room than Claude and Codex or they can't work. Automatic goes by the report above and asks for a new one when it's older than 10 minutes. If the report can't be read, Antigravity's room counts as unknown. Plan left over still needs a provider that reports comparable quota windows. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
+      <p class="small soft">Pick Antigravity directly, or let Automatic use it when Claude has used 80% or more of a limit and Antigravity has more room, or when Claude and Codex can't work. Automatic goes by the report above and asks for a new one when it's older than 10 minutes. If the report can't be read, Antigravity's room counts as unknown. Plan left over still needs a provider that reports comparable quota windows. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
 }
 
 function GeminiAccount({ g }) {

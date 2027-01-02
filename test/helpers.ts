@@ -26,6 +26,9 @@ export const EDIT: Partial<Permissions> = { ownFolder: only("allow", "allow") };
 export const ASK: Partial<Permissions> = { ownFolder: only("allow", "ask"), elsewhere: only("ask", "ask"), otherCommands: "ask", otherSites: "ask" };
 export const allowing = (...matches: string[]): MatchRule[] => matches.map((match) => ({ match, answer: "allow" }));
 
+/** What may explain why something didn't happen, such as an error that the app printed. */
+export const clues = new Set<() => string>();
+
 /**
  * Waits for something that should happen. The time only ends a test that hangs, and says nothing about how fast
  * the app is: all test files run at once, each with several Claude programs, so on a busy PC a run that normally
@@ -36,7 +39,7 @@ export async function until<T>(what: string | (() => string), check: () => T | P
   for (;;) {
     const value = await check();
     if (value) return value as NonNullable<T>;
-    if (Date.now() > end) throw new Error(`Timed out waiting for ${typeof what === "string" ? what : what()}`);
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${typeof what === "string" ? what : what()}${[...clues].map((clue) => clue()).join("")}`);
     await new Promise((r) => setTimeout(r, 50));
   }
 }

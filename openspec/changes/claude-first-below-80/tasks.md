@@ -1,0 +1,8 @@
+- [x] Put Claude first below 80% used, and say in the log which rule decided.
+- [x] Name the limit that Antigravity's report lacks, and show the start of that report in the detail.
+- [x] Count Antigravity's known limits when a routine wants to start another one, and show them to agents.
+- [x] Update the README, the texts in Settings and the main spec.
+- [x] Cover it with unit tests and runner tests.
+- [ ] Find out why Antigravity's report once lacked its 5-hour limit.
+- [ ] Verify the full preinstall and restart of 1.18.46.
+- [ ] Move this folder to the archive.

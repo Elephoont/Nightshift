@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { abilities, alwaysAllow, commandWords, decide, type PolicyContext, readOnly } from "../src/policy.ts";
+import { abilities, alwaysAllow, commandWords, decide, describe, type PolicyContext, readOnly } from "../src/policy.ts";
 import { globToRegExp, search } from "../src/search.ts";
 import type { Answer, FileRule, Permissions } from "../src/types.ts";
 import { allowing, ASK, EDIT, only, permissions, tempDir } from "./helpers.ts";
@@ -402,6 +402,23 @@ test("file name patterns", () => {
   const fits = (glob: string, name: string) => globToRegExp(glob).test(name);
   for (const [glob, name] of [["*.ts", "a.ts"], ["src/**/*.ts", "src/x/y/a.ts"], ["src/**/*.ts", "src/a.ts"], ["*.{ts,js}", "a.js"], ["{a*,b?}.txt", "abc.txt"], ["{a}.txt", "{a}.txt"], ["a+(b).txt", "a+(b).txt"]]) assert.ok(fits(glob, name), `${glob} ${name}`);
   for (const [glob, name] of [["*.ts", "a.tsx"], ["*.ts", "x/a.ts"], ["*.{ts,js}", "a.css"], ["{a*,b?}.txt", "b.txt"], ["a.txt", "axtxt"]]) assert.ok(!fits(glob, name), `${glob} ${name}`);
+});
+
+test("a folder that's too large for Claude's own search is refused in a full sentence, and the prompt says so up front", (t) => {
+  const large = path.join(root, "large-search");
+  fs.mkdirSync(large);
+  fs.writeFileSync(path.join(large, "a.txt"), "x");
+  const c = ctx(ANYTHING, { cliTools: true });
+  let now = 0;
+  const clock = t.mock.method(Date, "now", () => (now += 1_000)); // as if every look took a second
+  const { action, reason } = decide({ tool: "Grep", input: { pattern: "x", path: large } }, c);
+  clock.mock.restore();
+  assert.deepEqual([action, reason], ["refuse", `${large} is too large to check every file in it against your rules. Search a smaller folder, or use \`mcp__nightshift__search_files\` instead`]);
+
+  for (const otherSites of ["allow", "refuse"] as const) {
+    assert.match(describe({ ...c, permissions: permissions({ otherSites }) }), /are refused for .*large folders, such as a project with `node_modules`/);
+  }
+  assert.doesNotMatch(describe(ctx(ANYTHING)), /node_modules|`Grep`/);
 });
 
 test("native Claude search tools respect read rules, protected places, links, name rules and website rules", () => {

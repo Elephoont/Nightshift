@@ -10,6 +10,7 @@ import { bar, boardOn, boardText, waitLine } from "./board.ts";
 import { type ChatChannel, chatChannel, chatText, inApp, splitAnswer, threadName } from "./chat.ts";
 import { accessOf, checkCall, isAdministrator, type SentFile, type ServerAccess, type ServerCall } from "./guild.ts";
 import { IDEAS, readIdea, saveIdea } from "./ideas.ts";
+import { inWords, reach } from "./reach.ts";
 import type { Runner } from "./runner.ts";
 import type { Secrets } from "./secrets.ts";
 import { describe } from "./policy.ts";
@@ -294,7 +295,7 @@ export class Discord implements ServerAccess {
         sent = JSON.stringify(body);
         headers["content-type"] = "application/json";
       }
-      const response = await fetch(`${this.#base}${path}`, { method, headers, body: sent, signal: AbortSignal.timeout(file && "data" in file ? 180_000 : 30_000) });
+      const response = await reach(`${this.#base}${path}`, { method, headers, body: sent, signal: AbortSignal.timeout(file && "data" in file ? 180_000 : 30_000) });
       const json: any = response.status === 204 ? null : await response.json().catch(() => null);
       if (response.ok) return json;
       if (response.status === 429 && left > 0) {
@@ -445,8 +446,9 @@ export class Discord implements ServerAccess {
   #trouble(e: Error): void {
     if (e instanceof ValidationError) return void this.#send({ text: e.message }).catch(() => {});
     // It tries again at every change, and the log doesn't get better from the same line each time.
-    if (e.message !== this.#lastTrouble) console.error("Discord:", e.message);
-    this.#lastTrouble = e.message;
+    const said = inWords(e);
+    if (said !== this.#lastTrouble) console.error("Discord:", said);
+    this.#lastTrouble = said;
   }
 
   // Your server
@@ -846,7 +848,7 @@ export class Discord implements ServerAccess {
 
   /** Says there that something didn't work, or else in your direct messages. */
   async #chatTrouble(e: Error, channel: string): Promise<void> {
-    if (!(e instanceof ValidationError)) console.error("Discord:", e.message);
+    if (!(e instanceof ValidationError)) console.error("Discord:", inWords(e));
     const text = e instanceof ValidationError ? e.message : "That didn't work. Nightshift's log says why.";
     await this.#put(channel, { text }).catch(() => this.#send({ text: `<#${channel}>: ${text}` })).catch((e) => this.#trouble(e));
   }
@@ -960,7 +962,7 @@ export class Discord implements ServerAccess {
     try {
       post = await this.#do(String(d.data?.name), ["routine", "run", "request", "name", "idea", "switch"].map(given).find(Boolean), given("note"));
     } catch (e) {
-      if (!(e instanceof ValidationError)) console.error("Discord:", (e as Error).message);
+      if (!(e instanceof ValidationError)) console.error("Discord:", inWords(e));
       post = { text: e instanceof ValidationError ? e.message : "That didn't work. Nightshift's log says why." };
     }
     const body = this.#body(post);

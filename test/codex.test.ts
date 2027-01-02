@@ -11,7 +11,7 @@ import { type MockOpenAi, startMockOpenAi } from "./mock-openai.ts";
 import { ClaudeTrouble } from "../src/claude.ts";
 import { CodexAccount, codexTrouble, findCodex, ranByItself, readCodexPlan } from "../src/codex.ts";
 import { handTools, isPrivate, pageText, useHand } from "../src/hands.ts";
-import { cliKey, probeCodex } from "../src/probe.ts";
+import { codexApproval, probeCodex } from "../src/probe.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { Scheduler } from "../src/scheduler.ts";
 import { createServer, type ServerDeps } from "../src/server.ts";
@@ -23,12 +23,12 @@ import { Reader } from "../src/store/validate.ts";
 
 const hour = 3_600_000;
 
-test("automatic picks whoever has more of its tightest limit left", () => {
+test("automatic picks whoever has more of its tightest limit left once Claude has used 80%", () => {
   const at = (...used: number[]): Standing => ({ ready: true, plan: { blockedUntil: null, windows: used.map((u, i) => ({ name: `w${i}`, used: u, resetsAt: 1 })) } });
   const full: Standing = { ready: true, plan: { blockedUntil: 1, windows: [] } };
   const out = (s: Standing): Standing => ({ ...s, ready: false });
   for (const [claude, codex, wanted] of [
-    [at(0.5), at(0.2), "codex"], [at(0.2), at(0.5), "claude"],
+    [at(0.85), at(0.2), "codex"], [at(0.5), at(0.2), "claude"], [at(0.2), at(0.5), "claude"],
     [at(0.1, 0.9), at(0.5, 0.5), "codex"], // the weekly limit is what counts here
     [at(0.3), at(0.3), "claude"], [at(0.9), { ready: true, plan: null }, "codex"],
     [full, at(0.99), "codex"], [at(0.99), full, "claude"],
@@ -330,7 +330,7 @@ test("withdrawn Automatic spare quota leaves the next scheduler tick eligible", 
   try {
     await listening.promise;
     db.setSetting("cleaned", String(now));
-    db.setSetting("checkedCodex", cliKey(exe!));
+    for (const check of ["checkedCodex", "checkedCodexSubagents"]) db.setSetting(check, codexApproval(exe!));
     db.setSetting("providers", JSON.stringify({ codexModel: "gpt-mock" }));
     const { id } = routines.create({
       name: "Spare Codex", provider: "auto", spare: { gapHours: 10 }, permissions: permissions(),
@@ -405,7 +405,7 @@ test("Automatic dispatch uses Codex when it becomes ready during a Claude quota 
   server.once("error", listening.reject);
   try {
     await listening.promise;
-    db.setSetting("checkedCodex", cliKey(exe!));
+    for (const check of ["checkedCodex", "checkedCodexSubagents"]) db.setSetting(check, codexApproval(exe!));
     db.setSetting("providers", JSON.stringify({ codexModel: "gpt-mock" }));
     const claudeReset = Date.now() + hour;
     markBlocked(db, "claude", claudeReset);

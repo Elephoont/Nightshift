@@ -461,11 +461,16 @@ describe("Discord", { skip, timeout: 420_000 }, () => {
   });
 
   test("picks up again after losing the connection", async () => {
+    const limits = () => discord.sent.filter((m) => m.content.includes("tokens today")).length;
+    const [before, hellos] = [limits(), discord.hellos.length];
     discord.drop();
-    await until("it to come back", () => discord.hellos.at(-1).op === 6);
+    discord.say("limits"); // while it's away
+    await until("it to come back", () => discord.hellos.slice(hellos).some((h) => h.op === 6));
+    await until("what it missed", () => limits() > before);
     await online();
     discord.say("status");
     await message("the status", (m) => m.content.startsWith("Nothing is running.\n\nLast:"));
+    assert.equal(limits(), before + 1, "once, not twice");
     await app.api("PUT", "/discord/token", { token: "" });
     assert.equal((await state()).status, "off");
     await until("it to leave", () => !discord.online);

@@ -8,13 +8,13 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Design and plans](../PLAN.md) | Why Nightshift works the way it does, and where to add things |
 | [Changes](changelog.md) | What changed in recent versions |
 | [Antigravity quota](../openspec/specs/antigravity-quota/spec.md) | OpenSpec: how the quota report is shown and cleared |
-| [Automatic routing](../openspec/specs/automatic-routing/spec.md) | OpenSpec: how **Automatic** chooses by kind of work and what's left of each plan, when it can use the paid Gemini API, and when it waits |
+| [Automatic routing](../openspec/specs/automatic-routing/spec.md) | OpenSpec: when **Automatic** puts Claude first, how it otherwise chooses by kind of work and what's left of each plan, what a task's difficulty rating changes, when it can use the paid Gemini API, and when it waits |
 | [Command rules](../openspec/specs/command-rules/spec.md) | OpenSpec: how quotes and git's own options count for the rules that allow, ask or refuse a command |
-| [Native CLI tools](../openspec/specs/native-cli-tools/spec.md) | OpenSpec: how a routine's runs on Claude can use Claude Code's own file and web search, and when such a search is refused |
+| [Native CLI tools](../openspec/specs/native-cli-tools/spec.md) | OpenSpec: how a routine's runs on Claude can use Claude Code's own file and web search, when such a search is refused, and when runs on Codex or Antigravity get the web search of that program |
 | [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, and when a run that should fix a failed update is tried again or ends |
 | [Release publishing](../openspec/specs/release-publishing/spec.md) | OpenSpec: what has to be right before a tested version is published on GitHub, how an interrupted one goes on, and how updates from releases are turned on |
 | [Run waits](../openspec/specs/run-waits/spec.md) | OpenSpec: what happens to open approvals and questions when a run ends, how answers and notes reach a run that carries on, when an **Automatic** run that waits for a usage limit can start on another provider, how a waiting run is started early, and how Nightshift tells why it waits |
-| [Subagents](../openspec/specs/subagents/spec.md) | OpenSpec: what subagents of a run on Claude may do, how they count towards its limits, and how a version of the Claude CLI is checked before it gets them |
+| [Subagents](../openspec/specs/subagents/spec.md) | OpenSpec: what subagents of a run on Claude, Codex or Antigravity may do, how they count towards its limits, and how a version of the Claude CLI, Codex or Antigravity is checked before it gets them |
 
 ## Find it in the README
 
@@ -24,6 +24,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - Who does the work: [Claude](../README.md#your-claude-plan), [Codex](../README.md#codex-next-to-claude), [Antigravity](../README.md#antigravity-on-your-google-plan) or [Gemini](../README.md#gemini-with-a-google-api-key)
 - [What starts a routine](../README.md#what-starts-a-routine)
 - [Runs that wait](../README.md#runs-that-wait)
+- [Ideas and how hard they are](../README.md#ideas)
 - [Let a routine manage a GitHub repository](../README.md#let-a-routine-manage-a-repository)
 - [Publish a version of Nightshift](../README.md#publish-a-version-of-nightshift)
 - [Routines that start other routines](../README.md#routines-that-start-other-routines)

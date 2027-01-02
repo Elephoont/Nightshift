@@ -3,7 +3,10 @@
 // Codex doesn't ask before every tool call, so its own tools can't be held to your rules. That's why they're all
 // switched off, and it gets Nightshift's instead (see hands.ts), which do ask, every time. What's left of Codex's
 // own can't get at anything: it's read-only, never asks to be let out, and works in an empty folder. If it uses a
-// tool of its own all the same, the run is stopped.
+// tool of its own all the same, the run is stopped. The one exception is its web search, which a routine only gets
+// if you've turned that on and allow it every website.
+//
+// Its own subagents are switched off too. A subagent is another Codex instead (see subagents.ts).
 //
 // It's your own, unmodified program. Its sign-in, settings and conversations for Nightshift are in a folder of
 // their own, so your Codex settings, tool servers and hooks don't count here and nothing of yours is changed.
@@ -13,10 +16,12 @@ import { homedir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { type AgentEvents, type AgentProcess, type AgentRequest, ClaudeTrouble, killTree, type Tokens } from "./claude.ts";
-import { HANDS, handTools, plainEnvironment, useHand } from "./hands.ts";
-import { MCP_SERVER } from "./policy.ts";
+import { AGENT_HAND, HANDS, handTools, plainEnvironment, useHand } from "./hands.ts";
+import { AGENT_TOOL, MCP_SERVER, SUBAGENT_TOOLS } from "./policy.ts";
 import { Refusal } from "./providers.ts";
 import { ValidationError } from "./store/validate.ts";
+import { Crew, type LetIn, NO_TOKENS } from "./subagents.ts";
+import type { Hands } from "./tools.ts";
 import type { Plan } from "./types.ts";
 
 export const CODEX_MISSING = "Codex isn't on this PC. Install the Codex CLI or OpenAI's extension for VS Code, then sign in under Settings. If it's somewhere unusual, set NIGHTSHIFT_CODEX to the full path of codex.exe.";
@@ -60,11 +65,11 @@ const OFF = [
 const quote = (text: string) => JSON.stringify(text);
 
 /** "pretend" is the address of a pretend OpenAI, for the tests and the check in probe.ts. */
-function settings(mcp: string | null, pretend: string | undefined): string[] {
+function settings(mcp: string | null, pretend: string | undefined, webSearch = false): string[] {
   const at = `mcp_servers.${MCP_SERVER}`;
   return [
     ...OFF.map((f) => `features.${f}=false`),
-    'approval_policy="never"', 'sandbox_mode="read-only"', 'web_search="disabled"', "agents.enabled=false",
+    'approval_policy="never"', 'sandbox_mode="read-only"', `web_search="${webSearch ? "live" : "disabled"}"`, "agents.enabled=false",
     "project_doc_max_bytes=0", "skills.include_instructions=false", "skills.bundled.enabled=false",
     "analytics.enabled=false", "feedback.enabled=false", "check_for_update_on_startup=false",
     ...(mcp
@@ -97,9 +102,9 @@ interface Server {
   stop(): Promise<void>;
 }
 
-function startServer(o: { exe: string; home: string; cwd: string; mcp?: { url: string; token: string }; pretend?: string; heard?(method: string, params: any): void }): Server {
+function startServer(o: { exe: string; home: string; cwd: string; mcp?: { url: string; token: string }; pretend?: string; webSearch?: boolean; heard?(method: string, params: any): void }): Server {
   fs.mkdirSync(o.home, { recursive: true });
-  const child = spawn(o.exe, [...settings(o.mcp?.url ?? null, o.pretend), "app-server"], {
+  const child = spawn(o.exe, [...settings(o.mcp?.url ?? null, o.pretend, o.webSearch), "app-server"], {
     cwd: o.cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     env: { ...plainEnvironment(), CODEX_HOME: o.home, ...(o.mcp && { NIGHTSHIFT_RUN: o.mcp.token }) },
   });
@@ -195,13 +200,17 @@ export interface CodexRequest extends AgentRequest {
   /** The folder with Codex's sign-in, settings and conversations for Nightshift. */
   codexHome: string;
   pretend?: string;
+  /** Also offer Codex's own web search. It doesn't ask, so only where every website is allowed. */
+  webSearch?: boolean;
+  /** Without this there are no subagents. */
+  letIn?: LetIn;
 }
 
 /**
  * Codex itself tells the model that its sandbox is read-only and that nothing can be approved. That's about its own
  * tools, but runs have taken it to mean that they couldn't change any file, and gave up without trying.
  */
-export const ABOUT = (folder: string) => `You work inside Nightshift, an app that runs routines on the user's PC. Your own shell, file, patch, image and web tools are switched off here, so don't try them. Anything you're told about a read-only sandbox or filesystem, or about approvals being off, is only about those switched-off tools. It does not limit Nightshift's tools. What you may read, change and run is what your instructions list under "What you may do", and Nightshift checks each call. Never report that you have read-only access unless a call to Edit or Write was actually refused. Use the tools of the "${MCP_SERVER}" server instead: Read, Edit, Write, PowerShell and WebFetch, as far as you have them, and the ones your instructions name, such as mcp__${MCP_SERVER}__list_files. If you don't see them, search your tools for "${MCP_SERVER}". Your working folder is ${folder}, whatever else you're told about the current directory.`;
+export const ABOUT = (folder: string, webSearch = false) => `You work inside Nightshift, an app that runs routines on the user's PC. Your own shell, file, patch${webSearch ? " and image tools are switched off here, so don't try them. Your own web search does work." : ", image and web tools are switched off here, so don't try them."} Anything you're told about a read-only sandbox or filesystem, or about approvals being off, is only about those switched-off tools. It does not limit Nightshift's tools. What you may read, change and run is what your instructions list under "What you may do", and Nightshift checks each call. Never report that you have read-only access unless a call to Edit or Write was actually refused. Use the tools of the "${MCP_SERVER}" server instead: Read, Edit, Write, PowerShell, WebFetch and ${AGENT_TOOL}, as far as you have them, and the ones your instructions name, such as mcp__${MCP_SERVER}__list_files. If you don't see them, search your tools for "${MCP_SERVER}". Your working folder is ${folder}, whatever else you're told about the current directory.`;
 
 /** What can show up in a conversation without anything having been done. */
 const HARMLESS = ["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction", "hookPrompt", "sleep", "functionCallOutput"];
@@ -214,6 +223,13 @@ export function ranByItself(item: any, done: boolean): string | null {
   // It may still try to patch a file. Without a right to write, that fails.
   if (item?.type === "fileChange") return done && !["failed", "declined"].includes(item.status) ? "a patch" : null;
   return String(item?.type ?? "something unknown");
+}
+
+/** Codex did something without asking. That ends the whole run, also if a subagent did it. */
+class OwnTool extends Error {
+  constructor(did: string) {
+    super(`Codex used a tool of its own (${did}) without asking for permission first, so the run was stopped. This version of Codex may not be safe to use with Nightshift.`);
+  }
 }
 
 /** What an error from Codex means for the run. An ordinary error if trying again wouldn't help. */
@@ -252,7 +268,10 @@ export function canResumeCodex(home: string, sessionId: string): boolean {
   });
 }
 
-export function runCodex(request: CodexRequest, events: AgentEvents): AgentProcess {
+export const runCodex = (request: CodexRequest, events: AgentEvents): AgentProcess => startCodex(request, events, null);
+
+/** "part" is what a subagent is told besides its task, or null for the run itself. */
+function startCodex(request: CodexRequest, events: AgentEvents, part: string | null): AgentProcess {
   fs.mkdirSync(request.home, { recursive: true });
   // Nothing of a project's may count, such as its AGENTS.md or its own Codex settings, so it starts in an empty folder.
   const cwd = path.join(request.home, "codex");
@@ -267,7 +286,10 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
   let working = false;
   let plan: Plan | null = null;
   /** What the conversation had used before this turn. */
-  let before: Tokens | null = request.resume ? null : { tokensIn: 0, tokensOut: 0, tokensCached: 0 };
+  let before: Tokens | null = request.resume ? null : NO_TOKENS;
+  const crew = new Crew(events, (prompt, theirs) => startCodex({ ...request, prompt, resume: null, subagents: null }, theirs, request.subagents!), (why) => {
+    if (why instanceof OwnTool) caught(why);
+  });
   let over: { resolve(words: string): void; reject(e: Error): void };
   const result = new Promise<string>((resolve, reject) => (over = { resolve, reject }));
   result.catch(() => {}); // it's awaited below, but may fail before that
@@ -279,13 +301,26 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
     if (next) events.plan((plan = next));
   };
 
+  function caught(why: Error): void {
+    over.reject(why);
+    void stop();
+  }
+
+  /** It has searched already, so all that's left is to log and count it, and to stop if it shouldn't have. */
+  async function searched(item: any): Promise<void> {
+    const query = [item.query, item.action?.query, item.action?.url].find((q) => typeof q === "string" && q) ?? "(Codex didn't say what for)";
+    const { allowed } = await events.approve({ tool: "WebSearch", input: { query }, already: true });
+    if (!allowed && !stopping) caught(new OwnTool("a web search"));
+  }
+
   function onItem(item: any, done: boolean): void {
     working = true;
-    const did = ranByItself(item, done);
-    if (did) {
-      over.reject(new Error(`Codex used a tool of its own (${did}) without asking for permission first, so the run was stopped. This version of Codex may not be safe to use with Nightshift.`));
-      return void stop();
+    if (item?.type === "webSearch" && request.webSearch) {
+      events.reached();
+      return void (done && searched(item));
     }
+    const did = ranByItself(item, done);
+    if (did) return caught(new OwnTool(did));
     if (item.type !== "userMessage") events.reached();
     if (done && item.type === "agentMessage" && item.text?.trim()) {
       lastWords = item.text.trim();
@@ -315,7 +350,7 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
       // A conversation that's carried on first tells what it had used already.
       if (!turn || p.turnId !== turn) return void (before = total);
       before ??= minus(total, tokensOf(p.tokenUsage?.last));
-      events.used(minus(total, before));
+      crew.used(minus(total, before));
     } else if (method === "error" && p.willRetry) events.note(`Codex didn't answer properly (${p.error?.message ?? "no connection"}). It tries again`);
     else if (method === "turn/completed" && (!turn || p.turn?.id === turn)) {
       if (p.turn?.status === "completed") over.resolve(lastWords);
@@ -323,7 +358,9 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
     }
   }
 
-  const server = startServer({ exe: request.exe, home: request.codexHome, cwd, mcp: request.mcp, pretend: request.pretend ?? process.env.NIGHTSHIFT_TEST_CODEX, heard });
+  const hands = approvedHands(request, events, ending.signal, { ...(part !== null && { only: SUBAGENT_TOOLS }), ...(request.subagents && request.letIn && { crew }) });
+  const pass = part === null ? null : request.letIn!(hands);
+  const server = startServer({ exe: request.exe, home: request.codexHome, cwd, mcp: pass ? { url: request.mcp.url, token: pass.token } : request.mcp, pretend: request.pretend ?? process.env.NIGHTSHIFT_TEST_CODEX, webSearch: request.webSearch, heard });
   void server.closed.then((e) => over.reject(e));
 
   async function run(): Promise<string> {
@@ -333,8 +370,9 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
       if (!account && requiresOpenaiAuth) throw new ClaudeTrouble("signin", SIGNED_OUT);
       const limits = () => server.ask("account/rateLimits/read").then((r) => saw(r?.rateLimits), () => {}); // an API key has none
       if (account?.type === "chatgpt") await limits();
-      const shared = { cwd, approvalPolicy: "never", sandbox: "read-only", developerInstructions: ABOUT(request.cwd), ...(request.model && { model: request.model }) };
-      const started = request.resume ? await server.ask("thread/resume", { threadId: request.resume, excludeTurns: true, ...shared }) : await server.ask("thread/start", shared);
+      const shared = { cwd, approvalPolicy: "never", sandbox: "read-only", developerInstructions: [ABOUT(request.cwd, request.webSearch), part].filter(Boolean).join("\n\n"), ...(request.model && { model: request.model }) };
+      // Nobody goes on with a subagent's conversation, so it isn't kept.
+      const started = request.resume ? await server.ask("thread/resume", { threadId: request.resume, excludeTurns: true, ...shared }) : await server.ask("thread/start", { ...shared, ...(part !== null && { ephemeral: true }) });
       thread = started.thread.id;
       events.started(thread);
       if (started.model) events.model(started.model);
@@ -348,8 +386,10 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
       if (stopping) throw await result.then(() => new Error("Stopped."), (why) => why);
       throw e instanceof Refused && !working && isOutage(e.message) ? new ClaudeTrouble("offline", e.message) : e;
     } finally {
+      await crew.stop(); // if it ended without waiting for them
       if (!stopping) await server.finish();
       await stop();
+      pass?.leave();
     }
   }
 
@@ -360,23 +400,29 @@ export function runCodex(request: CodexRequest, events: AgentEvents): AgentProce
       // Does nothing if the turn had already ended in some way.
       over.reject(new Error("Stopped."));
     }
-    await server.stop();
+    await Promise.all([server.stop(), crew.stop()]);
   }
 
-  return { finished: run(), stop, hands: approvedHands(request, events, ending.signal) };
+  return { finished: run(), stop, hands };
 }
 
-export function approvedHands(request: AgentRequest, events: AgentEvents, signal: AbortSignal) {
+/** With a "crew" it can start subagents. "only" is which of Nightshift's other tools are on offer. */
+export function approvedHands(request: AgentRequest, events: AgentEvents, signal: AbortSignal, { crew, only }: { crew?: Crew; only?: string[] } = {}): Hands {
+  function start(args: unknown): Promise<string> {
+    if (!crew) throw new ValidationError(["There are no subagents here."]);
+    return crew.delegate(args);
+  }
   /** Every call of a tool comes by here, and none runs before the answer. */
   async function call(name: string, args: unknown, own: () => Promise<string>): Promise<{ ok: boolean; text: string }> {
-    const hand = HANDS.includes(name);
+    const agent = name === AGENT_TOOL;
+    const hand = agent || HANDS.includes(name);
     const tool = hand ? name : `${MCP_SERVER}__${name}`;
     if (signal.aborted) return { ok: false, text: "The run is ending." };
     const verdict = await events.approve({ tool, input: args ?? {} });
     if (!verdict.allowed || signal.aborted) return { ok: false, text: verdict.reason || "The run is ending." };
     let answer: { ok: boolean; text: string };
     try {
-      answer = { ok: true, text: await (hand ? useHand(name, args, { folder: request.cwd, signal }) : own()) };
+      answer = { ok: true, text: await (agent ? start(args) : hand ? useHand(name, args, { folder: request.cwd, signal }) : own()) };
     } catch (e) {
       if (!(e instanceof ValidationError)) console.error(`The tool ${tool} failed:`, e);
       answer = { ok: false, text: (e as Error).message };
@@ -384,7 +430,7 @@ export function approvedHands(request: AgentRequest, events: AgentEvents, signal
     events.toolFinished(tool, answer.ok, answer.text);
     return answer;
   }
-  return { tools: handTools(request.can), call };
+  return { tools: [...handTools(request.can), ...(crew ? [AGENT_HAND] : [])], call, only };
 }
 
 // The account

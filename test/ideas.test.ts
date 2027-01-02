@@ -192,7 +192,9 @@ describe("the ideas board in the running app", { skip, timeout: 600_000 }, () =>
     assert.deepEqual([(await idea(id)).status, (await idea(id)).takenName], ["taken", "Taker"]);
     await app.api("DELETE", `/routines/${taker}`);
     assert.equal((await idea(id)).status, "open");
-    await app.api("PUT", `/ideas/${id}`, { title: "Wash both cars", about: "With wax", routineId: null });
+    await app.api("PUT", `/ideas/${id}`, { title: "Wash both cars", about: "With wax", routineId: null, rating: { level: "small", why: "" } });
+    assert.deepEqual(JSON.parse((await idea(id)).rating), { level: "small", why: "", by: null });
+    await assert.rejects(app.api("PUT", `/ideas/${id}`, { title: "Wash both cars", rating: { level: "tiny" } }), /small, medium, large/);
     await app.api("POST", `/ideas/${id}/status`, { status: "dropped" });
     assert.deepEqual([(await idea(id)).title, (await idea(id)).status], ["Wash both cars", "dropped"]);
     await app.api("DELETE", `/ideas/${id}`);

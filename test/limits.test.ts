@@ -5,8 +5,8 @@ import path from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { claude, skip } from "./app.ts";
 import { decide, type MockApi, startMockApi } from "./mock-api.ts";
-import { EDIT, permissions, tempDir, tempPaths, until } from "./helpers.ts";
-import { isWrappingUp, runningLow } from "../src/budget.ts";
+import { ASK, EDIT, permissions, tempDir, tempPaths, until } from "./helpers.ts";
+import { isWrappingUp, runningLow, timeCounts } from "../src/budget.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
@@ -105,6 +105,54 @@ test("cut off while a subagent works, the run carries on and still counts what t
   assert.deepEqual([done.status, done.summary, done.toolCalls, done.tokensIn], ["succeeded", "went on", 2, 300], JSON.stringify(db.events(cut.id)));
 });
 
+test("the time goes on while anyone works, and stands still while everyone waits for you", () => {
+  const counts = (ownWaits: number, subagents: number, waitingSubagents: number) => timeCounts({ ownWaits, subagents, waitingSubagents });
+  assert.deepEqual([counts(0, 0, 0), counts(1, 0, 0)], [true, false], "without subagents");
+  assert.deepEqual([counts(0, 2, 0), counts(0, 2, 1), counts(0, 2, 2), counts(0, 1, 1)], [true, true, false, false]);
+  assert.deepEqual([counts(1, 2, 0), counts(1, 2, 1)], [false, false], "a question of the run itself stops it, as without subagents");
+});
+
+for (const [name, second, counts] of [["another subagent works", "<<delay:60000>>", true], ["the other one waits too", null, false]] as const) {
+  test(`one subagent waits for you and ${name}: the time ${counts ? "counts" : "doesn't count"}`, options, async (t) => {
+    const write = (file: string) => `<<tool:Write ${JSON.stringify({ file_path: path.join(folder, file), content: "x" })}>>`;
+    const agent = (description: string, prompt: string) => `[[tool:Agent ${JSON.stringify({ description, prompt: `MARK-${description} ${prompt} <<say:ok>>`, subagent_type: "helper" })}]]`;
+    const id = make(`Clock ${counts}`, `[[together:2]] ${agent(`ONE-${counts}`, write("one.txt"))} ${agent(`TWO-${counts}`, second ?? write("two.txt"))} [[say:ok]]`, { permissions: permissions(ASK), limits: { minutes: 60 } });
+    const run = runner.queue(id, "manual")!;
+    const pending = () => db.inbox().filter((i) => i.runId === run.id && i.answer === "pending").length;
+    const busy = () => api.requests.some((r) => !r.userText.includes("Routine: ") && r.userText.includes(`MARK-TWO-${counts}`));
+    await until("both to be where they should be", () => pending() === (counts ? 1 : 2) && busy());
+    const real = Date.now.bind(Date);
+    t.mock.method(Date, "now", () => real() + 2 * 3_600_000);
+    try {
+      // The time is looked at every second.
+      await new Promise((r) => setTimeout(r, 2_500));
+      if (counts) assert.match((await until("the run to end", () => (db.run(run.id)!.endedAt ? db.run(run.id) : null), 20_000)).error!, /limit of 60 minutes/);
+      else assert.deepEqual([db.run(run.id)!.status, pending()], ["waiting", 2]);
+    } finally {
+      await runner.stop(run.id);
+    }
+    assert.equal(db.run(run.id)!.status, counts ? "limit" : "stopped");
+  });
+}
+
+test("if the CLI is updated during its check, that run does without subagents and says so", options, async (t) => {
+  db.setSetting("checkedSubagents", "");
+  const read = fs.readFileSync;
+  deps.checkSubagents = async () => {
+    // What a version is known by includes this file, so this looks like another one.
+    t.mock.method(fs, "readFileSync", ((file: any, ...more: any[]) => (String(file).endsWith(path.join("src", "probe.ts")) ? "changed" : (read as any)(file, ...more))) as typeof read);
+  };
+  try {
+    const run = await start(make("Updated", "[[say:alone]]"), "manual");
+    assert.equal(run.status, "succeeded", run.error!);
+    assert.ok(db.events(run.id).some((e) => /does without subagents, because the Claude CLI was updated while/.test(e.text)), JSON.stringify(db.events(run.id)));
+    assert.ok(!asked("Updated")[0].tools.some((tool) => tool.name === "Agent"));
+    assert.equal(db.setting("checkedSubagents"), "", "the next run checks it");
+  } finally {
+    delete deps.checkSubagents;
+  }
+});
+
 test("a version of the CLI whose subagents don't pass their check runs without them", options, async () => {
   let checks = 0;
   db.setSetting("checkedSubagents", "");
@@ -116,7 +164,7 @@ test("a version of the CLI whose subagents don't pass their check runs without t
     const run = await start(make(name, `[[tool:Agent ${JSON.stringify({ description: "d", prompt: "NEVER-STARTED", subagent_type: "helper" })}]] [[say:by myself]]`), "manual");
     assert.deepEqual([run.status, run.summary], ["succeeded", "by myself"], JSON.stringify(db.events(run.id)));
     assert.ok(!asked(name)[0].tools.some((t) => t.name === "Agent") && !asked(name)[0].userText.includes("to subagents with the"));
-    assert.equal(db.events(run.id).some((e) => e.text.includes("does without subagents") && e.text.includes("Pretend trouble.")), name === "Alone");
+    assert.equal(db.events(run.id).filter((e) => e.text.includes("does without subagents") && e.text.includes("Pretend trouble.")).length, 1, `${name}: every run says why`);
   }
   assert.ok(!api.requests.some((r) => r.userText.includes("NEVER-STARTED") && !r.userText.includes("Routine: ")));
   assert.deepEqual([checks, db.setting("checkedSubagents")], [1, ""], "it isn't checked again for every run");
@@ -124,12 +172,16 @@ test("a version of the CLI whose subagents don't pass their check runs without t
 
 test("running low: tells tokens, calls and minutes apart, and leaves room to wrap up", () => {
   const limits = { minutes: 60, toolCalls: 450, tokens: 2_000_000, approvalMinutes: 60 };
-  const low = (used: object, change: object = {}) => runningLow({ ...limits, ...change }, { worked: 0, toolCalls: 0, tokens: 0, biggestStep: 0, ...used });
+  const low = (used: object, change: object = {}) => runningLow({ ...limits, ...change }, { worked: 0, toolCalls: 0, tokens: 0, biggestStep: 0, workers: 1, ...used });
   assert.equal(low({}), null);
   assert.equal(low({ tokens: 1_500_000, biggestStep: 10_000 }), null);
   assert.match(low({ tokens: 1_600_000, biggestStep: 10_000 })!, /1,600,000 of your 2,000,000 tokens/);
   assert.match(low({ tokens: 1_300_000, biggestStep: 90_000 })!, /tokens/, "earlier if each step takes a lot");
   assert.equal(low({ tokens: 900_000, biggestStep: 900_000 }), null, "but never in the first half");
+  const busy = { tokens: 1_400_000, biggestStep: 25_000 };
+  assert.equal(low(busy), null);
+  assert.match(low({ ...busy, workers: 4 })!, /tokens/, "earlier while three subagents use them too");
+  assert.equal(low({ tokens: 900_000, biggestStep: 900_000, workers: 4 }), null, "also then never in the first half");
   assert.equal(low({ tokens: 9_000_000 }, { tokens: 0 }), null, "0 is no limit");
   assert.match(low({ toolCalls: 405 })!, /405 of your 450 tool calls/);
   assert.equal(low({ toolCalls: 404 }), null);

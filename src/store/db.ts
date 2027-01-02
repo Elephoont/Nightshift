@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 /** Columns added since the first version, by table, so an older database gets them too. */
 const ADDED: Record<string, Record<string, string>> = {
-  runs: { copy: "TEXT", project: "TEXT", changes: "TEXT", thread: "TEXT", provider: "TEXT", quotaWait: "TEXT", waitFor: "TEXT", added: "TEXT" },
+  runs: { copy: "TEXT", project: "TEXT", changes: "TEXT", thread: "TEXT", provider: "TEXT", quotaWait: "TEXT", waitFor: "TEXT", added: "TEXT", rating: "TEXT" },
+  ideas: { rating: "TEXT" },
   inbox: { questions: "TEXT", response: "TEXT" },
   events: { agent: "TEXT" },
 };
@@ -58,10 +59,10 @@ const ADDED: Record<string, Record<string, string>> = {
 const RUN_FIELDS = new Set<keyof Run>([
   "status", "model", "startedAt", "endedAt", "headline", "summary", "error",
   "needsUser", "tokensIn", "tokensOut", "tokensCached", "toolCalls", "blocked", "sessionId", "folder", "tries", "notBefore", "carryOn", "unreached",
-  "copy", "project", "changes", "continues", "provider", "quotaWait", "waitFor", "added",
+  "copy", "project", "changes", "continues", "provider", "quotaWait", "waitFor", "added", "rating",
 ]);
 
-const IDEA_FIELDS = ["title", "about", "status", "routineId", "takenBy", "takenName", "runId", "note"] as const;
+const IDEA_FIELDS = ["title", "about", "status", "routineId", "takenBy", "takenName", "runId", "note", "rating"] as const;
 
 const toRun = (row: any): Run => ({ ...row, needsUser: !!row.needsUser, carryOn: !!row.carryOn, unreached: !!row.unreached });
 
@@ -136,11 +137,11 @@ export class Db {
 
   // Runs
 
-  addRun(run: { routineId: string; routineName: string; trigger: Trigger; model: string; continues?: string; reply?: string; cause?: string; thread?: string }): Run {
+  addRun(run: { routineId: string; routineName: string; trigger: Trigger; model: string; continues?: string; reply?: string; cause?: string; thread?: string; rating?: string }): Run {
     const id = randomUUID();
     this.#run(
-      "INSERT INTO runs (id, routineId, routineName, trigger, status, model, createdAt, continues, reply, cause, thread) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
-      id, run.routineId, run.routineName, run.trigger, run.model, Date.now(), run.continues ?? null, run.reply ?? null, run.cause ?? null, run.thread ?? null,
+      "INSERT INTO runs (id, routineId, routineName, trigger, status, model, createdAt, continues, reply, cause, thread, rating) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
+      id, run.routineId, run.routineName, run.trigger, run.model, Date.now(), run.continues ?? null, run.reply ?? null, run.cause ?? null, run.thread ?? null, run.rating ?? null,
     );
     return this.run(id)!;
   }
@@ -417,9 +418,9 @@ export class Db {
 
   // The ideas board
 
-  addIdea(i: Pick<Idea, "title" | "about" | "status" | "routineId" | "byRun" | "byName">): number {
+  addIdea(i: Pick<Idea, "title" | "about" | "status" | "routineId" | "byRun" | "byName" | "rating">): number {
     const now = Date.now();
-    return this.#run("INSERT INTO ideas (at, title, about, status, routineId, byRun, byName, changedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", now, i.title, i.about, i.status, i.routineId, i.byRun, i.byName, now);
+    return this.#run("INSERT INTO ideas (at, title, about, status, routineId, byRun, byName, rating, changedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", now, i.title, i.about, i.status, i.routineId, i.byRun, i.byName, i.rating, now);
   }
 
   idea(id: number): Idea | null {

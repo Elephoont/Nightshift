@@ -5,8 +5,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { Account } from "./account.ts";
 import { AGY_MISSING, type AgyAccount, AgyUnsafe, agyCliKey, canResumeAgy, findAgy, runAgy } from "./agy.ts";
-import { isWrappingUp, runningLow, wrapUp, wrapUpSubagent } from "./budget.ts";
-import { type AgentEvents, type AgentProcess, type AgentRequest, canResume, ClaudeTrouble, findClaude, MISSING, runClaude, signInFiles, type Tokens } from "./claude.ts";
+import { isWrappingUp, runningLow, timeCounts, wrapUp, wrapUpSubagent } from "./budget.ts";
+import { type AgentEvents, type AgentProcess, type AgentRequest, canResume, ClaudeTrouble, findClaude, MISSING, runClaude, signInFiles, SUBAGENTS_AT_ONCE, type Tokens } from "./claude.ts";
 import { inApp } from "./chat.ts";
 import { hasGemini, runGemini } from "./gemini.ts";
 import { canResumeCodex, CODEX_MISSING, type CodexAccount, codexSignIn, findCodex, runCodex } from "./codex.ts";
@@ -17,11 +17,12 @@ import { CONTROL, type Controls } from "./control.ts";
 import { checkPace, childOf, MAX_CREATED, MAX_WAITING, type Wanted } from "./create.ts";
 import { Copies } from "./copies.ts";
 import type { ServerAccess } from "./guild.ts";
-import { decideIdea } from "./ideas.ts";
-import { abilities, AGENT_TOOL, alwaysAllow, decide, type Decision, FilePolicy, isInside, meaning, type Meaning, moveRules, type PolicyContext, realPath } from "./policy.ts";
-import { agyApproval, claudeApproval, cliKey, probe, probeAgy, probeCodex, probeSubagents } from "./probe.ts";
+import { checkRating, guess, inFull, inShort, ITSELF, levelOf, raise, readRating } from "./difficulty.ts";
+import { decideIdea, ideaToStart, raiseIdea } from "./ideas.ts";
+import { abilities, AGENT_TOOL, alwaysAllow, decide, type Decision, everySite, FilePolicy, isInside, meaning, type Meaning, moveRules, type PolicyContext, realPath } from "./policy.ts";
+import { agyApproval, claudeApproval, cliKey, codexApproval, probe, probeAgy, probeAgySearch, probeAgySubagents, probeCodex, probeCodexSubagents, probeSubagents } from "./probe.ts";
 import { buildCarryOn, buildPrompt, buildReply, buildSubagent, SUBAGENTS_PER_RUN } from "./prompt.ts";
-import { agyStanding, goToOther, modelFor, NAMES, providerSettings, roomLeft, type Route, routeProvider, type Standing, taskOf } from "./providers.ts";
+import { agyStanding, claudeGoesFirst, goToOther, modelFor, NAMES, providerSettings, roomLeft, type Route, routeProvider, type Standing, suitsAntigravity, taskOf } from "./providers.ts";
 import { search } from "./search.ts";
 import { claudeSettings, currentPlan, markBlocked, savePlan } from "./settings.ts";
 import { spareNow, tight } from "./spare.ts";
@@ -29,9 +30,9 @@ import { byRoutines, checkStarts, developmentHandoff, planText, readCause, start
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
 import { ValidationError } from "./store/validate.ts";
-import { handleMcp, type RunTools } from "./tools.ts";
+import { type Hands, handleMcp, type RunTools, type StartedFor } from "./tools.ts";
 import { answerText, questionText } from "./questions.ts";
-import { type ActiveRun, type AddedNote, type FileChange, hasTrigger, type InboxKind, type Plan, type Provider, type ProviderChoice, type Question, type Routine, type Run, type RunStatus, type Trigger, type Wait } from "./types.ts";
+import { type ActiveRun, type AddedNote, type FileChange, hasTrigger, type InboxKind, type Provider, type ProviderChoice, type Question, type Rating, type Routine, type Run, type RunRating, type RunStatus, type Trigger, type Wait } from "./types.ts";
 import { type Edit, Undo } from "./undo.ts";
 import type { Updater } from "./updates.ts";
 
@@ -138,6 +139,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
   /** Runs whose copy is being looked at right now. */
   readonly #looking = new Set<string>();
   readonly #tokens = new Map<string, Active>();
+  /** The same for subagents that are programs of their own, with the only way they can do anything. */
+  readonly #parts = new Map<string, { active: Active; hands: Hands }>();
   readonly #answers = new Map<number, (allowed: boolean, always?: boolean) => void>();
   /** When each routine last stopped working. */
   readonly #stopped = new Map<string, number>();
@@ -147,8 +150,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
   #held = false;
   /** By provider and copy, because one can be updated while the copy before it is still being checked. */
   readonly #checking = new Map<string, Promise<void>>();
-  /** Versions of the Claude CLI whose subagents didn't pass their check. */
-  readonly #noSubagents = new Set<string>();
+  /** Versions of a CLI whose subagents or web search didn't pass their check, and why. */
+  readonly #failedExtras = new Map<string, string>();
   readonly #failedAgyChecks = new Set<string>();
   readonly #agyCheckBackoff = new Map<string, number>();
   #agyRoutingCopy: { stamp: string; key: string } | undefined;
@@ -251,7 +254,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
    * Returns null if the routine already has a run waiting or in progress. Conversations don't count for that:
    * each has runs of its own, one after the other.
    */
-  queue(routineId: string, trigger: Trigger, { notBefore, ...from }: { continues?: string; reply?: string; cause?: string; thread?: string; notBefore?: number | null } = {}): Run | null {
+  queue(routineId: string, trigger: Trigger, { notBefore, ...from }: { continues?: string; reply?: string; cause?: string; thread?: string; rating?: string; notBefore?: number | null } = {}): Run | null {
     const { db, routines } = this.#d;
     const loaded = routines.load(routineId);
     if (!loaded) throw new ValidationError(["That routine doesn't exist any more."]);
@@ -389,7 +392,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
   }
 
   /** What's left of Antigravity's limits for this routine: what a run found out, or else what it says itself. */
-  #agyPlan(routine: Routine): Pick<Standing, "plan" | "unknown" | "report"> {
+  #agyPlan(routine: Routine): Pick<Standing, "plan" | "unknown" | "lacks" | "report"> {
     const plan = currentPlan(this.#d.db, Date.now(), "antigravity");
     if (plan?.blockedUntil) return { plan };
     const { usage = null, usageCheckedAt = null, models = [] } = this.#d.antigravity?.state ?? {};
@@ -416,7 +419,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
   }
 
   /** The same, with why for the log if Automatic chose. */
-  #route(routine: Routine, run: Run | null, now?: Record<Provider, Standing>): Route {
+  #route(routine: Routine, run: Run | null, now?: Record<Provider, Standing>, rating: Rating | null = readRating(run?.rating)): Route {
     const plain = (provider: Provider, note: string | null = null): Route => ({ provider, note, detail: null });
     // Halfway, only the one that has the conversation can go on with it.
     if (run?.carryOn) return plain(run.provider ?? "claude");
@@ -429,15 +432,20 @@ export class Runner extends EventEmitter<{ change: [] }> {
     now ??= this.#standing(routine);
     const same = run && this.#talksWith(run, now);
     if (same) return plain(same, `Runs on ${NAMES[same]}, chosen automatically: it has the conversation so far`);
-    return routeProvider(choice, now, taskOf(routine));
+    return routeProvider(choice, now, taskOf(routine, rating));
   }
 
   /** Who has the conversation that you reply in, as long as that one can work. */
   #talksWith(run: Run, now: Record<Provider, Standing>): Provider | null {
+    const same = this.#talkedWith(run);
+    return same && now[same].ready && !now[same].plan?.blockedUntil ? same : null;
+  }
+
+  /** The same, whether or not that one can work. */
+  #talkedWith(run: Run): Provider | null {
     const { db } = this.#d;
     const before = run.thread ? db.runsInThread(run.thread).find((r) => r.id !== run.id && r.endedAt && r.sessionId) : run.continues ? db.run(run.continues) : null;
-    const same = before?.sessionId ? (before.provider ?? "claude") : null;
-    return same && now[same].ready && !now[same].plan?.blockedUntil ? same : null;
+    return before?.sessionId ? (before.provider ?? "claude") : null;
   }
 
   /** Until when whoever would do this run is blocked. Automatic also goes by what Antigravity says itself. */
@@ -456,8 +464,25 @@ export class Runner extends EventEmitter<{ change: [] }> {
     return "claude";
   }
 
-  planFor(routine: Routine): Plan | null {
-    return currentPlan(this.#d.db, Date.now(), this.#pick(routine, null));
+  /** The limits that a routine's next run counts towards, as Automatic knows them. */
+  planFor(routine: Routine, rating: Rating | null = null): Standing["plan"] {
+    const now = this.#standing(routine);
+    return now[this.#route(routine, null, now, rating).provider].plan;
+  }
+
+  /** What's known about everyone's limits, for an agent. */
+  async limitsText(routine: Routine): Promise<string> {
+    const { db, antigravity } = this.#d;
+    await this.#freshAgy();
+    const codex = currentPlan(db, Date.now(), "codex");
+    const parts = [["Claude", planText(currentPlan(db))]];
+    if (codex?.windows.length) parts.push(["Codex", planText(codex, Date.now(), "Codex")]);
+    if (antigravity?.state.signedIn) {
+      const { plan, unknown, lacks } = this.#agyPlan(routine);
+      const text = plan ? planText({ at: antigravity.state.usageCheckedAt ?? Date.now(), ...plan }, Date.now(), "Antigravity") : `Unknown, because ${unknown}.`;
+      parts.push(["Antigravity", lacks ? `${text}\nIts report doesn't say how much of its ${lacks} is left.` : text]);
+    } else if (this.#agyUnsure()) parts.push(["Antigravity", "Unknown, because it couldn't say whether it's signed in."]);
+    return parts.length > 1 ? parts.map(([name, text]) => `${name}:\n${text}`).join("\n\n") : parts[0][1];
   }
 
   /** Starts runs that have waited long enough. Called every few seconds. */
@@ -894,6 +919,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
   /** Handles a tool call from a running agent. Returns undefined if the token isn't a live run's. */
   async mcp(token: string, message: unknown): Promise<object | null | undefined> {
+    const part = this.#parts.get(token);
+    if (part) return handleMcp(message, part.active.tools, undefined, part.hands);
     const active = this.#tokens.get(token);
     return active && handleMcp(message, active.tools, active.process?.gate, active.process?.hands);
   }
@@ -926,8 +953,41 @@ export class Runner extends EventEmitter<{ change: [] }> {
     return this.#d.routines.all().flatMap((r) => (r.ok && r.routine.id !== routine.id && routine.starts.includes(r.routine.id) ? [r.routine] : []));
   }
 
+  /**
+   * How hard the work is that a routine is started for: as you rated the idea, or else as the agent that asks says, or
+   * else as the idea is rated. If nobody did, it's a guess that's never "small".
+   */
+  #ratingFor(run: Run, target: Routine, note: string, { idea, difficulty, why }: StartedFor): RunRating | null {
+    const { db } = this.#d;
+    const given = difficulty === null && why === null ? null : checkRating(difficulty, why, run.routineName);
+    if (idea !== null) {
+      const about = ideaToStart(db, idea);
+      const its = readRating(about.rating);
+      const rating = given && its?.by !== null ? { ...given, ...(its?.raised && { raised: its.raised }) } : its ?? guess(`${about.title}\n${about.about}`);
+      return rating && { ...rating, idea };
+    }
+    const rating = given ?? guess(note);
+    if (!rating) return null;
+    // Without an idea, nothing says whether it's the same task again. So what the last one turned out to be counts until one has succeeded.
+    const last = db.runsOf(target.id, 20).find((r) => r.trigger === "agent" && r.rating);
+    const before = readRating(last?.rating);
+    const counts = before?.raised && before.idea === undefined && (!before.passedOn || last!.status !== "succeeded");
+    return counts ? { ...rating, raised: before.raised, passedOn: true } : rating;
+  }
+
+  /** Has a run's task count as harder the next time, also on the board if it's about an idea. False if it does already. */
+  #raise(runId: string, to: Rating & { by: string }): boolean {
+    const { db } = this.#d;
+    const was = readRating(db.run(runId)?.rating);
+    const next = was && raise(was, to);
+    if (!next) return false;
+    db.updateRun(runId, { rating: JSON.stringify({ ...next, passedOn: undefined }) });
+    if (next.idea !== undefined) raiseIdea(db, next.idea, to);
+    return true;
+  }
+
   /** Starts a routine for another one's agent. */
-  #startFor(run: Run, name: string, note: string, wait: boolean): string {
+  #startFor(run: Run, name: string, note: string, wait: boolean, about: StartedFor): string {
     const { db, routines } = this.#d;
     const loaded = routines.load(run.routineId); // as it is now, in case you changed it during the run
     const may = loaded?.ok ? this.#startable(loaded.routine) : [];
@@ -942,13 +1002,15 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (!(handoff.unlimited && run.routineId === handoff.from && target.id === handoff.to)) {
       checkStarts(byRoutines(db.runsOf(target.id, 200), (id) => db.run(id)?.trigger, run.id));
     }
-    const notBefore = startTime(this.planFor(target), wait);
-    const next = this.queue(target.id, "agent", { cause: startCause(run.id, note), notBefore });
+    const rating = this.#ratingFor(run, target, note, about);
+    const notBefore = startTime(this.planFor(target, rating), wait);
+    const next = this.queue(target.id, "agent", { cause: startCause(run.id, note), notBefore, ...(rating && { rating: JSON.stringify(rating) }) });
     if (!next) throw new ValidationError([`"${target.name}" is already running or about to, so it wasn't started again.`]);
     const when = notBefore ? `when the 5-hour limit has started again, at ${new Date(notBefore).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : this.updater?.busy ? "after the update of Nightshift" : "now";
     db.addEvent(run.id, "note", `Started "${target.name}", ${when}`, note);
+    if (rating) db.addEvent(run.id, "note", `Difficulty for "${target.name}": ${inShort(rating, "you")}`);
     this.emit("change");
-    return `"${target.name}" starts ${when}. You won't hear how it goes, so don't wait for it.`;
+    return `"${target.name}" starts ${when}.${rating ? ` Its difficulty: ${inShort(rating, "the user")}.` : ""} You won't hear how it goes, so don't wait for it.`;
   }
 
   #createdBy(routineId: string): Routine[] {
@@ -1144,7 +1206,11 @@ export class Runner extends EventEmitter<{ change: [] }> {
         const looks = asksAgy() ? this.#freshAgy() : null;
         await this.#d.codex?.fresh();
         // Codex may have had the conversation, and turn out not to be able to go on with it.
-        await (looks ?? (asksAgy() ? this.#freshAgy() : null));
+        const look = looks ?? (asksAgy() ? this.#freshAgy() : null);
+        // If Claude does it whatever the report says, the look goes on by itself, for the runs after this one.
+        const task = taskOf(routine, readRating(run.rating));
+        const certain = !suitsAntigravity(task) && claudeGoesFirst(this.#standing(routine).claude, task) && this.#talkedWith(run) !== "antigravity";
+        if (!certain) await look;
         if (active.ending) throw new Error("Stopped.");
       }
       let route = this.#route(routine, run);
@@ -1226,12 +1292,10 @@ export class Runner extends EventEmitter<{ change: [] }> {
         const folder = this.#copies.folder(key, project);
         rules = { ...real, permissions: moveRules(real.permissions, project, folder), folder, original: project };
       }
-      if (provider === "claude") {
-        rules.subagents = await this.#canDelegate(exe, log);
-        rules.cliTools = routine.cliTools;
-      } else if (routine.cliTools) {
-        log("note", `The Claude CLI's own search tools are turned on for this routine, but this run uses ${NAMES[provider]}, so it uses Nightshift's own tools instead`);
-      }
+      if (provider !== "gemini") rules.subagents = await this.#canDelegate(provider, exe, cli, log);
+      rules.oneByOne = provider === "antigravity";
+      if (provider === "claude") rules.cliTools = routine.cliTools;
+      else if (routine.cliTools) rules.ownSearch = await this.#canSearch(provider, routine, exe, cli, log);
       if (active.ending) throw new Error("Stopped.");
       const { folder } = rules;
       policy = rules;
@@ -1248,7 +1312,10 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const previous = db.runsOf(run.routineId, RUNS_IN_PROMPT + 1).filter((r) => r.id !== run.id && r.endedAt).slice(0, RUNS_IN_PROMPT);
       const startable = this.#startable(routine).map((r) => r.name);
       const githubAccess = githubManagementAccess(db, routines, run.routineId, routine.githubManageRepo, this.#d.githubToken);
-      const about = { routine, policy: rules, startable, added: addedTo(run), now: new Date(), keptChanges: goesOnWithChanges, githubManagement: !!githubAccess() };
+      const rating = readRating(run.rating);
+      // Yours isn't up to an agent, and there's nothing above large.
+      const canRaise = !!rating && rating.by !== null && levelOf(rating) !== "large";
+      const about = { routine, policy: rules, startable, difficulty: rating && { text: inFull(rating, "the user"), idea: rating.idea, canRaise }, added: addedTo(run), now: new Date(), keptChanges: goesOnWithChanges, githubManagement: !!githubAccess() };
       const prompt = cutOff
         ? buildCarryOn({ ...about, replies })
         : resume
@@ -1284,15 +1351,23 @@ export class Runner extends EventEmitter<{ change: [] }> {
         active.tools.created = () => this.#listCreated(run.routineId);
       }
       if (startable.length) {
-        active.tools.start = (name, note, wait) => this.#startFor(run, name, note, wait);
-        active.tools.plan = () => {
-          const codex = currentPlan(db, Date.now(), "codex");
-          return codex?.windows.length ? `Claude:\n${planText(currentPlan(db))}\n\nCodex:\n${planText(codex, Date.now(), "Codex")}` : planText(currentPlan(db));
-        };
+        active.tools.start = (name, note, wait, about) => this.#startFor(run, name, note, wait, about);
+        const asking = routine;
+        active.tools.plan = () => this.limitsText(asking);
       }
+      if (canRaise) active.tools.raise = (difficulty, why) => {
+        const to = { ...checkRating(difficulty, why, run.routineName), by: run.routineName };
+        if (!this.#raise(run.id, to)) throw new ValidationError([`It counts as ${levelOf(readRating(db.run(run.id)!.rating)!)} already, and you can only raise it.`]);
+        log("note", `Found its task harder than it was rated: ${to.level}`, to.why);
+        return `Saved. From the next try on it counts as ${to.level}. This run goes on as it is.`;
+      };
       let { toolCalls } = run;
       let { blocked } = run;
       let pending = 0;
+      /** What waits for you now, by who asked. The run itself is "". */
+      const waits = new Map<string, number>();
+      /** Subagents that are at work or wait for you. The run itself waits for them. */
+      let delegated = 0;
       let heard = false;
 
       /** Saves the rule and uses it for the rest of this run. */
@@ -1310,15 +1385,19 @@ export class Runner extends EventEmitter<{ change: [] }> {
         }
       };
 
-      /** Waits for you. That time doesn't count, and another run can start meanwhile. */
-      const waitFor = async <T>(answered: Promise<T>): Promise<T> => {
+      /** Waits for you. That time doesn't count unless a subagent goes on working, and another run can start meanwhile. */
+      const waitFor = async <T>(answered: Promise<T>, by = ""): Promise<T> => {
         pending++;
+        waits.set(by, (waits.get(by) ?? 0) + 1);
         active.waiting = true;
         db.updateRun(run.id, { status: "waiting" });
         this.#pump();
         try {
           return await answered;
         } finally {
+          const left = waits.get(by)! - 1;
+          if (left) waits.set(by, left);
+          else waits.delete(by);
           if (--pending === 0) {
             // It carries on at once, even if that's briefly one run too many.
             active.waiting = false;
@@ -1364,7 +1443,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         }, limits.approvalMinutes * 60_000);
         log("asked", `Asked you about ${tool}: ${reason}`, detail, by);
         try {
-          const allowed = await waitFor(answered);
+          const allowed = await waitFor(answered, by);
           return allowed && !active.waitsClosed;
         } finally {
           clearTimeout(timer);
@@ -1392,12 +1471,13 @@ export class Runner extends EventEmitter<{ change: [] }> {
         return "Sent. It's in the user's inbox, and on their phone if they've connected Discord. Carry on.";
       };
 
-      // Time spent waiting for your approval doesn't count towards the limit.
+      // Time in which everyone waits for your approval doesn't count towards the limit.
       let worked = 0;
       let last = Date.now();
       clock = setInterval(() => {
         const now = Date.now();
-        if (pending === 0) worked += now - last;
+        const ownWaits = waits.get("") ?? 0;
+        if (timeCounts({ ownWaits, subagents: delegated, waitingSubagents: waits.size - (ownWaits ? 1 : 0) })) worked += now - last;
         last = now;
         if (worked >= limits.minutes * 60_000) void this.#end(active, "limit", `It reached its limit of ${plural(limits.minutes, "minute")}.`);
       }, 1_000);
@@ -1413,10 +1493,17 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (active.ending) throw new Error("Stopped."); // before there was a process to stop
       const launch = (request: AgentRequest, events: AgentEvents) => {
         if (provider === "gemini") return (this.#d.runGemini ?? runGemini)(request, events, active.tools, paths.homes, this.#d.geminiKey?.() ?? null, !!cutOff);
-        if (provider === "codex") return runCodex({ ...request, codexHome: paths.codex }, events);
-        if (provider !== "antigravity") return runClaude({ ...request, subagents: rules.subagents ? buildSubagent(rules) : null, cliTools: rules.cliTools }, events);
+        const subagents = rules.subagents ? buildSubagent(rules) : null;
+        if (provider === "claude") return runClaude({ ...request, subagents, cliTools: rules.cliTools }, events);
+        const letIn = (hands: Hands) => {
+          const token = randomBytes(24).toString("hex");
+          this.#parts.set(token, { active, hands });
+          return { token, leave: () => void this.#parts.delete(token) };
+        };
+        const more = { subagents, letIn, webSearch: !!rules.ownSearch };
+        if (provider === "codex") return runCodex({ ...request, ...more, codexHome: paths.codex }, events);
         return runAgy({
-          ...request, profile: paths.antigravity, before: this.#d.antigravity?.before,
+          ...request, ...more, profile: paths.antigravity, before: this.#d.antigravity?.before,
           checkLaunch: (key) => {
             if (active.ending) throw new Error("Stopped.");
             if (key !== cli) throw new Error("Antigravity changed while this run was getting ready. Start the run again to check the new copy.");
@@ -1457,11 +1544,11 @@ export class Runner extends EventEmitter<{ change: [] }> {
           },
           said: (text, by) => log("text", text, null, by),
           note: (text, by) => log("note", text, null, by),
-          approve: async ({ tool, input, ownOutput, by }) => {
+          approve: async ({ tool, input, ownOutput, already, by }) => {
             const no = (reason: string) => ({ allowed: false, reason });
             if (active.waitsClosed) return no("The run is ending.");
             // The answer to a tool call is the only way to tell a working agent something, so one call is held back for it.
-            const low = warned.has(by ?? "") || isWrappingUp(tool) ? null : runningLow(limits, { worked, toolCalls, tokens, biggestStep });
+            const low = already || warned.has(by ?? "") || isWrappingUp(tool) ? null : runningLow(limits, { worked, toolCalls, tokens, biggestStep, workers: 1 + delegated });
             if (low) {
               warned.add(by ?? "");
               log("note", "Told it to wrap up, because it's nearly at a limit", `${low}\n\nHeld back once: ${tool}`, by);
@@ -1473,12 +1560,15 @@ export class Runner extends EventEmitter<{ change: [] }> {
               return no("The run has used up its tool calls.");
             }
             db.updateRun(run.id, { toolCalls });
-            let decision: Decision = ownOutput ? { action: "allow", reason: "Its own output" } : decide({ tool, input }, rules, by !== undefined);
-            if (tool === AGENT_TOOL && decision.action === "allow" && ++subagents > SUBAGENTS_PER_RUN) decision = { action: "refuse", reason: `This run has started ${SUBAGENTS_PER_RUN} subagents, which is the most it can` };
+            let decision: Decision = already ? { action: rules.ownSearch ? "allow" : "refuse", reason: `${NAMES[provider]} did this by itself` } : ownOutput ? { action: "allow", reason: "Its own output" } : decide({ tool, input }, rules, by !== undefined);
+            // One that's turned away because others are still at work isn't one of the ten.
+            if (tool === AGENT_TOOL && decision.action === "allow" && delegated >= SUBAGENTS_AT_ONCE) decision = { action: "refuse", reason: `${SUBAGENTS_AT_ONCE} subagents are at work already, which is the most at once. Start this one when one of them is done` };
+            else if (tool === AGENT_TOOL && decision.action === "allow" && ++subagents > SUBAGENTS_PER_RUN) decision = { action: "refuse", reason: `This run has started ${SUBAGENTS_PER_RUN} subagents, which is the most it can` };
             const allowed = decision.action === "ask" ? await askUser(tool, input, decision.reason, undefined, by) : decision.action === "allow";
             const detail = JSON.stringify(input, null, 2);
             if (allowed) {
               log("tool", tool, detail, by);
+              if (tool === AGENT_TOOL) delegated++; // until its result is there, see toolFinished
               const what = meaning({ tool, input });
               for (const target of what?.does === "change" ? (what.targets ?? []) : []) {
                 const file = path.resolve(folder, target);
@@ -1497,6 +1587,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
             return allowed ? { allowed, reason: "" } : no(decision.action === "ask" ? "The user didn't approve this." : `Not allowed by the user's rules. ${decision.reason}.`);
           },
           toolFinished: (tool, ok, output, by) => {
+            if (tool === AGENT_TOOL && by === undefined) delegated = Math.max(0, delegated - 1);
             if (!ok) log("note", `${tool} didn't work`, output, by);
           },
         },
@@ -1565,6 +1656,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
     try {
       if (error) log("error", error);
+      // What was too much for one try isn't small. A run that did nothing, or whose provider let it down, says nothing about its task.
+      if ((status === "failed" || status === "limit") && active.reached && (active.ending || !trouble) && this.#raise(run.id, { level: "medium", why: `A run that was rated small ${status === "limit" ? "hit a limit" : "failed"}.`, by: ITSELF })) log("note", "Its task was rated small, and counts as medium from the next try on");
       const endedAt = Date.now();
       db.updateRun(run.id, { status, endedAt, error, headline, summary, needsUser, unreached });
       if (summary || error) {
@@ -1591,7 +1684,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     for (let tries = 0; tries < CHECKS; tries++) {
       const copy = identify(exe);
       if (provider === "antigravity") this.#assertAgySafe(exe, copy);
-      const key = provider === "antigravity" ? agyApproval(exe, copy) : copy;
+      const key = provider === "antigravity" ? agyApproval(exe, copy) : provider === "codex" ? codexApproval(exe, copy) : copy;
       if (db.setting(setting) === key) return copy;
       const one = `${provider}|${key}`;
       try {
@@ -1614,24 +1707,56 @@ export class Runner extends EventEmitter<{ change: [] }> {
     throw new Error(`${name[0].toUpperCase()}${name.slice(1)} kept changing while Nightshift checked it, probably because it's being updated, so nothing was started with it. Try again in a few minutes. (${exe})`);
   }
 
-  /** Whether this version of the Claude CLI also asks for what subagents do. If not, or if it has none, runs do without them. */
-  async #canDelegate(exe: string, log: (kind: "note", text: string) => void): Promise<boolean> {
+  /** Whether this version of the CLI also asks for what subagents do. If not, or if it has none, runs do without them. */
+  #canDelegate(provider: "claude" | "codex" | "antigravity", exe: string, cli: string, log: (kind: "note", text: string) => void): Promise<boolean> {
+    const before = this.#d.antigravity?.before;
+    const about = {
+      claude: { setting: "checkedSubagents", name: "the Claude CLI", approval: claudeApproval, check: probeSubagents },
+      codex: { setting: "checkedCodexSubagents", name: "Codex", approval: codexApproval, check: probeCodexSubagents },
+      antigravity: { setting: "checkedAgySubagents", name: "Antigravity", approval: agyApproval, check: (e: string) => probeAgySubagents(e, before, cli) },
+    }[provider];
+    return this.#passes({ ...about, check: this.#d.checkSubagents ?? about.check, what: "subagents", holds: "them" }, exe, log);
+  }
+
+  /** Who gets the search words if this run may use the program's own web search, which doesn't ask. */
+  async #canSearch(provider: "codex" | "antigravity" | "gemini", routine: Routine, exe: string, cli: string, log: (kind: "note", text: string) => void): Promise<PolicyContext["ownSearch"]> {
+    if (provider === "gemini") {
+      log("note", `The CLI's own search tools are turned on for this routine, but this run uses ${NAMES[provider]}, so it uses Nightshift's own tools instead`);
+      return undefined;
+    }
+    if (!everySite(routine.permissions)) {
+      log("note", `${NAMES[provider]}'s own web search stays off in this run, because it doesn't ask before it searches, and the routine's rules don't allow every website`);
+      return undefined;
+    }
+    if (provider === "codex") return "OpenAI"; // its other tools are gone altogether, which its first check has looked at
+    const check = (e: string) => probeAgySearch(e, this.#d.antigravity?.before, cli);
+    return (await this.#passes({ setting: "checkedAgySearch", name: "Antigravity", approval: agyApproval, check, what: "its own web search", holds: "it" }, exe, log)) ? "Google" : undefined;
+  }
+
+  /** Whether this version of a CLI passes the check of something extra. If not, the run does without that and says why. */
+  async #passes({ setting, name, approval, check, what, holds }: { setting: string; name: string; approval(exe: string): string; check(exe: string): Promise<void>; what: string; holds: string }, exe: string, log: (kind: "note", text: string) => void): Promise<boolean> {
     const { db } = this.#d;
-    const key = claudeApproval(exe);
-    if (db.setting("checkedSubagents") === key) return true;
-    if (this.#noSubagents.has(key)) return false;
-    const one = `subagents|${key}`;
+    const key = approval(exe);
+    if (db.setting(setting) === key) return true;
+    const without = (why: string) => {
+      log("note", `This run does without ${what}, because ${why}`);
+      return false;
+    };
+    const one = `${setting}|${key}`;
+    const failed = this.#failedExtras.get(one);
+    if (failed !== undefined) return without(failed);
     try {
-      if (!this.#checking.has(one)) this.#checking.set(one, (this.#d.checkSubagents ?? probeSubagents)(exe).finally(() => this.#checking.delete(one)));
+      if (!this.#checking.has(one)) this.#checking.set(one, check(exe).finally(() => this.#checking.delete(one)));
       await this.#checking.get(one);
     } catch (e) {
+      if (e instanceof AgyUnsafe) throw e; // it really got around the rules, so nothing may start with this copy
       // Until the next start of Nightshift or the next version, so that a check that only took too long gets another chance.
-      this.#noSubagents.add(key);
-      log("note", `This run does without subagents, because Nightshift couldn't confirm that this version of the Claude CLI holds them to your rules. ${(e as Error).message}`);
-      return false;
+      const why = `Nightshift couldn't confirm that this version of ${name} holds ${holds} to your rules. ${(e as Error).message}`;
+      this.#failedExtras.set(one, why);
+      return without(why);
     }
-    if (claudeApproval(exe) !== key) return false; // it was updated meanwhile, so the next run checks that one
-    db.setSetting("checkedSubagents", key);
+    if (approval(exe) !== key) return without(`${name} was updated while Nightshift checked it. The next run checks the new version.`);
+    db.setSetting(setting, key);
     return true;
   }
 
@@ -1654,7 +1779,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (trouble.kind === "offline" || begun || !routine || run.trigger === "spare" || this.#choice(routine) !== "auto") return null;
     const now = Date.now();
     if (trouble.kind === "limit") markBlocked(this.#d.db, provider, trouble.until && trouble.until > now ? trouble.until : now + LIMIT_WAIT);
-    const other = goToOther(provider, trouble.kind, this.#standing(routine), taskOf(routine));
+    const other = goToOther(provider, trouble.kind, this.#standing(routine), taskOf(routine, readRating(run.rating)));
     if (!other) return null;
     const on = `on ${NAMES[other.to]}`;
     return other.until ? { to: other.to, until: other.until, words: `${on} at ${new Date(other.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, when its limit should be over` } : { to: other.to, until: now, words: `right away ${on}` };

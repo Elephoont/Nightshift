@@ -85,6 +85,17 @@ test("anything it does by itself is noticed, unless that was refused", () => {
   assert.ok(step("mcp_nightshift_Read", { subagent_info: {} }));
   assert.ok(agyDidItself({ step_type: "tool", state: "DONE" }), "also if it doesn't say what it was");
   assert.equal(agyDidItself({ step_type: "agent_response", state: "DONE" }), null);
+  // What 1.6.7 says about a subagent of its own: asked for, refused by the hook, and really started.
+  const agents = (state: string, subagents: unknown) => agyDidItself({ step_type: "subagent", state, tool_name: "invoke_subagent", subagent_info: { subagents } });
+  const asked = { type_name: "self", role: "Greeter", initial_prompt: "hi" };
+  assert.deepEqual([agents("ACTIVE", [asked]), agents("ERROR", [])], [null, null], "a refused one is no reason to stop");
+  const started = { ...asked, conversation_id: "763f60f5" };
+  for (const [state, list] of [["DONE", [started]], ["ACTIVE", [started]], ["ERROR", [started]], ["DONE", []], ["ERROR", [asked]], ["ERROR", undefined], ["ACTIVE", undefined], ["ODD", []]] as const) assert.equal(agents(state, list), "another agent", state);
+  // Its web search is fine in a run that has it, and nothing that only looks like it.
+  const searching = (name: unknown, more: object = {}) => agyDidItself({ step_type: "tool", state: "DONE", tool_name: name, tool_info: { name }, ...more }, true);
+  assert.deepEqual([searching("search_web"), step("search_web")], [null, "search_web"]);
+  for (const name of ["run_command", "search_web2", "Search_Web", "read_url"]) assert.equal(searching(name), name);
+  assert.ok(searching("search_web", { tool_info: { name: "run_command" } }) && searching("run_command", { tool_info: { name: "search_web" } }) && searching("search_web", { subagent_info: {} }) && searching(undefined));
 });
 
 test("the check calls each tool the way it's offered, so that a refusal is about the rules", () => {

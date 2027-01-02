@@ -26,7 +26,7 @@ export interface AgentRequest {
   mcp: { url: string; token: string };
   /** Replaces parts of its environment. */
   env?: Record<string, string>;
-  /** What a subagent is told besides its task. Without this there are none. Only for the Claude CLI. */
+  /** What a subagent is told besides its task. Without this there are none. Not for the Gemini API. */
   subagents?: string | null;
   /** Also offer Claude Code's built-in Grep, Glob and (when website rules allow) WebSearch. Only for the Claude CLI. */
   cliTools?: boolean;
@@ -49,9 +49,10 @@ export interface AgentEvents {
   note(text: string, by?: string): void;
   /**
    * Must resolve before the tool runs. `ownOutput` marks reading back what an allowed tool printed
-   * earlier in this conversation, which the CLI had saved to a file because it was long.
+   * earlier in this conversation, which the CLI had saved to a file because it was long. `already` is for a web
+   * search that Codex or Antigravity has done by itself: it can't be held back, so it's only counted, logged and checked.
    */
-  approve(call: { tool: string; input: unknown; ownOutput?: boolean; by?: string }): Promise<{ allowed: boolean; reason: string }>;
+  approve(call: { tool: string; input: unknown; ownOutput?: boolean; already?: boolean; by?: string }): Promise<{ allowed: boolean; reason: string }>;
   toolFinished(tool: string, ok: boolean, output: string, by?: string): void;
 }
 
@@ -116,6 +117,16 @@ const runEnvironment = (): NodeJS.ProcessEnv => ({
 
 /** How many subagents can be at work at once. The CLI turns down any more. */
 export const SUBAGENTS_AT_ONCE = 3;
+/** What a subagent is called in the log and the inbox: what it was started for, and a number if there's one like it. */
+export function subagentName(description: unknown, taken: Iterable<string>): string {
+  const words = typeof description === "string" ? description.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+  const name = words || "Subagent";
+  const all = new Set(taken);
+  for (let n = 1; ; n++) {
+    const unique = n === 1 ? name : `${name} (${n})`;
+    if (!all.has(unique)) return unique;
+  }
+}
 /** How long to wait to hear whether a call is a subagent's. It normally takes a few milliseconds. */
 const WHO_ASKS = 10_000;
 
@@ -298,16 +309,6 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
 
   const nameOf = (call: string) => subagents.get(call) ?? "Subagent";
 
-  function named(description: unknown): string {
-    const words = typeof description === "string" ? description.replace(/\s+/g, " ").trim().slice(0, 60) : "";
-    const name = words || "Subagent";
-    const taken = new Set(subagents.values());
-    for (let n = 1; ; n++) {
-      const unique = n === 1 ? name : `${name} (${n})`;
-      if (!taken.has(unique)) return unique;
-    }
-  }
-
   function assistant(m: any): void {
     const { message } = m;
     // Set for everything that a subagent says and does.
@@ -331,7 +332,7 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
         events.said(block.text.trim(), by);
       } else if (block.type === "tool_use") {
         tools.set(block.id, plainName(block.name));
-        if (block.name === AGENT_TOOL && by === undefined) subagents.set(block.id, named(block.input?.description));
+        if (block.name === AGENT_TOOL && by === undefined) subagents.set(block.id, subagentName(block.input?.description, subagents.values()));
         callers.set(block.id, by);
         waiting.get(block.id)?.();
       }

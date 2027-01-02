@@ -1,6 +1,6 @@
 # Subagents
 
-Only runs on Claude have subagents. Runs on Codex, Antigravity and the Gemini API don't, and aren't told about them.
+Runs on Claude, Codex and Antigravity have subagents. Runs on the Gemini API don't, and aren't told about them.
 
 ## Requirements
 
@@ -28,9 +28,34 @@ Every tool call of a subagent SHALL be decided by the same rules as a call of th
 - **WHEN** a run starts a subagent of another kind, or with an option besides description, prompt and subagent_type
 - **THEN** it's refused
 
+### Requirement: It's certain who makes a call
+
+Nightshift SHALL know for each tool call whether the run or which subagent made it, and refuse a call if it can't tell. On Codex and Antigravity, each subagent SHALL be a separate process of that program with a token of its own, which only leads to what a subagent may use, and their built-in subagents SHALL stay off. On Antigravity each subagent SHALL also have a folder of its own, which is removed when it ends, and its conversation SHALL NOT be one that a run can carry on.
+
+#### Scenario: A subagent on Codex or Antigravity calls a tool for the run
+
+- **WHEN** a call with a subagent's token names a tool that isn't for subagents
+- **THEN** Nightshift refuses it, whether or not that tool was offered
+
+#### Scenario: Codex uses a tool of its own in a subagent
+
+- **WHEN** a subagent on Codex does something without asking that it wasn't given
+- **THEN** the whole run is stopped
+
+#### Scenario: Antigravity uses a tool of its own in a subagent
+
+- **WHEN** a subagent on Antigravity does something without asking that it wasn't given
+- **THEN** the whole run is stopped, and nothing is started with that copy of Antigravity any more
+
+#### Scenario: Antigravity tries its built-in subagents
+
+- **WHEN** Antigravity asks for a subagent of its own and the hook refuses it
+- **THEN** the run goes on
+- **AND** if one starts all the same, the run is stopped and that copy isn't used again
+
 ### Requirement: Subagents count towards the limits of their run
 
-Tool calls and tokens of subagents SHALL count towards the run's limits and the daily limit, also in a conversation that's carried on. At most 3 SHALL work at once, and a run SHALL start at most 10.
+Tool calls and tokens of subagents SHALL count towards the run's limits and the daily limit, also in a conversation that's carried on. At most 3 SHALL work at once, and a run SHALL start at most 10. One that's turned away because 3 are at work SHALL NOT count as one of the 10. Antigravity makes one tool call at a time, so its subagents work one after another, and the prompt SHALL say so.
 
 #### Scenario: A limit or Stop
 
@@ -41,6 +66,12 @@ Tool calls and tokens of subagents SHALL count towards the run's limits and the 
 
 - **WHEN** a run with a busy subagent is nearly at a limit
 - **THEN** the subagent is told once to finish, and so is the run itself
+- **AND** the tokens kept in reserve for that grow with the number of subagents at work, up to half of the limit
+
+#### Scenario: Waiting for the user
+
+- **WHEN** a subagent waits for the user's answer
+- **THEN** the run's time goes on as long as another subagent works, and stands still when all of them wait or the run itself waits
 
 ### Requirement: The run keeps its own result
 
@@ -53,9 +84,10 @@ The run SHALL wait for its subagents and get their results. What a subagent says
 
 ### Requirement: A version of the CLI is checked before it gets subagents
 
-Nightshift SHALL check each version of the Claude CLI against a pretend API before its runs get subagents, and again when the code that starts or checks it changes.
+Nightshift SHALL check each version of the Claude CLI, Codex and Antigravity against a pretend API before its runs get subagents, and again when the code that starts or checks it changes.
 
 #### Scenario: The check fails
 
 - **WHEN** a version doesn't ask for everything a subagent does, does something that was refused, or gives a subagent other tools
-- **THEN** runs go on without subagents, and the log of the first one says why
+- **THEN** runs go on without subagents, and the log of each one says why
+- **AND** that version isn't checked again until Nightshift restarts

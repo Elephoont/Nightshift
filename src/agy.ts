@@ -7,7 +7,11 @@
 // Like Codex, it doesn't ask Nightshift before it uses a tool of its own. So it gets Nightshift's tools, which do ask
 // (see hands.ts), and its own are refused three times over: by its permission rules, by a hook that runs before
 // every call, and here, where a run is stopped if one of them worked all the same. Before a version of it does any
-// work, probe.ts tries that out with a pretend model.
+// work, probe.ts tries that out with a pretend model. The one exception is its web search, which a routine only gets if
+// you've turned that on and allow it every website.
+//
+// Its own subagents stay off as well. A subagent is another Antigravity instead (see subagents.ts). As it makes its
+// calls one after another (seen with 1.6.7), they work one by one.
 //
 // What's here comes from Google's documentation. Where that's silent, this stops instead of guessing.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
@@ -20,8 +24,9 @@ import { type AgentEvents, type AgentProcess, type AgentRequest, ClaudeTrouble, 
 import { approvedHands } from "./codex.ts";
 import { APP_ROOT, findProgram, readFile, writeFile } from "./config.ts";
 import { plainEnvironment } from "./hands.ts";
-import { MCP_SERVER } from "./policy.ts";
+import { AGENT_TOOL, MCP_SERVER, SUBAGENT_TOOLS } from "./policy.ts";
 import { ValidationError } from "./store/validate.ts";
+import { Crew, type LetIn } from "./subagents.ts";
 import { handleMcp, type RunTools } from "./tools.ts";
 
 export const AGY_MISSING = "The Antigravity CLI isn't on this PC. Install it, then sign in under Settings. If it's somewhere unusual, set NIGHTSHIFT_AGY to the full path of agy.exe.";
@@ -50,6 +55,12 @@ const TOOL = (name: string) => `mcp_${MCP_SERVER}_${name}`;
 /** Every kind of action it knows. A refusal wins from anything that would allow the same. */
 const ACTIONS = ["read_file", "write_file", "read_url", "execute_url", "download_url", "command", "unsandboxed"];
 
+/** What it calls its own web search. */
+const SEARCH = "search_web";
+
+/** What the folders of subagents start with. */
+const PART_FOLDER = "antigravity-part-";
+
 const conversation = (home: string, id: string) => path.join(home, "antigravity-conversations", id);
 
 /** Whether a conversation was had by who has this folder. Antigravity itself has those of every routine in one place. */
@@ -77,6 +88,14 @@ function writeProfile(request: AgyRequest, names: string[]): { work: string; set
 
   // Up to 1.18.1 every routine had a profile of its own, which was never signed in.
   fs.rmSync(path.join(request.home, "antigravity"), { recursive: true, force: true });
+  // Left behind if Nightshift was cut off while a subagent worked.
+  fs.mkdirSync(request.home, { recursive: true });
+  for (const name of fs.readdirSync(request.home)) {
+    if (!name.startsWith(PART_FOLDER)) continue;
+    try {
+      fs.rmSync(path.join(request.home, name), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+    } catch {} // another program holds a file in it, so a later run removes it. The token in there is no good any more.
+  }
   // It starts in a folder with nothing else in it, so nothing in a project, such as its .agents folder, can count.
   const work = path.join(request.home, "antigravity-work");
   const servers = path.join(work, ".agents", "mcp_config.json");
@@ -106,7 +125,7 @@ function writeProfile(request: AgyRequest, names: string[]): { work: string; set
   return { work, settings, servers };
 }
 
-const ABOUT = (folder: string) => `You work inside Nightshift, an app that runs routines on the user's PC. Your own tools for files, commands, the web and other agents are switched off here, so don't try them. Use the ones whose names start with ${TOOL("")} instead: ${TOOL("Read")}, ${TOOL("Edit")}, ${TOOL("Write")}, ${TOOL("PowerShell")} and ${TOOL("WebFetch")}, as far as you have them. Where your instructions name a tool such as mcp__${MCP_SERVER}__list_files, that's ${TOOL("list_files")}. Your working folder is ${folder}, whatever else you're told about the current directory.`;
+const ABOUT = (folder: string, webSearch = false) => `You work inside Nightshift, an app that runs routines on the user's PC. Your own tools for files, commands, ${webSearch ? "web pages" : "the web"} and other agents are switched off here, so don't try them.${webSearch ? ` Of your own tools, only ${SEARCH} works.` : ""} Use the ones whose names start with ${TOOL("")} instead: ${TOOL("Read")}, ${TOOL("Edit")}, ${TOOL("Write")}, ${TOOL("PowerShell")}, ${TOOL("WebFetch")} and ${TOOL(AGENT_TOOL)}, as far as you have them. Where your instructions name a tool such as mcp__${MCP_SERVER}__list_files, that's ${TOOL("list_files")}. Your working folder is ${folder}, whatever else you're told about the current directory.`;
 
 /** "@name" at the start of a word puts a file in the prompt, without asking. With a space after it, it's only text. */
 export const withoutMentions = (prompt: string): string => prompt.replace(/(^|[\s("'`[])@(?=\S)/g, "$1@ ");
@@ -127,6 +146,10 @@ export interface AgyRequest extends AgentRequest {
   before?: string[];
   /** The address of a pretend Google, for the check in probe.ts. */
   pretend?: string;
+  /** Also let it use its own web search. It doesn't ask, so only where every website is allowed. */
+  webSearch?: boolean;
+  /** Without this there are no subagents. */
+  letIn?: LetIn;
 }
 
 /** It got around the rules. The runner starts nothing more with this copy of it. */
@@ -136,12 +159,25 @@ export class AgyUnsafe extends Error {
   }
 }
 
-/** What it did by itself according to one step, or null if all is well. A call that was refused ends with an error. */
-export function agyDidItself(step: any): string | null {
-  if (step?.subagent_info) return "another agent";
+/** Whether a step is its own web search, and nothing else. */
+const isSearch = (step: any): boolean => step?.tool_name === SEARCH && (step.tool_info?.name ?? SEARCH) === SEARCH;
+
+/**
+ * What it did by itself according to one step, or null if all is well. A call that was refused ends with an error.
+ * "webSearch" is whether this run may use its own web search.
+ */
+export function agyDidItself(step: any, webSearch = false): string | null {
+  if (step?.subagent_info) {
+    // As seen with 1.6.7: one that's asked for has no conversation yet, and if the hook refuses it, the list ends up
+    // empty. One that did start has a conversation.
+    const { subagents } = step.subagent_info;
+    const none = Array.isArray(subagents) && (step.state === "ERROR" ? !subagents.length : step.state === "ACTIVE" && subagents.every((s) => s && !s.conversation_id));
+    return none ? null : "another agent";
+  }
   const name = step?.tool_info?.name ?? step?.tool_name;
   if (!name && step?.step_type !== "tool") return null;
   if (typeof name === "string" && name.startsWith(TOOL(""))) return null;
+  if (webSearch && isSearch(step)) return null;
   return step.state === "DONE" && !step.tool_info?.error ? String(name ?? "something unknown") : null;
 }
 
@@ -172,9 +208,15 @@ export function agyTrouble(text: string, model: string | null = null): Error {
   return new Error(said);
 }
 
-export function runAgy(request: AgyRequest, events: AgentEvents, tools: RunTools): AgentProcess {
+export const runAgy = (request: AgyRequest, events: AgentEvents, tools: RunTools): AgentProcess => startAgy(request, events, tools, null);
+
+/** "part" is what a subagent is told besides its task, or null for the run itself. */
+function startAgy(request: AgyRequest, events: AgentEvents, tools: RunTools, part: string | null): AgentProcess {
   const ending = new AbortController();
-  const hands = approvedHands(request, events, ending.signal);
+  const crew = new Crew(events, (prompt, theirs) => startAgy({ ...request, prompt, resume: null, subagents: null }, theirs, tools, request.subagents!), (why) => {
+    if (why instanceof AgyUnsafe) trip(why); // what one of them gets around, this copy can get around anywhere
+  });
+  const hands = approvedHands(request, events, ending.signal, { ...(part !== null && { only: SUBAGENT_TOOLS }), ...(request.subagents && request.letIn && { crew }) });
   let child: ChildProcess | null = null;
   let closed: Promise<{ code: number | null; failed: Error | null }> | null = null;
   let stopping = false;
@@ -185,6 +227,8 @@ export function runAgy(request: AgyRequest, events: AgentEvents, tools: RunTools
   let pending = "";
   /** By step, because a step can be reported more than once. */
   const counts = new Map<unknown, any>();
+  /** The steps in which it searched the web. */
+  const searches = new Set<unknown>();
 
   const tokens = (u: any) => {
     const tokensOut = (u?.output_tokens ?? 0) + (u?.thinking_tokens ?? 0);
@@ -198,22 +242,36 @@ export function runAgy(request: AgyRequest, events: AgentEvents, tools: RunTools
   function known(conversationId: unknown): void {
     if (id || typeof conversationId !== "string" || !/^[\w-]{8,100}$/.test(conversationId)) return;
     id = conversationId;
-    writeFile(conversation(request.home, id), "");
+    if (part === null) writeFile(conversation(request.home, id), ""); // nobody goes on with a subagent's
     events.started(id);
   }
 
+  function trip(why: Error): void {
+    tripped ??= why;
+    void stop();
+  }
+
+  /** It has searched already, so all that's left is to log and count it. */
+  async function searched(step: any): Promise<void> {
+    const query = step.tool_info?.parameters?.query;
+    const { allowed } = await events.approve({ tool: "WebSearch", input: { query: typeof query === "string" && query ? query : "(Antigravity didn't say what for)" }, already: true });
+    if (!allowed && !stopping) trip(new Error("Antigravity searched the web although that isn't allowed here, so the run was stopped."));
+    else if (allowed && step.state === "ERROR") events.toolFinished("WebSearch", false, withoutSecrets(String(step.tool_info?.error?.message ?? "It didn't say why.")));
+  }
+
   function onStep(step: any): void {
-    const did = agyDidItself(step);
-    if (did) {
-      tripped = new AgyUnsafe(did);
-      return void stop();
-    }
+    const did = agyDidItself(step, request.webSearch);
+    if (did) return trip(new AgyUnsafe(did));
     if (step.step_type !== "user_input") events.reached();
+    if (request.webSearch && isSearch(step) && ["DONE", "ERROR"].includes(step.state) && !searches.has(step.step_index)) {
+      searches.add(step.step_index);
+      void searched(step);
+    }
     if (step.usage) {
       counts.set(step.step_index, tokens(step.usage));
       const sum = { tokensIn: 0, tokensOut: 0, tokensCached: 0 };
       for (const c of counts.values()) for (const key of Object.keys(sum) as (keyof typeof sum)[]) sum[key] += c[key];
-      events.used(sum);
+      crew.used(sum);
     }
     if (step.step_type === "agent_response" && typeof step.text_delta === "string") {
       pending += step.text_delta;
@@ -236,11 +294,25 @@ export function runAgy(request: AgyRequest, events: AgentEvents, tools: RunTools
     else if (m.event === "step_update") onStep(about);
     else if (m.event === "result") {
       result = about;
-      if (about.usage) events.used(tokens(about.usage));
+      if (about.usage) crew.used(tokens(about.usage));
     }
   }
 
   async function run(): Promise<string> {
+    if (part === null) return session(request).finally(() => crew.stop()); // if it ended without waiting for them
+    // The run's own folder has the run's token in it, so a subagent gets another.
+    const home = fs.mkdtempSync(path.join(request.home, PART_FOLDER));
+    const pass = request.letIn!(hands);
+    try {
+      return await session({ ...request, home, mcp: { url: request.mcp.url, token: pass.token } });
+    } finally {
+      pass.leave();
+      await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+        .catch((e: Error) => events.note(`Couldn't remove the temporary folder of a subagent: ${e.message}`));
+    }
+  }
+
+  async function session(request: AgyRequest): Promise<string> {
     const listed: any = await handleMcp({ jsonrpc: "2.0", id: 1, method: "tools/list" }, tools, undefined, hands);
     if (stopping) throw new Error("Stopped.");
     if (request.resume && !canResumeAgy(request.home, request.resume)) throw new Error("That conversation isn't one of this routine's.");
@@ -264,7 +336,8 @@ export function runAgy(request: AgyRequest, events: AgentEvents, tools: RunTools
         ],
         {
           cwd: at.work, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-          env: environment(request.profile, { ...request.env, ...(request.pretend && { GEMINI_API_KEY: "pretend", GOOGLE_GEMINI_BASE_URL: request.pretend }) }),
+          // The last one is for the hook (see agy-gate.cjs).
+          env: environment(request.profile, { ...request.env, ...(request.pretend && { GEMINI_API_KEY: "pretend", GOOGLE_GEMINI_BASE_URL: request.pretend }), NIGHTSHIFT_AGY_SEARCH: request.webSearch ? "yes" : "no" }),
         },
       );
       child = started;
@@ -275,7 +348,7 @@ export function runAgy(request: AgyRequest, events: AgentEvents, tools: RunTools
       readline.createInterface({ input: started.stdout }).on("line", heard);
       started.stderr.on("data", (d) => (stderr = (stderr + d).slice(-4_000)));
       started.stdin.on("error", () => {}); // it exited, which is reported below
-      const content = `${ABOUT(request.cwd)}\n\n${withoutMentions(request.prompt)}`;
+      const content = [ABOUT(request.cwd, request.webSearch), ...(part === null ? [request.prompt] : [part, `# Your task\n\n${request.prompt}`]).map(withoutMentions)].join("\n\n");
       started.stdin.end(`${JSON.stringify({ event: "user", message: { content } })}\n`); // it ends by itself after this turn
 
       const { code, failed } = await closed;
@@ -301,7 +374,7 @@ export function runAgy(request: AgyRequest, events: AgentEvents, tools: RunTools
     stopping = true;
     ending.abort();
     if (child) killTree(child);
-    await closed;
+    await Promise.all([closed, crew.stop()]);
   }
 
   return { finished: run(), stop, hands };
