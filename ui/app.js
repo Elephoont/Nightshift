@@ -302,7 +302,7 @@ const INBOX_TABS = [
 ];
 
 /** The start of a message as plain words, to go under its title in the list. */
-const preview = (body) => body.slice(0, 400).replace(/```|[#*`>|]|^\s*[-+] /gm, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim().slice(0, 200);
+const preview = (body) => body.slice(0, 400).replace(/```|[#*`>|]|^\s*[-+] /gm, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim().slice(0, 200);
 
 /** What goes with a message: a reply, the run it came from and its routine. Beside it if there's room, and under it otherwise. */
 function InboxSide({ item, state }) {
