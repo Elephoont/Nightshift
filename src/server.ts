@@ -479,6 +479,11 @@ export function createServer(d: ServerDeps): Hono {
     d.db.setSetting(DEVELOPMENT_HANDOFF_SETTING, on ? "yes" : "no");
     return ok(c);
   });
+  app.put("/api/update/role", async (c) => {
+    const { role, repo } = await body(c);
+    d.updater.setStanding(role, repo);
+    return ok(c);
+  });
   app.put("/api/update/source", async (c) => {
     d.updater.setSource(String((await body(c)).folder ?? "").trim());
     return ok(c);

@@ -396,6 +396,9 @@ test("listing and searching show only what the rules allow", async () => {
   assert.match(await find("needle", "C:\\Windows", null, ctx()), /^Refused/);
   assert.match(listed, /left out, because your rules/, "says that .env.local is missing, without naming it");
   assert.doesNotMatch(elsewhere, /left out, because your rules/);
+  // A routine with a browser has a function among its rules, which can't go to the worker.
+  const browsing = { ...c, browser: { closed: () => [1] } };
+  assert.deepEqual([await find(null, null, null, browsing), await find("needle", null, null, browsing)], [listed, found]);
 });
 
 test("file name patterns", () => {

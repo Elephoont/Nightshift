@@ -49,6 +49,17 @@ describe("runs with a browser", { skip: noClaude || noBrowser, concurrency: 2, t
     assert.equal(fs.readFileSync(file).subarray(1, 4).toString(), "PNG");
   });
 
+  test("can list and search files next to it, and refused ones stay hidden", async () => {
+    const folder = tempDir();
+    for (const name of ["open.txt", "hidden.txt"]) fs.writeFileSync(path.join(folder, name), `needle in ${name}`);
+    const rules = permissions({ sites: allowing("localhost"), files: [{ path: "hidden.txt", read: "refuse", change: "refuse" }] });
+    const run = await app.run(await create("Searches", '[[tool:mcp__nightshift__list_files {}]] [[tool:mcp__nightshift__search_files {"text":"needle"}]] [[say:ok]]', { folder, permissions: rules }));
+    assert.equal(run.status, "succeeded", JSON.stringify(run));
+    const answers = mine("Searches").map((r) => r.lastText);
+    assert.ok(answers.some((a) => /open\.txt:1: needle in open\.txt/.test(a)) && answers.some((a) => /^open\.txt$/m.test(a)), JSON.stringify(answers));
+    for (const a of answers.slice(1)) assert.doesNotMatch(a, /hidden\.txt|could not be cloned/);
+  });
+
   test("don't have one unless it's turned on, or if no website is allowed", async () => {
     for (const [name, more, noted] of [["Off", { browser: false }, false], ["Nowhere", { permissions: permissions() }, true]] as const) {
       const run = await app.run(await create(name, `${own("open", { url: here("/form") })} [[say:ok]]`, more));

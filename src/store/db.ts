@@ -122,7 +122,10 @@ export class Db {
   constructor(file: string) {
     this.#db = new DatabaseSync(file);
     this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 3000;");
+    const isNew = !this.#get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'");
     this.#db.exec(SCHEMA);
+    // A new installation is never the main one by itself. One from before there were roles is asked (see role.ts).
+    if (isNew) this.setSetting("role", "use");
     for (const [table, columns] of Object.entries(ADDED)) {
       const existing = this.#all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
       for (const [name, type] of Object.entries(columns)) if (!existing.includes(name)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);

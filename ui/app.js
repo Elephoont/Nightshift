@@ -1184,7 +1184,34 @@ function UpdateSettings({ version, handoff, routines }) {
     ${(handoff.unlimited || (from && to)) && html`<${Check} checked=${handoff.unlimited} set=${(on) => act("PUT", "/update/development-handoff", { on })} label="Remove the 24-hour start cap for the development handoff" hint=${`${from?.name ?? handoff.from} can start ${to?.name ?? handoff.to} beyond six starts in 24 hours. This still requires permission to start the routine.`} />`}
     <${Field} label="Source folder" hint="New versions come from here. Leave empty for the folder Nightshift was installed from."><input class="mono" value=${folder ?? u.source ?? ""} onInput=${(e) => setFolder(e.target.value)} /><//>
     ${folder !== null && html`<div class="row"><button onClick=${save}>Save folder</button><button onClick=${() => setFolder(null)}>Cancel</button></div>`}
+    <${RoleSettings} standing=${u.standing} />
     <${ReleaseSettings} releases=${u.releases} busy=${!!u.stage} />`;
+}
+
+const ROLES = [
+  ["use", "Only use it", "It gets new versions from someone else, or from the source folder. Its routines can't publish releases."],
+  ["contributor", "Contributor", "You work on Nightshift and send your changes to the main repository as pull requests. Its routines can't publish releases or merge there."],
+  ["main", "Main", "New versions are made here. Routines can publish them, and with your yes they take in pull requests from others. One repository has one main Nightshift."],
+];
+
+/** What this Nightshift is for. Nobody but you can set it. */
+function RoleSettings({ standing: s }) {
+  const [role, setRole] = useState(null);
+  const [repo, setRepo] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const chosen = role ?? s.role;
+  const name = (repo ?? s.repo ?? (chosen && chosen !== "use" ? s.suggested : "")).trim();
+  const changed = chosen && (chosen !== s.role || name !== (s.repo ?? ""));
+  const save = async () => {
+    setBusy(true);
+    if (await act("PUT", "/update/role", { role: chosen, repo: name })) setRole(null), setRepo(null), toast("Saved.");
+    setBusy(false);
+  };
+  return html`<h3>What this Nightshift is for</h3>
+    ${!s.role && html`<div class="note">Not chosen yet, so everything works as before. Pull requests from others can only be taken in once this is the main one.</div>`}
+    <${Field} label="This Nightshift is" hint=${ROLES.find(([v]) => v === chosen)?.[2] ?? "Agents can see this, but not change it."}><select value=${chosen ?? ""} onChange=${(e) => setRole(e.target.value)}>${!s.role && html`<option value="" disabled>Choose</option>`}${ROLES.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+    ${chosen && chosen !== "use" && html`<${Field} label="Main repository" hint="On GitHub, where the versions come from."><input class="mono" autocomplete="off" value=${repo ?? s.repo ?? s.suggested} placeholder="owner/repository" onInput=${(e) => setRepo(e.target.value)} /><//>`}
+    ${changed && html`<div class="row"><button class="main" disabled=${busy || (chosen !== "use" && !name)} onClick=${save}>${busy ? "Saving..." : "Save"}</button><button onClick=${() => (setRole(null), setRepo(null))}>Cancel</button></div>`}`;
 }
 
 /** Updates from what someone published on GitHub, instead of from a folder on this PC. */

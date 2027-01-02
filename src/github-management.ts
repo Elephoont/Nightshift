@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { type GitHubPosts, marked, MAX_SIGNED, sign } from "./github-posts.ts";
 import { describeRelease, GitHubError, type KeptRelease, publishRelease } from "./release-publish.ts";
+import { sameRepo, type Standing } from "./role.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
+import type { PullToTake } from "./take-in.ts";
+import type { TakenIn } from "./updates.ts";
 
 export const GITHUB_MANAGE = "github-manage";
 
@@ -211,6 +214,22 @@ export interface GitHubManagementAccess {
 export interface GitHubHands {
   confirm?(wants: string, reason: string, input: object): Promise<boolean>;
   posts?: GitHubPosts;
+  /** What this Nightshift is for. Asked again right before a merge. */
+  standing?(): Standing;
+  takeIn?: TakesIn;
+}
+
+/** Takes pull requests into the source that versions are made from (see takeIn in updates.ts). */
+export interface TakesIn {
+  /** The repository that the source comes from. */
+  origin(): string | null;
+  /** Throws if it can't be done now. */
+  may(repo: string): void;
+  /** Throws unless the source is level with this commit, the newest on main. */
+  checkLevel(main: string): Promise<void>;
+  /** Only with the user's yes for exactly this commit. Gives what to tell the agent. */
+  start(pull: PullToTake, token: string): Promise<string>;
+  taken(): TakenIn[];
 }
 
 interface Account {
@@ -412,7 +431,7 @@ export async function manageGitHubRepo(
   };
 
   /** Someone else's code, or from who knows where, is only merged once the user has said yes to exactly this commit. */
-  const askToMerge = async (pull: Pull, head: string, how: string, why: { reason: string; others?: string[] }) => {
+  const askToMerge = async (pull: Pull, head: string, how: string, why: { reason: string; others?: string[] }, wants = "merge") => {
     checkHead(pull, head);
     if (pull.mergeable === false) throw new Error("This pull request has conflicts, so it can't be merged. The user wasn't asked.");
     const files = await request(`${root}/pulls/${pull.number}/files?per_page=${SHOWN_FILES}`) as { filename?: unknown; previous_filename?: unknown; status?: unknown; additions?: unknown; deletions?: unknown }[];
@@ -420,7 +439,7 @@ export async function manageGitHubRepo(
     const more = Number(pull.changed_files) - files.length;
     const base = oneLine(pull.base?.ref);
     const yes = await hands.confirm?.(
-      `merge pull request #${pull.number} by ${oneLine(pull.user?.login, 60)}`,
+      `${wants} pull request #${pull.number} by ${oneLine(pull.user?.login, 60)}`,
       `${why.reason} Your yes is only for this exact commit. If more commits come, you're asked again.`,
       {
         title: oneLine(pull.title), author: oneLine(pull.user?.login, 60), from: oneLine(pull.head?.label ?? "a repository that's gone"), into: `${base} of ${repo}`, commit: head, method: how,
@@ -429,7 +448,7 @@ export async function manageGitHubRepo(
         files: [...files.map((f) => `${oneLine(f.filename, 500)}${f.previous_filename ? ` (was ${oneLine(f.previous_filename, 500)})` : ""}: ${oneLine(f.status, 20)}, +${Number(f.additions)} -${Number(f.deletions)}`), ...(more > 0 ? [`and ${more} more, which you can see on GitHub`] : [])],
       },
     );
-    if (!yes) throw new Error("The user didn't approve this merge, so nothing was merged. Don't try it another way.");
+    if (!yes) throw new Error(wants === "merge" ? "The user didn't approve this merge, so nothing was merged. Don't try it another way." : "The user didn't approve this, so nothing was taken in. Don't try it another way.");
     // Answering can take long. GitHub checks the commit again itself, but not the branch it goes into.
     const now = await readPull(number(pull.number));
     checkHead(now, head);
@@ -464,6 +483,21 @@ export async function manageGitHubRepo(
       reason: `This pull request is from your account, but ${others.length === 1 ? "a commit in it is" : `${others.length} commits in it are`} by someone else.`,
       others: [...shown, ...(others.length > shown.length ? [`and ${others.length - shown.length} more, which you can see on GitHub`] : [])],
     };
+  };
+
+  /** A copy that isn't the main one leaves the main repository and releases to the one that is. */
+  const notMain = (): string | null => {
+    const role = hands.standing?.().role;
+    return role === "contributor" ? "This Nightshift is a contributor's" : role === "use" ? "This Nightshift is only used here and isn't the main one" : null;
+  };
+  const checkMerges = () => {
+    const why = notMain();
+    if (why && sameRepo(hands.standing?.().repo, repo)) throw new Error(`${why}, so it can't merge into the main repository. Only the user can change that, under Settings, Updates.`);
+  };
+  /** Whether new versions of Nightshift are made here from a source that belongs to this repository. */
+  const madeHere = () => {
+    const { role, repo: main } = hands.standing?.() ?? { role: null, repo: null };
+    return role === "main" ? sameRepo(main, repo) : role === null && sameRepo(hands.takeIn?.origin(), repo);
   };
 
   switch (operation) {
@@ -549,15 +583,41 @@ export async function manageGitHubRepo(
       }
       const on = number(args.number);
       const head = sha(args.sha);
+      checkMerges();
       const pull = await readPull(on);
       // If it isn't clear whose it is, it counts as someone else's.
       const me = await ownId().catch(() => null);
       const from = pull.head?.repo?.full_name;
       const own = me !== null && pull.user?.id === me && typeof from === "string" && from.toLowerCase() === repo.toLowerCase();
       const why = own ? await othersIn(pull, head, me) : { reason: "This code comes from someone else or from a fork." };
+      if (why && madeHere()) throw new Error("New versions are made from the source on this PC, so a merge on GitHub wouldn't reach them and the next one would undo it. Nothing was merged, and the user wasn't asked. Use take_in_pull for this pull request.");
       if (why) await askToMerge(pull, head, method ?? "merge", why);
+      checkMerges();
       return request(`${root}/pulls/${on}/merge`, "PUT", { sha: head, merge_method: method });
     }
+    case "take_in_pull": {
+      const on = number(args.number);
+      const head = sha(args.sha).toLowerCase();
+      const { takeIn } = hands;
+      if (!takeIn) throw new Error("This copy of Nightshift can't take in pull requests.");
+      takeIn.may(repo);
+      const pull = await readPull(on);
+      checkHead(pull, head);
+      const { default_branch: main } = (await request(root) ?? {}) as { default_branch?: unknown };
+      const base = branch(main);
+      if (pull.base?.ref !== base) throw new Error(`Pull request #${on} goes into ${oneLine(pull.base?.ref)} and not into ${base}, so it can't be taken in.`);
+      const newest = (await request(`${root}/branches/${encodeURIComponent(base)}`) as { commit?: { sha?: unknown } } | null)?.commit?.sha;
+      await takeIn.checkLevel(sha(newest));
+      const reason = "This puts someone's code into the source of your Nightshift. It's tested and installed then, so it runs with everything your Windows account can do, and it goes into the releases that other PCs install.";
+      await askToMerge(pull, head, "with the source on this PC, then tested and installed", { reason }, "take in");
+      takeIn.may(repo); // the user may have changed that while it waited
+      const token = access()?.token;
+      if (!token) throw new Error("GitHub management was turned off meanwhile, so nothing was taken in.");
+      const { user } = pull;
+      const author = typeof user?.login === "string" && /^[\w-]+(\[bot\])?$/.test(user.login) ? user.login : "unknown";
+      return takeIn.start({ repo, number: on, sha: head, title: oneLine(pull.title), author, authorId: typeof user?.id === "number" ? user.id : null, base }, token);
+    }
+    case "list_taken_in": return hands.takeIn?.taken().filter((t) => sameRepo(t.repo, repo)) ?? [];
     case "ready_pull": {
       const pull = number(args.number);
       if (pull > 2_147_483_647) throw new Error("Invalid GitHub pull request number.");
@@ -605,6 +665,8 @@ export async function manageGitHubRepo(
       const version = field(args.version, "version", 32);
       const commit = sha(args.sha);
       const notes = field(args.body, "release notes", 20_000);
+      const why = notMain();
+      if (why) throw new Error(`${why}, so it can't publish releases. Only the user can change that, under Settings, Updates.`);
       if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("The version must look like 1.2.3.");
       if (!notes.trim()) throw new Error("A release needs notes, in body.");
       if (!keptRelease) throw new Error("This copy of Nightshift keeps no tested versions to publish.");
