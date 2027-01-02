@@ -32,6 +32,7 @@ See [README.md](README.md) to use it.
 | Pictures on Antigravity | The agent opens them with Nightshift's `view_pictures` | Version 1.6.7 refuses pictures in a message, but passes on what a tool gives back. |
 | Pictures on Discord | Loaded only for your own messages, from Discord's file hosts, without the bot's token and without following redirects (`src/discord-files.ts`). What an agent attached follows its report, one message each | A message can claim anything about a file. With a message and a key for each, a failed connection goes on where it broke off, and one picture that Discord refuses doesn't hold up the rest. |
 | Queue of ideas | A time and a run on the idea itself in the database, and not a waiting run (`startIdea` and `#startIdeas` in `src/runner.ts`) | A routine has one run waiting at most, and an idea can still be edited, moved or dropped until it starts. The run and the note on the idea are saved together, so a crash can't start it twice. |
+| Planning ideas by talking | Tools that only work in a run with a conversation's thread that one of your messages started (`answersYou` in `src/ideas.ts`), through the same functions as the board | Your order decides what gets done, so no routine may change it by itself, whatever a file or an idea says. Starting also needs the right to start that routine, or an idea would be a way around it. |
 | Port | 4848 | The default. `NIGHTSHIFT_PORT` changes it. |
 
 ## Where to add things

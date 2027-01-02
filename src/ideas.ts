@@ -4,15 +4,17 @@
 // by one routine at a time, and says which run did it once it's done.
 //
 // You can also start a run for an idea from the board, or queue it for when its routine is free (see startIdea in
-// runner.ts). Only you can, and the order of the open ones is yours too.
+// runner.ts). Only you can, and the order of the open ones is yours too. In a conversation an agent does both for
+// you, if you ask for it there.
 import { checkRating, DIFFICULTIES, inFull as ratingInFull, inShort, MEANING, raise, readRating } from "./difficulty.ts";
 import { friendsWorkForAgents } from "./friends.ts";
 import { ownTool } from "./policy.ts";
+import { waitText } from "./start.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
 import { ValidationError } from "./store/validate.ts";
 import { optional, required, text, type Tool, whole } from "./tools.ts";
-import type { Idea, IdeaStatus, Rating, Run } from "./types.ts";
+import type { Idea, IdeaStatus, IdeaWork, Rating, Run, Trigger } from "./types.ts";
 
 export const IDEAS = "ideas";
 
@@ -126,6 +128,30 @@ export function rankIdea(db: Db, id: number, where: unknown): void {
   });
 }
 
+const numbers = (ideas: Idea[]) => ideas.map((i) => i.id).join(", ") || "none";
+
+/** Puts these open ideas on top, in this order. The others keep theirs. If one of them can't be moved, nothing is. */
+export function orderIdeas(db: Db, ids: unknown): { was: Idea[]; now: Idea[] } {
+  if (!Array.isArray(ids) || !ids.length || !ids.every((id) => Number.isSafeInteger(id) && id > 0)) throw new ValidationError(['"ideas" must be a list of idea numbers, such as [13, 10].']);
+  const open = () => db.ideas().filter((i) => i.status === "open");
+  const was = open();
+  db.transaction(() => {
+    const all = db.ideas();
+    const wrong = [...new Set<number>(ids)].flatMap((id) => {
+      const idea = all.find((i) => i.id === id);
+      if (!idea) return [`There's no idea ${id} on the board.`];
+      if (idea.status !== "open") return [`Idea ${id} ${CANT[idea.status]}, and only open ones have a place in the order.`];
+      return ids.filter((other) => other === id).length > 1 ? [`Idea ${id} is in the list more than once.`] : [];
+    });
+    if (wrong.length) throw new ValidationError([...wrong, "The order hasn't changed."]);
+    if (ids.every((id, at) => was[at].id === id)) return;
+    // Before taken ones too, as with "top" above.
+    const first = Math.min(...all.map((i) => i.rank ?? Infinity)) - ids.length;
+    ids.forEach((id, at) => db.rankIdea(id, first + at));
+  });
+  return { was, now: open() };
+}
+
 /** What a run that's started for an idea is told. It's the idea as it is at that moment. */
 export const ideaTask = (idea: Idea): string =>
   `The user picked this idea from their board and had you started for it, so it's what this run is for. Go by your own rules and instructions for how you work, and leave other work for another run. Take it first with \`${ownTool("claim_idea")}\` and the number ${idea.id}. If you can't take it, somebody else has it or the user changed their mind, so don't do it and say so in your report. Hand it in with \`${ownTool("finish_idea")}\` once it's really done, or give it back with \`${ownTool("release_idea")}\` and say what's left.\n\n${inFull(idea)}`;
@@ -159,6 +185,18 @@ export interface IdeaContext {
   /** The run that's asking. */
   run: Run;
   changed(): void;
+  /** What has ideas done, for a conversation with you. */
+  hands?: IdeaHands;
+}
+
+/** The same functions of the runner that the board uses. */
+export interface IdeaHands {
+  /** Why this run may not start the routine that an idea is for. Null if it may. */
+  refusal(idea: Idea): string | null;
+  /** Its run, or null if it's in the queue. */
+  start(id: number, now: boolean): Run | null;
+  unqueue(id: number): boolean;
+  work(idea: Idea): IdeaWork;
 }
 
 const CANT: Record<Exclude<IdeaStatus, "open">, string> = {
@@ -282,6 +320,79 @@ function release(ctx: IdeaContext, id: number, why: string): string {
   return `Idea ${id} is open again, with what you wrote about it.`;
 }
 
+// What they do with the board for you, while you're talking to them
+
+/**
+ * Whether a run answers something you said in a conversation, in the app or on Discord. A reply to the report of an
+ * ordinary routine has no thread, so it doesn't count: that routine still does its own task then.
+ */
+const answersYou = (run: Run): boolean => !!run.thread && (["chat", "discord", "reply"] as Trigger[]).includes(run.trigger);
+
+function checkAsked({ run }: IdeaContext): void {
+  if (!answersYou(run)) throw new ValidationError(["Only the user decides what's done first and when. You can only do this for them in a conversation, in the app's chat or on Discord, and this run isn't one. Nothing has changed."]);
+}
+
+function order(ctx: IdeaContext, ids: unknown): string {
+  checkAsked(ctx);
+  const { db, run, changed } = ctx;
+  const { was, now } = orderIdeas(db, ids);
+  if (numbers(was) === numbers(now)) return `The open ideas were in that order already: ${numbers(now)}.`;
+  db.addEvent(run.id, "note", "Changed the order of the ideas for you", `Before: ${numbers(was)}\nNow: ${numbers(now)}`);
+  changed();
+  return `Saved, and the board shows it. The open ideas are now in this order:\n${now.slice(0, OPEN_SHOWN).map((i) => `- ${i.id}: ${i.title}`).join("\n")}${now.length > OPEN_SHOWN ? `\nAnd ${now.length - OPEN_SHOWN} more.` : ""}`;
+}
+
+const inQueue = (db: Db) => db.ideas().filter((i) => i.status === "open" && i.queuedAt !== null);
+
+function handsOf({ hands }: IdeaContext): IdeaHands {
+  if (!hands) throw new ValidationError(["That isn't available right now."]);
+  return hands;
+}
+
+/** Notes what became of the queue, next to what was done. */
+function noteQueue({ db, run, changed }: IdeaContext, text: string, was: Idea[]): void {
+  db.addEvent(run.id, "note", text, `Queue before: ${numbers(was)}\nQueue now: ${numbers(inQueue(db))}`);
+  changed();
+}
+
+/** Starts an idea now, or queues it. */
+function begin(ctx: IdeaContext, id: number, now: boolean): string {
+  checkAsked(ctx);
+  const { db } = ctx;
+  const hands = handsOf(ctx);
+  const idea = find(db, id);
+  if (idea.status !== "open") throw new ValidationError([`Idea ${id} ${CANT[idea.status]}, so nothing can be started for it.`]);
+  const refusal = hands.refusal(idea);
+  if (refusal) throw new ValidationError([refusal]);
+  const before = runFor(db, idea);
+  const was = inQueue(db);
+  const run = hands.start(id, now);
+  const { worker, place, why } = hands.work(db.idea(id)!);
+  const by = `"${worker.name}"`;
+  if (run) {
+    const wait = hands.work(db.idea(id)!).run?.wait;
+    const state = wait ? `It hasn't begun yet: it ${waitText(wait)}.` : "It's at work.";
+    if (before) return `${by} has a run for idea ${id} already, so nothing new was started. ${state}`;
+    noteQueue(ctx, `Started idea ${id} for you: ${idea.title}`, was);
+    return `${by} has a run for idea ${id} now. ${state} You won't hear how it goes. The user sees that on the board.`;
+  }
+  const line = `It's number ${place} in line for ${by}. ${why ? `What it waits for: ${why}` : "It starts by itself once that routine is free."}`;
+  if (idea.queuedAt !== null) return `Idea ${id} was in the queue already. ${line}`;
+  noteQueue(ctx, `Queued idea ${id} for you: ${idea.title}`, was);
+  return `Idea ${id} is ${now ? "queued, because it can't start right now" : "queued"}. ${line}`;
+}
+
+function unqueue(ctx: IdeaContext, id: number): string {
+  checkAsked(ctx);
+  const { db } = ctx;
+  const hands = handsOf(ctx);
+  const idea = find(db, id);
+  const was = inQueue(db);
+  if (!hands.unqueue(id)) throw new ValidationError([`Idea ${id} isn't in the queue, so nothing has changed.${runFor(db, idea) ? " A run for it has started already. The user can stop that on its page." : ""}`]);
+  noteQueue(ctx, `Took idea ${id} out of the queue for you: ${idea.title}`, was);
+  return `Idea ${id} is out of the queue. It's still open and keeps its place on the board.`;
+}
+
 const DIFFICULTY = {
   difficulty: { type: "string", enum: DIFFICULTIES, description: `How hard it is for a coding agent. ${MEANING}` },
   difficulty_why: text("Why, in a sentence. Needed with a difficulty."),
@@ -292,6 +403,8 @@ function givenRating(args: any, by: string): Rating | null {
   const [level, why] = [optional(args, "difficulty"), optional(args, "difficulty_why")];
   return level === null && why === null ? null : checkRating(level, why, by);
 }
+
+const ONLY_ASKED = "Only works in a conversation with the user, and only use it if they ask for it there.";
 
 export function ideaTools({ ideas }: { ideas?: IdeaContext | null }): Tool[] {
   const use = (work: (ctx: IdeaContext) => string): string => {
@@ -336,6 +449,30 @@ export function ideaTools({ ideas }: { ideas?: IdeaContext | null }): Tool[] {
       description: "Give back an idea that you took and can't do, so that it's open again.",
       inputSchema: { type: "object", properties: { idea, why: text("What stood in the way, and how far you got.") }, required: ["idea", "why"] },
       run: (args) => use((ctx) => release(ctx, number(args), required(args, "why"))),
+    },
+    {
+      name: "order_ideas",
+      description: `Put open ideas at the top of the board, in the order you give. The rest keep their order below them. ${ONLY_ASKED}`,
+      inputSchema: { type: "object", properties: { ideas: { type: "array", minItems: 1, items: { type: "integer" }, description: "Their numbers, from list_ideas. The first one is done first." } }, required: ["ideas"] },
+      run: (args) => use((ctx) => order(ctx, args?.ideas)),
+    },
+    {
+      name: "start_idea",
+      description: `Have an open idea done now, by the routine it's meant for or else the one that answers the user. If that one is busy, the idea is queued. ${ONLY_ASKED} You need to be allowed to start that routine.`,
+      inputSchema: { type: "object", properties: { idea }, required: ["idea"] },
+      run: (args) => use((ctx) => begin(ctx, number(args), true)),
+    },
+    {
+      name: "queue_idea",
+      description: `Queue an open idea, so that it's done once its routine is free and the user's plan has room. Queued ideas go in the order of the board. ${ONLY_ASKED} You need to be allowed to start that routine.`,
+      inputSchema: { type: "object", properties: { idea }, required: ["idea"] },
+      run: (args) => use((ctx) => begin(ctx, number(args), false)),
+    },
+    {
+      name: "unqueue_idea",
+      description: `Take an idea out of the queue again. It stays open. ${ONLY_ASKED}`,
+      inputSchema: { type: "object", properties: { idea }, required: ["idea"] },
+      run: (args) => use((ctx) => unqueue(ctx, number(args))),
     },
   ];
 }
