@@ -460,7 +460,11 @@ export function createServer(d: ServerDeps): Hono {
   app.get("/api/update/:id", (c) => c.json({ files: d.updater.changes(c.req.param("id")) }));
   app.post("/api/update", (c) => {
     if (d.updater.busy) throw new ValidationError(["An update is being installed already."]);
-    d.updater.start(d.updater.prepare().id, null);
+    d.updater.start(d.updater.prepare(c.req.query("older") === "yes").id, null);
+    return ok(c);
+  });
+  app.post("/api/update/releases/replace", async (c) => {
+    d.updater.replaceOwn((await body(c)).version);
     return ok(c);
   });
   app.post("/api/update/pulls/take-out", async (c) => {

@@ -1188,8 +1188,9 @@ function UpdateSettings({ version, handoff, routines }) {
   const [busy, setBusy] = useState(false);
   if (!u) return html`<h2>Updates</h2><${Missing} error=${error} />`;
   const install = async () => {
+    if (u.older && !confirm(`Go back to version ${u.version}? You have ${version}, so this undoes an update. To keep both, merge the newest version into the source folder first.`)) return;
     setBusy(true);
-    await act("POST", "/update");
+    await act("POST", u.older ? "/update?older=yes" : "/update");
     setBusy(false);
   };
   const save = async () => (await act("PUT", "/update/source", { folder })) && (setFolder(null), toast("Saved."));
@@ -1197,11 +1198,14 @@ function UpdateSettings({ version, handoff, routines }) {
   const n = u.files.length;
   return html`<h2>Updates</h2>
     <div class="card item"><div>
-        <div class="title">${u.stage ? "Updating" : u.problem ? "Can't update from here" : n ? `Version ${u.version} is ready to install` : "Up to date"}</div>
-        <div class="small soft">${u.taking ? `Taking in pull request #${u.taking.number} by ${u.taking.author}. ` : ""}${u.stage ? STAGES[u.stage] : (u.problem ?? (n ? `You have ${version}. ${n} file${n === 1 ? " is" : "s are"} different in the source folder.` : `Version ${version}, the same as in the source folder.`))}</div>
+        <div class="title">${u.stage ? "Updating" : u.problem ? "Can't update from here" : u.older ? "The source folder is older" : n ? `Version ${u.version} is ready to install` : "Up to date"}</div>
+        <div class="small soft">${u.taking ? `Taking in pull request #${u.taking.number} by ${u.taking.author}. ` : ""}${u.stage ? STAGES[u.stage] : (u.problem ?? (u.older ? `You have ${version}, and the source folder has ${u.version}. Installing that would undo an update. Merge the newest version into the source folder before you install from it again.` : n ? `You have ${version}. ${n} file${n === 1 ? " is" : "s are"} different in the source folder.` : `Version ${version}, the same as in the source folder.`))}</div>
         ${n > 0 && !u.stage && html`<details class="small"><summary>Which files</summary>${u.files.map((f) => html`<div><code>${f}</code></div>`)}</details>`}
       </div>
-      ${n > 0 && !u.stage && html`<button class="main" disabled=${busy} onClick=${install}>${busy ? "Starting..." : "Install"}</button>`}</div>
+      ${n > 0 && !u.stage && html`<button class=${u.older ? "" : "main"} disabled=${busy} onClick=${install}>${busy ? "Starting..." : u.older ? "Install older version" : "Install"}</button>`}</div>
+    ${u.own && (u.own.length
+      ? html`<details class="small"><summary>This version has changes of your own in ${u.own.length} file${u.own.length === 1 ? "" : "s"}, merged with the release</summary>${u.own.map((f) => html`<div><code>${f}</code></div>`)}</details>`
+      : html`<p class="small soft">This version is the same as the release, with no changes of your own left.</p>`)}
     ${u.pulls.length > 0 && html`<h3>Pull requests in line</h3>
       <p class="small soft">You said yes to these. Each gets in by itself when its turn comes, and is checked again then.</p>
       ${u.pulls.map((p) => html`<div class="card item" key=${p.sha}><div>
@@ -1213,7 +1217,7 @@ function UpdateSettings({ version, handoff, routines }) {
     <${Field} label="Source folder" hint="New versions come from here. Leave empty for the folder Nightshift was installed from."><input class="mono" value=${folder ?? u.source ?? ""} onInput=${(e) => setFolder(e.target.value)} /><//>
     ${folder !== null && html`<div class="row"><button onClick=${save}>Save folder</button><button onClick=${() => setFolder(null)}>Cancel</button></div>`}
     <${RoleSettings} standing=${u.standing} />
-    <${ReleaseSettings} releases=${u.releases} busy=${!!u.stage} />`;
+    <${ReleaseSettings} releases=${u.releases} held=${u.held} busy=${!!u.stage} />`;
 }
 
 const ROLES = [
@@ -1252,7 +1256,8 @@ function RoleSettings({ standing: s }) {
 }
 
 /** Updates from what someone published on GitHub, instead of from a folder on this PC. */
-function ReleaseSettings({ releases: r, busy }) {
+function ReleaseSettings({ releases: r, held, busy }) {
+  const replace = async () => confirm(`Replace your own changes with version ${held.version}? What you changed in the installed Nightshift is gone once it's installed. Your source folder, routines, settings and history stay.`) && (await act("POST", "/update/releases/replace", { version: held.version })) && toast("It gets the release now.");
   const [repo, setRepo] = useState(null);
   const name = (repo ?? r.repo).trim();
   const [, setTries] = useState(0);
@@ -1263,9 +1268,9 @@ function ReleaseSettings({ releases: r, busy }) {
   return html`<h3>From GitHub</h3>
     <${Field} label="Repository" hint="Its releases are what you'd get, so only enter one whose owner you trust to run code on this PC. It has to be public."><input class="mono" autocomplete="off" value=${repo ?? r.repo} placeholder="owner/repository" onInput=${(e) => setRepo(e.target.value)} /><//>
     ${repo !== null && repo.trim() !== r.repo && html`<div class="row"><button onClick=${() => save(r.on && !!name)}>Save repository</button><button onClick=${() => setRepo(null)}>Cancel</button></div>`}
-    <${Check} checked=${r.on} set=${save} label="Update from GitHub releases" hint="Looks for a new release every 6 hours, tests it and installs it once no routine is running. Your routines, settings and history stay. It replaces the version you have, including changes you've made to Nightshift yourself. Leave this off on a PC where you work on its source." />
+    <${Check} checked=${r.on} set=${save} label="Update from GitHub releases" hint="Looks for a new release every 6 hours, tests it and installs it once no routine is running. Your routines, settings and history stay. Changes you've made to Nightshift yourself and installed are merged with the release. If they conflict, nothing is installed and your inbox says which files." />
     ${r.on && html`<p class="small ${r.last && !r.last.ok ? "" : "soft"}" role="status">${r.last ? `${r.last.ok ? "" : "The last check didn't work. "}${r.last.text} Checked ${when(r.last.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.` : "It hasn't looked yet."}</p>`}
-    ${r.on && r.failed && !busy && html`<div class="row"><button onClick=${async () => (await act("POST", "/update/releases/retry")) && toast("It looks for the release now.")}>Try version ${r.failed} again</button></div>`}`;
+    ${r.on && r.failed && !busy && html`<div class="row"><button onClick=${async () => (await act("POST", "/update/releases/retry")) && toast("It looks for the release now.")}>Try version ${r.failed} again</button>${held && html`<button onClick=${replace}>Replace my changes with the release</button>`}</div>`}`;
 }
 
 /** A token goes in, and never comes back out. */

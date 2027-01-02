@@ -3,5 +3,5 @@
 - [x] Mark pull requests that wait too long, with one notice per commit.
 - [x] Keep an accepted pull request in line while the source folder isn't level, also during its tests.
 - [x] Test with a pretend GitHub, and look at the page wide and at 390.
-- [ ] Verify the full preinstall and restart of 1.18.66.
+- [x] Verify the full preinstall and restart of 1.18.66.
 - [ ] See it with a real pull request.

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { makePaths } from "../src/config.ts";
+import { APP_ROOT, makePaths } from "../src/config.ts";
 import { Db } from "../src/store/db.ts";
 import { startApp } from "./app.ts";
 import { exe } from "./browser-site.ts";
@@ -96,6 +96,58 @@ test("the pull requests in line are shown with the reason, and can be taken out"
   await page.look(`(window.confirm = () => true, ${button(7)}.click())`);
   await until("it to be gone", () => page.look(`!${button(7)} && !!${button(8)}`), 30_000);
   assert.deepEqual((await app.api("GET", "/update")).pulls.map((p: { number: number }) => p.number), [8]);
+});
+
+test("own changes, a release that waits for them and an older source folder are shown, and each needs a yes", { skip: exe ? false : "needs Chrome or Edge", timeout: 180_000 }, async (t) => {
+  const data = path.join(tempDir(), "data");
+  fs.mkdirSync(data, { recursive: true });
+  const db = new Db(makePaths(data).db);
+  const app_ = path.basename(APP_ROOT);
+  const why = `It conflicts with your own changes in: src/${"a-long-name-".repeat(12)}.ts.`;
+  for (const [key, value] of Object.entries({
+    releaseUpdates: "yes", releaseRepo: "me/app", ownChanges: JSON.stringify({ app: app_, files: ["src/mine.ts"] }),
+    releaseHeld: JSON.stringify({ key: "me/app@99.0.0:sha256:x", version: "99.0.0", app: app_, why, final: true }),
+    releaseCheck: JSON.stringify({ at: Date.now(), ok: true, text: `Version 99.0.0 wasn't installed. ${why}` }),
+  })) db.setSetting(key, value);
+  db.close();
+  const app = await startApp(data);
+  t.after(() => void app.child.kill());
+  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings`);
+  const button = (words: string) => `[...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(words)})`;
+  const replace = button("Replace my changes with the release");
+  await until("the release", () => page.look(`!!${replace} && document.body.textContent.includes("changes of your own in 1 file, merged")`).catch(() => null), 30_000);
+  const fits = async (at: string) => {
+    for (const width of [390, 1_280]) {
+      await page.size(width, 900);
+      await page.look(`${at}.scrollIntoView({ block: "center" })`);
+      assert.ok((await page.look("document.documentElement.scrollWidth - innerWidth")) <= 0, `nothing sticks out at ${width}`);
+    }
+  };
+  await fits(replace);
+
+  // This copy runs from its source, so what an installed one would get is put in here. What's pressed isn't sent on.
+  await page.look(`(() => {
+    const real = window.fetch;
+    window.sent = []; window.asked = [];
+    window.confirm = (words) => (window.asked.push(words), window.yes);
+    window.fetch = async (url, options) => {
+      if (options?.method === "POST") return window.sent.push([url, options.body ?? null]), Response.json({ ok: true });
+      const answer = await real(url, options);
+      if (url !== "/api/update") return answer;
+      return Response.json({ ...(await answer.json()), problem: null, version: "1.0.0", files: ["src/a.ts"], older: true, own: [] });
+    };
+    window.dispatchEvent(new Event("nightshift-change"));
+  })()`);
+  const older = button("Install older version");
+  await until("the older one", () => page.look(`!!${older} && document.body.textContent.includes("no changes of your own left")`), 30_000);
+  await fits(older);
+  for (const yes of [false, true]) await page.look(`(window.yes = ${yes}, ${older}.click(), ${replace}.click())`);
+  await until("both to be sent", () => page.look("window.sent.length >= 2"), 30_000);
+  assert.deepEqual(await page.look("window.sent"), [["/api/update?older=yes", null], ["/api/update/releases/replace", '{"version":"99.0.0"}']]);
+  const asked = await page.look("window.asked") as string[];
+  assert.equal(asked.length, 4);
+  assert.match(asked[0], /^Go back to version 1\.0\.0\?.*undoes an update/);
+  assert.match(asked[1], /^Replace your own changes with version 99\.0\.0\?/);
 });
 
 test("a contributor from before there were forks is asked for it", { skip: exe ? false : "needs Chrome or Edge", timeout: 180_000 }, async (t) => {

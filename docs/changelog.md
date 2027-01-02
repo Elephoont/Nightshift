@@ -2,6 +2,19 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.67
+
+Source only for now. Its full preinstall tests and installation aren't confirmed yet.
+
+Before you update to it: versions before 1.18.67 still replace your own changes when they install a GitHub release, also if that release is 1.18.67 or later. If you've changed Nightshift yourself, [merge the newest version into your clone](../README.md#get-a-new-version-while-you-have-changes) and press **Install** this once.
+
+- Updates from GitHub releases now keep what you've changed in Nightshift yourself and installed. Nightshift compares the installed version with the release of the same number. If they differ, it merges your changes with the new release, runs all tests on the result and installs that. Your inbox and **Settings**, **Updates** name the files. If nothing differs, it updates as before. Merging needs Git 2.38 or newer. The tests use temporary repositories and a pretend GitHub, and nobody has tried it with a real release and real changes yet. See [Your own changes and release updates](../README.md#your-own-changes-and-release-updates), [`src/keep-own.ts`](../src/keep-own.ts), [the tests](../test/keep-own.test.ts) and [the update validation spec](../openspec/specs/update-validation/spec.md).
+- Your source folder stays as it is, with its branch and staged work, and what you haven't installed from it isn't included. Line ends and files that Git ignores don't count as changes. Neither do tests, if nothing else of yours is different.
+- If your changes conflict with the release, nothing is installed, and your inbox says once which files conflict and how to solve it. Nightshift looks at it again after a newer release, once you've installed another version, or if you press **Try version X again**. If the merged version fails its tests, the version you have stays too, and no routine is started to fix it. See [`src/updates.ts`](../src/updates.ts) and [the tests](../test/keep-own-trouble.test.ts).
+- If Nightshift can't tell what's yours, it installs nothing, says why and looks again every 6 hours. That happens if there's no release of the version you have, if Git is missing, or if the code on GitHub isn't what was released.
+- After any of these, **Replace my changes with the release** under **Settings**, **Updates**, **From GitHub** installs the release without your changes. It asks you first, and agents can't do it.
+- Installing from a source folder that's older than the installed version would undo an update. **Settings** now says so and asks you first, and routines are refused. See [`ui/app.js`](../ui/app.js) and [the page's test](../test/role-form.test.ts).
+
 ## 1.18.66
 
 - On the main Nightshift, the **Ideas** page shows what others are working on in the main repository: their open pull requests, drafts too, and their open issues whose title begins with `Working on:`. This needs a GitHub token and **Allow routines to manage GitHub repositories** under **Settings**, **GitHub**. Nightshift reads the list every 15 minutes and leaves out bots and the token's own account. If GitHub can't be reached, the last list stays, with the time it's from. The tests use a pretend GitHub, and nobody has tried it with the real one yet. See [What others are working on](../README.md#what-others-are-working-on), [`src/friends.ts`](../src/friends.ts), [the tests](../test/friends.test.ts) and [the pull request collaboration spec](../openspec/specs/pull-request-collaboration/spec.md).

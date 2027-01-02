@@ -311,7 +311,8 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
         throw new Error("fixture failure");
       });
     `);
-    await t.api("/update", "POST");
+    assert.match((await t.api("/update", "POST")).problems.join(), /9\.9\.8 is installed, so installing it would undo an update/);
+    assert.deepEqual(await t.api("/update?older=yes", "POST"), { ok: true });
     const rejected = await outcome(/^Nightshift 9\.9\.7 wasn't installed$/);
     assert.match(rejected.body, /Its tests failed/);
     assert.doesNotMatch(rejected.body, /Source provenance:|Release asset SHA-256/);
@@ -341,6 +342,7 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
     let version = "9.9.8";
     let checks = 0;
     let downloads = 0;
+    const earlier: { version: string; data: Buffer }[] = [];
     const server = createServer((req, res) => {
       if (bundle && req.url === "/repos/fixture/nightshift/releases/latest") {
         checks++;
@@ -352,6 +354,17 @@ describe("installing", { skip: process.platform !== "win32", concurrency: true, 
       } else if (bundle && req.url === "/repos/fixture/nightshift/releases/assets/1" && req.headers.accept === "application/octet-stream") {
         downloads++;
         res.end(bundle);
+      } else if (req.url?.startsWith("/repos/fixture/nightshift/releases/tags/v")) {
+        // What's installed is compared with its own release, to find the user's own changes.
+        const tag = req.url.split("/").at(-1)!;
+        const index = earlier.findIndex((r) => `v${r.version}` === tag);
+        if (index < 0) return void res.writeHead(404).end();
+        res.end(JSON.stringify({
+          tag_name: tag, draft: false, prerelease: false,
+          assets: [{ id: index + 10, name: "nightshift-source.json", digest: `sha256:${createHash("sha256").update(earlier[index].data).digest("hex")}` }],
+        }));
+      } else if (/\/releases\/assets\/1\d$/.test(req.url ?? "")) {
+        res.end(earlier[Number(req.url!.split("/").at(-1)) - 10].data);
       } else {
         res.writeHead(404).end();
       }
@@ -399,6 +412,7 @@ for (let i = 0; i < 40; i++) test("private-fixture-name " + i, () => {});
         fs.writeFileSync(file, fs.readFileSync(file, "utf8").replaceAll(`"version": "${from}"`, `"version": "${to}"`));
       }
     };
+    earlier.push({ version: before.version, data: buildRelease(candidate, inputs) });
     setVersion(before.version, version);
     // Hold the release in setup while the installed app is stopped and restarted.
     const checking = path.join(t.source, "release-checking");
@@ -478,6 +492,7 @@ if (-not [IO.File]::Exists($proceed)) { throw 'Release check fixture timed out' 
     assert.equal(JSON.parse(fs.readFileSync(path.join(t.source, "package.json"), "utf8")).version, before.version);
 
     // A real startup failure rolls back and the same digest remains blocked on subsequent polls.
+    earlier.push({ version, data: bundle });
     version = "9.9.9";
     setVersion("9.9.8", version);
     fs.writeFileSync(setupFile, setupScript);

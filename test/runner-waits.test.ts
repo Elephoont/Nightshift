@@ -428,6 +428,7 @@ async function fixFixture(t: TestContext) {
   f.deps.routines.change(f.routineId, { updates: "allow" });
   // It has no Node of its own to copy, so an update fails at once.
   const app = tempDir();
+  fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({ name: "nightshift-personal", version: "1.0.0" }));
   const updater = new Updater({ paths: f.deps.paths, db: f.db, runner: f.runner, routines: f.deps.routines, installed: false, app });
   t.after(() => updater.close());
   const first = f.runner.queue(f.routineId, "update", { cause: "Fix it.\n\nThis is try 1 of 3.\n\nThe failing test." })!;

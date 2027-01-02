@@ -70,12 +70,12 @@ const WRITING = "writing";
 
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 const blobHash = (data: Buffer) => createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
-const hasCrLf = (data: Buffer) => data.includes("\r\n");
-const isText = (data: Buffer) => !data.subarray(0, 8_000).includes(0);
-const withLf = (data: Buffer) => Buffer.from(data.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
-const withCrLf = (data: Buffer) => Buffer.from(withLf(data).toString("latin1").replaceAll("\n", "\r\n"), "latin1");
+export const hasCrLf = (data: Buffer) => data.includes("\r\n");
+export const isText = (data: Buffer) => !data.subarray(0, 8_000).includes(0);
+export const withLf = (data: Buffer) => Buffer.from(data.toString("latin1").replaceAll("\r\n", "\n"), "latin1");
+export const withCrLf = (data: Buffer) => Buffer.from(withLf(data).toString("latin1").replaceAll("\n", "\r\n"), "latin1");
 const short = (sha: string) => sha.slice(0, 7);
-const list = (names: string[]) => `${names.slice(0, 20).join(", ")}${names.length > 20 ? ` and ${names.length - 20} more` : ""}`;
+export const list =(names: string[]) => `${names.slice(0, 20).join(", ")}${names.length > 20 ? ` and ${names.length - 20} more` : ""}`;
 
 /** The repository that a folder's Git calls origin or upstream, if that's on GitHub. Read from its settings, so nothing runs. */
 export function originOf(folder: string, remote: "origin" | "upstream" = "origin"): string | null {
@@ -98,10 +98,17 @@ export async function checkLevel(source: string, main: string): Promise<void> {
   if (head !== main) throw new NotLevel([`The source folder isn't level with main on GitHub, so no pull request can be taken in yet. Its Git is at ${short(head)}, and main is at ${short(main)}. Nothing was changed. The README says how the user brings it level, under "Take in a pull request".`]);
 }
 
+/** What Git is needed for, as the end of a message. */
+interface Purpose {
+  cant: string;
+  part: string;
+}
+const TAKING_IN: Purpose = { cant: "a pull request can't be taken in", part: "taking in the pull request" };
+
 /** Runs Git in a folder that only has settings made here: none of the PC's, no hooks and no helpers. */
-function isolated(dir: string, secret: Record<string, string> = {}) {
+export function isolated(dir: string, secret: Record<string, string> = {}, purpose = TAKING_IN) {
   const exe = findProgram("NIGHTSHIFT_GIT", null, (at) => [path.join(at, process.platform === "win32" ? "git.exe" : "git")]);
-  if (!exe) throw new ValidationError(["Git isn't installed where Nightshift can find it, so a pull request can't be taken in."]);
+  if (!exe) throw new ValidationError([`Git isn't installed where Nightshift can find it, so ${purpose.cant}.`]);
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|GCM_|SSH_ASKPASS|XDG_CONFIG_HOME$)/i.test(k))),
     GIT_DIR: path.join(dir, "git"), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(dir, "empty"), GIT_ATTR_NOSYSTEM: "1", XDG_CONFIG_HOME: path.join(dir, "none"),
@@ -125,9 +132,54 @@ function isolated(dir: string, secret: Record<string, string> = {}) {
       if (code !== null && fine.includes(code)) return resolve({ code, out: Buffer.concat(out) });
       let text = said.trim();
       for (const s of Object.values(secret)) if (s.length > 8) text = text.replaceAll(s, "[redacted]");
-      reject(new ValidationError([`Git couldn't do its part of taking in the pull request, so nothing was changed. ${code === null ? "It took too long or gave too much." : `It said: ${text.slice(0, 500) || `code ${code}`}`}`]));
+      reject(new ValidationError([`Git couldn't do its part of ${purpose.part}, so nothing was changed. ${code === null ? "It took too long or gave too much." : `It said: ${text.slice(0, 500) || `code ${code}`}`}`]));
     });
   });
+}
+export type IsolatedGit = ReturnType<typeof isolated>;
+
+/** Makes the folder that isolated() runs in, with no commits yet. */
+export async function emptyRepo(dir: string, run: IsolatedGit, online: boolean): Promise<void> {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "empty"), "");
+  const own = (name: string) => JSON.stringify(path.join(dir, name).replaceAll("\\", "/"));
+  await run(["init", "--quiet", "--bare", "--template="]);
+  fs.appendFileSync(path.join(dir, "git", "config"), [
+    "", "[core]", `\thooksPath = ${own("none")}`, `\tattributesFile = ${own("empty")}`, "\tsymlinks = false", "\tfsmonitor = false", "\tautocrlf = false",
+    '[protocol]', "\tallow = never", `[protocol "${online ? "https" : "file"}"]`, "\tallow = always",
+    "[http]", "\tfollowRedirects = false", ...(process.platform === "win32" ? ["\tsslBackend = schannel"] : []),
+    "[credential]", "\thelper =", "[transfer]", "\tfsckObjects = true", "[fetch]", "\trecurseSubmodules = false", "[gc]", "\tauto = 0", "[maintenance]", "\tauto = false", "",
+  ].join("\n"));
+  fs.mkdirSync(path.join(dir, "git", "info"), { recursive: true });
+  // This goes before what any fetched file says, such as a way to merge that hides conflicts.
+  fs.writeFileSync(path.join(dir, "git", "info", "attributes"), "* !merge !text !eol !filter !ident !diff !working-tree-encoding\n");
+}
+
+/** What a commit or tree has, by path. */
+export async function readTree(run: IsolatedGit, of: string): Promise<Map<string, { mode: string; sha: string }>> {
+  return new Map((await run(["ls-tree", "-r", "-z", of])).out.toString().split("\0").filter(Boolean).map((row) => {
+    const [, mode, , sha, name] = /^(\d+) (\w+) (\w+)\t([\s\S]+)$/.exec(row)!;
+    return [name, { mode, sha }] as const;
+  }));
+}
+
+export async function readBlobs(run: IsolatedGit, shas: string[]): Promise<Buffer[]> {
+  if (!shas.length) return [];
+  const { out } = await run(["cat-file", "--batch"], { input: shas.map((s) => `${s}\n`).join("") });
+  let at = 0;
+  return shas.map(() => {
+    const end = out.indexOf(10, at);
+    const size = Number(out.toString("latin1", at, end).split(" ")[2]);
+    at = end + 1 + size + 1;
+    return out.subarray(end + 1, end + 1 + size);
+  });
+}
+
+/** Merges two commits without writing any file. "conflicts" is null if there are none. */
+export async function mergeTrees(run: IsolatedGit, ours: string, theirs: string): Promise<{ tree: string; conflicts: string[] | null }> {
+  const { code, out } = await run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs], { fine: [0, 1] });
+  const [tree, ...conflicts] = out.toString().split("\0").filter(Boolean);
+  return { tree, conflicts: code ? [...new Set(conflicts)] : null };
 }
 
 /** What Git tracks in the source and new files that it doesn't ignore, as they are now. Ignored ones are never in it. */
@@ -154,7 +206,7 @@ export async function unchangedSince(merged: Merged): Promise<boolean> {
 }
 
 /** Parts of a path that could lead elsewhere on Windows, or that it can't have. */
-const oddPath = (name: string) => name.split("/").some((part) => !/^[\w.@+()[\] -]+$/.test(part) || /^ |[. ]$/.test(part) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part));
+export const oddPath =(name: string) => name.split("/").some((part) => !/^[\w.@+()[\] -]+$/.test(part) || /^ |[. ]$/.test(part) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part));
 
 function checkPaths(source: string, known: Map<string, Buffer>, after: Set<string>, changed: string[]): void {
   const no = (why: string, names: string[]) => {
@@ -200,9 +252,6 @@ const versionIn = (data: Buffer | undefined): string => {
  * It can be called again on the same folder after the source has changed. "remote" is only given by tests.
  */
 export async function mergePull(dir: string, source: string, pull: PullToTake, token: string, nextVersion: (found: string[]) => string, remote = `https://github.com/${pull.repo}.git`): Promise<Merged> {
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "empty"), "");
-  const own = (name: string) => JSON.stringify(path.join(dir, name).replaceAll("\\", "/"));
   const online = remote.startsWith("https://");
   // In the environment, because every program can read another one's arguments.
   const secret: Record<string, string> = online && token ? { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader", GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` } : {};
@@ -210,16 +259,7 @@ export async function mergePull(dir: string, source: string, pull: PullToTake, t
   const has = async (ref: string) => (await run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { fine: [0, 1] })).out.toString().trim();
 
   if (!fs.existsSync(path.join(dir, "git"))) {
-    await run(["init", "--quiet", "--bare", "--template="]);
-    fs.appendFileSync(path.join(dir, "git", "config"), [
-      "", "[core]", `\thooksPath = ${own("none")}`, `\tattributesFile = ${own("empty")}`, "\tsymlinks = false", "\tfsmonitor = false", "\tautocrlf = false",
-      '[protocol]', "\tallow = never", `[protocol "${online ? "https" : "file"}"]`, "\tallow = always",
-      "[http]", "\tfollowRedirects = false", ...(process.platform === "win32" ? ["\tsslBackend = schannel"] : []),
-      "[credential]", "\thelper =", "[transfer]", "\tfsckObjects = true", "[fetch]", "\trecurseSubmodules = false", "[gc]", "\tauto = 0", "[maintenance]", "\tauto = false", "",
-    ].join("\n"));
-    fs.mkdirSync(path.join(dir, "git", "info"), { recursive: true });
-    // This goes before what any file in the pull request says, such as a way to merge that hides conflicts.
-    fs.writeFileSync(path.join(dir, "git", "info", "attributes"), "* !merge !text !eol !filter !ident !diff !working-tree-encoding\n");
+    await emptyRepo(dir, run, online);
     await isolated(dir, secret)(["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", remote, `+refs/heads/${pull.base}:${MAIN}`, `+refs/pull/${pull.number}/head:${PULL}`], { minutes: 5 });
   }
   const fetched = await has(PULL);
@@ -228,21 +268,8 @@ export async function mergePull(dir: string, source: string, pull: PullToTake, t
   await checkLevel(source, main);
 
   const { state, files } = await readSource(source);
-  const onMain = new Map((await run(["ls-tree", "-r", "-z", MAIN])).out.toString().split("\0").filter(Boolean).map((row) => {
-    const [, mode, , sha, name] = /^(\d+) (\w+) (\w+)\t([\s\S]+)$/.exec(row)!;
-    return [name, { mode, sha }] as const;
-  }));
-  const blobs = async (shas: string[]): Promise<Buffer[]> => {
-    if (!shas.length) return [];
-    const { out } = await run(["cat-file", "--batch"], { input: shas.map((s) => `${s}\n`).join("") });
-    let at = 0;
-    return shas.map(() => {
-      const end = out.indexOf(10, at);
-      const size = Number(out.toString("latin1", at, end).split(" ")[2]);
-      at = end + 1 + size + 1;
-      return out.subarray(end + 1, end + 1 + size);
-    });
-  };
+  const onMain = await readTree(run, MAIN);
+  const blobs = (shas: string[]) => readBlobs(run, shas);
 
   // Git may hold a text file with other line ends than this PC. Left like that, every line would count as changed.
   const unclear = [...files].filter(([name, data]) => hasCrLf(data) && isText(data) && onMain.has(name) && ![blobHash(data), blobHash(withLf(data))].includes(onMain.get(name)!.sha)).map(([name]) => name);
@@ -255,11 +282,7 @@ export async function mergePull(dir: string, source: string, pull: PullToTake, t
   }
   await run(["fast-import", "--quiet", "--force", "--date-format=raw"], { input: Buffer.concat(parts.map((p) => (typeof p === "string" ? Buffer.from(p) : p))) });
 
-  const mergeWith = async (ours: string) => {
-    const { code, out } = await run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, pull.sha], { fine: [0, 1] });
-    const [tree, ...conflicts] = out.toString().split("\0").filter(Boolean);
-    return { tree, conflicts: code ? [...new Set(conflicts)] : null };
-  };
+  const mergeWith = (ours: string) => mergeTrees(run, ours, pull.sha);
   const { tree, conflicts } = await mergeWith(SOURCE);
   if (conflicts) {
     const withMain = (await mergeWith(MAIN)).conflicts;

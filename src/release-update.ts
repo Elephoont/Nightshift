@@ -71,20 +71,59 @@ async function bytes(response: Response, limit: number): Promise<Buffer> {
 export interface ReleaseCheck {
   /** What it found, for the Settings page. */
   text: string;
-  update: { version: string; key: string; files: unknown } | null;
+  update: { version: string; tag: string; key: string; files: unknown } | null;
 }
 
 const nothing = (text: string): ReleaseCheck => ({ text, update: null });
 
-/** "holdsBack" says why a release isn't tried now, or null if it may be. */
-export async function releaseUpdate(repo: string, current: string, holdsBack: (key: string, version: string) => string | null, signal: AbortSignal, testBase?: string): Promise<ReleaseCheck> {
+/** Asks for something below the releases of a repository. */
+function asker(repo: string, signal: AbortSignal, testBase?: string) {
   if (!/^[\w-]+\/[\w.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) throw new Error("Use owner/repository for Nightshift releases.");
   const base = `${testBase ?? "https://api.github.com"}/repos/${repo}/releases`;
-  const get = (url: string, accept: string) => fetch(url, {
+  return (at: string, accept: string) => fetch(`${base}/${at}`, {
     headers: { accept, "user-agent": "Nightshift", "x-github-api-version": "2022-11-28" },
     signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
   });
-  const response = await get(`${base}/latest`, "application/vnd.github+json");
+}
+
+/** The one file to update from, or null if the release doesn't have it as it should. */
+function sourceAsset(release: Release): Release["assets"][number] | null {
+  const assets = (Array.isArray(release.assets) ? release.assets : []).filter((asset) => asset.name === ASSET);
+  const [asset] = assets;
+  return assets.length === 1 && Number.isSafeInteger(asset.id) && asset.id > 0 && /^sha256:[a-f0-9]{64}$/.test(asset.digest) ? asset : null;
+}
+
+async function download(get: ReturnType<typeof asker>, asset: Release["assets"][number]): Promise<unknown> {
+  const data = await bytes(await get(`assets/${asset.id}`, "application/octet-stream"), MAX_BYTES);
+  if (`sha256:${createHash("sha256").update(data).digest("hex")}` !== asset.digest) {
+    throw new Error("The GitHub release download did not match its SHA-256 digest.");
+  }
+  return JSON.parse(data.toString("utf8")) as unknown;
+}
+
+/** The files of a release, by path. Throws if it isn't a map of paths to base64. */
+export function releaseFiles(files: unknown): Map<string, Buffer> {
+  if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error("Expected a GitHub release source file map.");
+  return new Map(Object.entries(files).map(([name, content]) => [name, Buffer.from(String(content), "base64")]));
+}
+
+/** The files of the release with this tag, or null if there's none that can be compared with. Throws if GitHub can't say. */
+export async function publishedFiles(repo: string, tag: string, signal: AbortSignal, testBase?: string): Promise<Map<string, Buffer> | null> {
+  const get = asker(repo, signal, testBase);
+  const response = await get(`tags/${encodeURIComponent(tag)}`, "application/vnd.github+json");
+  if (response.status === 404) {
+    await response.body?.cancel();
+    return null;
+  }
+  const release = JSON.parse((await bytes(response, 1024 * 1024)).toString("utf8")) as Release;
+  const asset = release.draft === false && release.tag_name === tag ? sourceAsset(release) : null;
+  return asset && releaseFiles(await download(get, asset));
+}
+
+/** "holdsBack" says why a release isn't tried now, or null if it may be. */
+export async function releaseUpdate(repo: string, current: string, holdsBack: (key: string, version: string) => string | null, signal: AbortSignal, testBase?: string): Promise<ReleaseCheck> {
+  const get = asker(repo, signal, testBase);
+  const response = await get("latest", "application/vnd.github+json");
   if (response.status === 404) {
     await response.body?.cancel();
     return nothing("No release was found there. The repository has to be public and have one.");
@@ -93,19 +132,12 @@ export async function releaseUpdate(repo: string, current: string, holdsBack: (k
   if (release.draft !== false || release.prerelease !== false || typeof release.tag_name !== "string") return nothing("No finished release was found there.");
   const version = newer(release.tag_name, current);
   if (!version) return nothing(`The latest release is ${release.tag_name.slice(0, 40)}, which isn't newer than what you have.`);
-  const assets = release.assets.filter((asset) => asset.name === ASSET);
-  const asset = assets[0];
-  if (assets.length !== 1 || !Number.isSafeInteger(asset.id) || asset.id <= 0 || !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) {
-    throw new Error(`The GitHub release needs one ${ASSET} asset with a SHA-256 digest.`);
-  }
+  const asset = sourceAsset(release);
+  if (!asset) throw new Error(`The GitHub release needs one ${ASSET} asset with a SHA-256 digest.`);
   const key = `${repo}@${version}:${asset.digest}`;
   const why = holdsBack(key, version);
   if (why) return nothing(why);
-  const data = await bytes(await get(`${base}/assets/${asset.id}`, "application/octet-stream"), MAX_BYTES);
-  if (`sha256:${createHash("sha256").update(data).digest("hex")}` !== asset.digest) {
-    throw new Error("The GitHub release download did not match its SHA-256 digest.");
-  }
-  return { text: `Version ${version} was found and is being installed.`, update: { version, key, files: JSON.parse(data.toString("utf8")) as unknown } };
+  return { text: `Version ${version} was found and is being installed.`, update: { version, tag: release.tag_name, key, files: await download(get, asset) } };
 }
 
 function invalidPath(parts: string[]): boolean {

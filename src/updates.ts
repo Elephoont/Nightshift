@@ -17,16 +17,17 @@ import { killTree } from "./claude.ts";
 import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./config.ts";
 import { lineDiff } from "./diff.ts";
 import { parseGitHubRepo } from "./github-management.ts";
+import { keepOwn, type Kept, ownChanges, OwnConflict } from "./keep-own.ts";
 import { type FromLine, type PullInLine, PullLine } from "./pull-line.ts";
 import type { KeptRelease } from "./release-publish.ts";
-import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, newer, readReleaseAsset, releasePaths, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
+import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, newer, publishedFiles, readReleaseAsset, type ReleaseCheck, releaseFiles, releasePaths, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
 import { updateFailureDetails } from "./prompt.ts";
 import type { Runner } from "./runner.ts";
 import type { Db } from "./store/db.ts";
 import { type Routines, stamp } from "./store/routines.ts";
 import { sameRepo, setStanding, type Standing, standing } from "./role.ts";
 import { ValidationError } from "./store/validate.ts";
-import { checkLevel, type Merged, mergePull, NotLevel, originOf, overlay, type PullToTake, settleMerge, unchangedSince, writeMerge } from "./take-in.ts";
+import { checkLevel, list, type Merged,mergePull, NotLevel, originOf, overlay, type PullToTake, settleMerge, unchangedSince, writeMerge } from "./take-in.ts";
 import type { FileChange, Routine } from "./types.ts";
 
 export { ITEMS } from "./release-update.ts";
@@ -83,6 +84,26 @@ interface Job {
   tracked?: string[];
   /** The pull request that this version takes in, and the folder in "updates" with the merge (see take-in.ts). */
   takes?: PullToTake & FromLine & { folder: string };
+  /** For a release on a PC where someone had changed Nightshift: the files in which this version differs from it (see keep-own.ts). */
+  own?: string[];
+  /** You said that the release replaces your own changes. */
+  replaces?: boolean;
+}
+
+/** What's known about the installed version: the files in which it differs from its release. It only counts for the folder it was found in. */
+interface OwnChanges {
+  app: string;
+  files: string[];
+}
+
+/** A release that wasn't installed because of your own changes, and the version that had them. */
+interface HeldRelease {
+  key: string;
+  version: string;
+  app: string;
+  why: string;
+  /** It's sure that this won't pass by itself, so it isn't even looked at again. */
+  final: boolean;
 }
 
 /** What only counts for one copy, if the source changed and a new one has to be tested. */
@@ -277,6 +298,8 @@ export class Updater {
   readonly pulls: PullLine;
   #child: ChildProcess | null = null;
   #closed = false;
+  /** Folders in "updates" that a release is being made ready in, before there's a job. */
+  #preparing: string[] = [];
   #releaseTimer?: NodeJS.Timeout;
   #releaseStop = new AbortController();
 
@@ -385,9 +408,15 @@ export class Updater {
     return JSON.parse(this.#d.db.setting("fixingUpdate") || "null");
   }
 
+  /** The release that this version's own changes kept from being installed. */
+  get #held(): HeldRelease | null {
+    const held = JSON.parse(this.#d.db.setting("releaseHeld") || "null") as HeldRelease | null;
+    return held?.app === path.basename(this.#app) && held.key.startsWith(`${this.releases.repo}@`) ? held : null;
+  }
+
   /** The version of a release that failed here and is still newer than this one. */
   #failedRelease(): string | null {
-    for (const key of [this.#d.db.setting("releaseAttempt"), this.#releaseTry?.key]) {
+    for (const key of [this.#d.db.setting("releaseAttempt"), this.#releaseTry?.key, this.#held?.key]) {
       const [, repo, version] = /^(.+)@([\d.]+):/.exec(key ?? "") ?? [];
       if (repo && repo === this.releases.repo && newer(version, versionOf(this.#app))) return version;
     }
@@ -399,14 +428,26 @@ export class Updater {
     if (!this.releases.on) throw new ValidationError(["Turn on updates from GitHub releases first."]);
     if (this.busy) throw new ValidationError(["An update is being installed already."]);
     if (!this.#failedRelease()) throw new ValidationError(["There's no release that failed here, so there's nothing to try again."]);
-    for (const key of ["releaseAttempt", "releaseTry", "releaseCheck"]) this.#d.db.setSetting(key, "");
+    for (const key of ["releaseAttempt", "releaseTry", "releaseCheck", "releaseHeld"]) this.#d.db.setSetting(key, "");
     this.#watchReleases(1_000);
     this.#d.runner.emit("change");
+  }
+
+  /** Installs the release over your own changes. Only you can ask for that, for this release and the version you have now. */
+  replaceOwn(version: unknown): void {
+    const held = this.#held;
+    if (!this.releases.on) throw new ValidationError(["Turn on updates from GitHub releases first."]);
+    if (this.busy) throw new ValidationError(["An update is being installed already."]);
+    if (!held || held.version !== version) throw new ValidationError(["That release isn't waiting because of your own changes any more. Look at the page again."]);
+    this.#d.db.setSetting("releaseReplaces", JSON.stringify({ key: held.key, app: held.app }));
+    this.retryRelease();
   }
 
   /** Why a release isn't tried now, or null if it may be. */
   #holdsBack(key: string, version: string): string | null {
     if (key === this.#d.db.setting("releaseAttempt")) return `Version ${version} was tried already, so it isn't installed again by itself.`;
+    const held = this.#held;
+    if (held?.key === key && held.final) return `Version ${version} wasn't installed. ${held.why}`;
     const last = this.#releaseTry;
     return last?.key === key && last.at > Date.now() ? `Version ${version} couldn't be made ready, so it's tried again later, ${RELEASE_TRIES} times at most.` : null;
   }
@@ -417,6 +458,12 @@ export class Updater {
     const byHand = "You can try it again under Settings, under Updates.";
     const last = this.#releaseTry;
     db.setSetting("releaseTry", "");
+    if (job.own?.length && job.ready) {
+      const why = `It was tested with your own changes in ${list(job.own)}.`;
+      db.setSetting("releaseHeld", JSON.stringify({ key, version: job.version, app: job.app, why, final: true } satisfies HeldRelease));
+      db.setSetting("releaseAttempt", ""); // that would also hold it back once you've installed a version that fits
+      return `${why} They may be the cause, so nothing is tried again by itself and no routine is started. ${this.#mergeByHand()}`;
+    }
     if (job.stage !== "checking" || job.ready) return `It isn't tried again by itself. ${byHand}`;
     const n = last?.key === key ? last.n + 1 : 1;
     if (n >= RELEASE_TRIES) return `That was try ${n} of ${RELEASE_TRIES}, so it isn't tried again by itself. ${byHand}`;
@@ -426,6 +473,18 @@ export class Updater {
     if (!this.releases.on) return "";
     this.#watchReleases(minutes * 60_000 + 1_000);
     return `That may pass by itself, so it's tried again in ${minutes < 60 ? `${minutes} minutes` : `${minutes / 60} hours`}. That's try ${n + 1} of ${RELEASE_TRIES}. ${byHand}`;
+  }
+
+  /** How to get the newest version into the source folder, in words. In a contributor's clone, the main repository is called upstream. */
+  get #mergeCommands(): string {
+    const { source } = this;
+    const main = this.releases.repo || this.standing.repo;
+    const remote = source && main && !sameRepo(originOf(source, "upstream") ?? "", main) && sameRepo(originOf(source) ?? "", main) ? "origin" : "upstream";
+    return `\`git fetch ${remote}\` and \`git merge ${remote}/main\``;
+  }
+
+  #mergeByHand(): string {
+    return `To solve it, commit your work in ${this.source ? `\`${this.source}\`` : "your clone"}, run ${this.#mergeCommands} there, and solve what Git or the tests report. Then press **Install** under **Settings**, **Updates**. If you don't need your changes any more, you can have the release replace them there.`;
   }
 
   get #installed(): boolean {
@@ -439,24 +498,39 @@ export class Updater {
   }
 
   /** For the Settings page. */
-  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string; upstream: string; origin: string | null }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null }; taking: { number: number; author: string } | null; pulls: PullInLine[] } {
+  look(): { own: string[] | null; held: { version: string; why: string } | null; older: boolean; source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string; upstream: string; origin: string | null }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null }; taking: { number: number; author: string } | null; pulls: PullInLine[] } {
     const last = JSON.parse(this.#d.db.setting("releaseCheck") || "null") as ReleaseLook | null;
     const { source, origin } = this;
     // In a contributor's clone, origin is their fork, and the main repository goes by the name upstream.
     const upstream = (source && originOf(source, "upstream")) ?? this.releases.repo;
-    const base = { source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: origin ?? this.releases.repo, upstream, origin }, releases: { ...this.releases, last, failed: this.#failedRelease() }, taking: this.#job?.takes ? { number: this.#job.takes.number, author: this.#job.takes.author } : null, pulls: this.pulls.list() };
+    const own = JSON.parse(this.#d.db.setting("ownChanges") || "null") as OwnChanges | null;
+    const held = this.#held;
+    const waits = held && newer(held.version, versionOf(this.#app)) ? { version: held.version, why: held.why } : null;
+    const base = { own: own?.app === path.basename(this.#app) ? own.files : null, held: waits, older: false, source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: origin ?? this.releases.repo, upstream, origin }, releases: { ...this.releases, last, failed: this.#failedRelease() }, taking: this.#job?.takes ? { number: this.#job.takes.number, author: this.#job.takes.author } : null, pulls: this.pulls.list() };
     try {
       const source = this.#check();
-      return { ...base, version: versionOf(source), files: compare(this.#app, source).map((f) => f.path), problem: null };
+      const version = versionOf(source);
+      return { ...base, version, older: this.#isOlder(version), files: compare(this.#app, source).map((f) => f.path), problem: null };
     } catch (e) {
       return { ...base, problem: (e as Error).message };
     }
   }
 
-  /** Takes the private copy. Nothing in it has run yet. */
-  prepare(): { id: string; from: string; version: string; files: UpdateFile[]; tests: boolean } {
+  #isOlder(version: string): boolean {
+    return newer(versionOf(this.#app), version) !== null;
+  }
+
+  /** Throws if installing this version would undo an update. */
+  #notOlder(version: string): void {
+    if (!this.#isOlder(version)) return;
+    throw new ValidationError([`That's version ${version}, and ${versionOf(this.#app)} is installed, so installing it would undo an update. Get the newest version into the source folder first: commit what's there, then run ${this.#mergeCommands} there. Only the user can install an older version, under Settings, Updates.`]);
+  }
+
+  /** Takes the private copy. Nothing in it has run yet. "older" says that you know it's older than what's installed. */
+  prepare(older = false): { id: string; from: string; version: string; files: UpdateFile[]; tests: boolean } {
     const source = this.#check();
     const version = versionOf(source);
+    if (!older) this.#notOlder(version);
     const id = `${stamp()}-${randomBytes(4).toString("hex")}`;
     const to = this.#at(id);
     try {
@@ -567,13 +641,15 @@ export class Updater {
     } catch {} // the next start tidies up
   }
 
-  /** Tests and installs a copy. It goes on by itself, and the inbox gets the outcome. "release" says which one it is, if it's from GitHub, and "takes" which pull request is in it. */
-  start(id: string, by: AskedBy, release?: string, takes?: Job["takes"]): void {
+  /** Tests and installs a copy. It goes on by itself, and the inbox gets the outcome. "release" says which one it is, if it's from GitHub, and "takes" which pull request is in it. "about" is what became of your own changes. */
+  start(id: string, by: AskedBy, release?: string, takes?: Job["takes"], about: Pick<Job, "own" | "replaces"> = {}): void {
     if (this.#job) throw new ValidationError([`Version ${this.#job.version} is being installed already. Wait until that's done.`]);
     if (this.#merging && !takes) throw new ValidationError([`Pull request #${this.#merging.number} is being merged with the source right now. Wait until it's installed.`]);
     const folder = this.#at(id);
     if (!fs.existsSync(folder)) throw new ValidationError(["That update isn't there any more. Ask for it again."]);
-    const job: Job = { id, version: versionOf(folder), stage: "checking", by, app: path.basename(this.#app), release, takes };
+    const job: Job = { id, version: versionOf(folder), stage: "checking", by, app: path.basename(this.#app), release, takes, ...about };
+    // A routine's update can wait for your yes while a release gets installed.
+    if (by && !takes) this.#notOlder(job.version);
     this.#job = job;
     this.#dropFix(job);
     this.#go("checking");
@@ -1014,7 +1090,12 @@ export class Updater {
             const { repo, number, sha, title, author } = job.takes;
             db.setSetting("takenIn", JSON.stringify([{ repo, number, sha, title, author, credit: creditOf(job.takes), version: job.version, at: Date.now() } satisfies TakenIn, ...this.takenIn].slice(0, 20)));
           }
-          this.#tell(job, true, `${left}${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`, { left: !!left });
+          if (job.own) db.setSetting("ownChanges", JSON.stringify({ app: path.basename(this.#app), files: job.own } satisfies OwnChanges));
+          for (const key of ["releaseHeld", "releaseReplaces"]) db.setSetting(key, "");
+          const own = job.replaces ? "It replaced your own changes, as you asked. "
+            : job.own?.length ? `Your own changes were merged with it and kept, in ${list(job.own)}. `
+            : job.own ? "Everything you had changed yourself is in this release, so nothing of your own is left. " : "";
+          this.#tell(job, true, `${left}${own}${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`, { left: !!left });
           db.setSetting("updating", "");
         });
         if (job.release) this.#replaceFix(job);
@@ -1074,17 +1155,80 @@ export class Updater {
     if (signal.aborted || this.busy) return null;
     if (!update) return text;
     const id = `${stamp()}-${randomBytes(4).toString("hex")}`;
+    const merging = `own-${id}`;
     const folder = this.#at(id);
+    this.#preparing = [id, merging];
     try {
       stageRelease(folder, update.files, [...ITEMS, ...ALSO], MAX_FILES);
       if (versionOf(folder) !== update.version) throw new Error("The source version does not match the GitHub release tag.");
-      this.start(id, null, update.key);
+      let about: Pick<Job, "own" | "replaces">;
+      try {
+        about = await this.#withOwn(update, repo, folder, this.#at(merging), signal, testBase);
+      } catch (error) {
+        // Anything else may pass by itself, such as when GitHub can't be reached.
+        if (!(error instanceof ValidationError)) throw error;
+        return signal.aborted || this.busy ? null : this.#hold(update, error);
+      }
+      if (signal.aborted || this.busy) return null;
+      this.start(id, null, update.key, undefined, about);
       db.setSetting("releaseAttempt", update.key);
       return text;
-    } catch (error) {
+    } finally {
       if (this.#job?.id !== id) this.discard(id);
-      throw error;
+      this.discard(merging);
+      this.#preparing = [];
     }
+  }
+
+  /**
+   * Puts your own changes into the copy of a release that's in "folder", and says which those are. Throws a
+   * ValidationError if they conflict with it, or if it can't be told what's yours.
+   */
+  async #withOwn(update: NonNullable<ReleaseCheck["update"]>, repo: string, folder: string, merging: string, signal: AbortSignal, testBase?: string): Promise<Pick<Job, "own" | "replaces">> {
+    const replaces = JSON.parse(this.#d.db.setting("releaseReplaces") || "null") as { key: string; app: string } | null;
+    if (replaces?.key === update.key && replaces.app === path.basename(this.#app)) return { own: [], replaces: true };
+
+    const installed = new Map(filesIn(this.#app, ITEMS).map((file) => [file.split(path.sep).join("/"), fs.readFileSync(path.join(this.#app, file))]));
+    const current = versionOf(this.#app);
+    const tag = `${update.tag.startsWith("v") ? "v" : ""}${current}`;
+    const published = await publishedFiles(repo, tag, signal, testBase);
+    if (!published) throw new ValidationError([`${repo} has no release of the version you have, ${current}, so it can't be told whether you've changed something in it yourself.`]);
+    const suspects = ownChanges(installed, published);
+    if (!suspects.length) return {};
+    let kept: Kept;
+    try {
+      kept = await keepOwn(merging, { installed, base: { tag, files: published }, next: { tag: update.tag, files: releaseFiles(update.files) }, remote: this.#d.remote ?? `https://github.com/${repo}.git` });
+    } catch (error) {
+      if (!(error instanceof ValidationError) || error instanceof OwnConflict) throw error;
+      throw new ValidationError([`These files aren't as in the release of the version you have: ${list(suspects)}. Your changes in them can't be merged with the new one: ${error.message}`]);
+    }
+    if (!kept.files) return kept.had ? { own: [] } : {};
+    fs.rmSync(folder, { recursive: true, force: true });
+    for (const [name, data] of kept.files) {
+      const at = path.join(folder, name);
+      fs.mkdirSync(path.dirname(at), { recursive: true });
+      fs.writeFileSync(at, data, { flag: "wx" });
+    }
+    if (versionOf(folder) !== update.version) throw new ValidationError(["Your own changes include the version number in package.json, which only a release may set."]);
+    return { own: kept.own };
+  }
+
+  /** Leaves everything as it is, and says so once for each release and installed version. Returns it for the Settings page. */
+  #hold(update: NonNullable<ReleaseCheck["update"]>, error: ValidationError): string {
+    const { db } = this.#d;
+    const conflict = error instanceof OwnConflict;
+    const before = this.#held;
+    const held: HeldRelease = { key: update.key, version: update.version, app: path.basename(this.#app), why: error.message, final: conflict };
+    db.transaction(() => {
+      db.setSetting("releaseHeld", JSON.stringify(held));
+      if (before?.key === held.key && before.final === conflict) return;
+      const next = conflict
+        ? `${this.#mergeByHand()} Nightshift looks at it again when there's a newer release or you've installed another version.`
+        : `It's looked at again every few hours. If you have changes of your own: ${this.#mergeByHand()}`;
+      db.addInbox(null, "problem", `Nightshift ${update.version} wasn't installed`, `${error.message} Nothing was changed, and the version you have keeps running.\n\n${next}`);
+    });
+    this.#d.runner.emit("change");
+    return `Version ${update.version} wasn't installed. ${error.message}`;
   }
 
   /** Deletes the copies and release files that nothing needs any more. */
@@ -1093,7 +1237,7 @@ export class Updater {
     // One per version, and only those that may be published. What came of the latest is kept either way.
     const publishable = new Map(this.#keptReleases().filter((k) => k.stagedSmoke === "passed").reverse().map((k) => [k.version, k.folder]));
     const kept = [...publishable.values()].sort().slice(-KEPT);
-    const needed = new Set([this.#job?.id, this.#job?.takes?.folder, this.#d.db.setting("keptMerge"), this.#d.db.setting("latestReleaseEvidence"), ...kept, ...this.#d.db.inbox(1_000).filter((i) => i.kind === "update" && i.answer === "pending").map((i) => i.about)]);
+    const needed = new Set([...this.#preparing, this.#job?.id, this.#job?.takes?.folder, this.#d.db.setting("keptMerge"), this.#d.db.setting("latestReleaseEvidence"), ...kept, ...this.#d.db.inbox(1_000).filter((i) => i.kind === "update" && i.answer === "pending").map((i) => i.about)]);
     for (const entry of fs.readdirSync(this.#folder, { withFileTypes: true })) if (entry.isDirectory() && !needed.has(entry.name)) this.discard(entry.name);
   }
 

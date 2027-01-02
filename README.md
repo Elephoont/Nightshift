@@ -29,7 +29,7 @@ An installed copy can update itself from the releases of a public GitHub reposit
 1. Under **Settings**, **Updates**, **From GitHub**, enter the repository as `owner/repository`. Only enter one whose owner you trust to run code on your PC.
 2. Turn on **Update from GitHub releases**. Below it you see what the last check found, or why it didn't work.
 
-A release replaces the version you have, including changes you've made to Nightshift yourself. Leave this off on a PC where you work on its source. Turning it off stops the checks, but not an update that is already being tested or installed. The environment variable `NIGHTSHIFT_RELEASE_REPO` still turns it on too, until you choose something under **Settings**. Versions before 1.18.44 can't install these releases, so update such a PC by hand once.
+If you've changed Nightshift yourself, [your changes are kept](#your-own-changes-and-release-updates). Turning it off stops the checks, but not an update that is already being tested or installed. The environment variable `NIGHTSHIFT_RELEASE_REPO` still turns it on too, until you choose something under **Settings**. Versions before 1.18.44 can't install these releases, so update such a PC by hand once.
 
 Nightshift checks the latest stable release a minute after startup and every six hours. For a newer `vX.Y.Z` release, it downloads the `nightshift-source.json` asset and checks the SHA-256 digest in GitHub's release metadata. The asset maps relative source paths to base64 file contents. Its package version must match the release tag.
 
@@ -41,6 +41,21 @@ Nightshift stages the release separately and uses the regular installer once rou
 - **Its tests failed, or it didn't start:** that release isn't tried again by itself, and no routine is started to fix it.
 
 You can always try it again with **Try version X again** under **Settings**, **Updates**, **From GitHub**. A newer release is installed as usual. If Nightshift closes before the installation itself begins, the next check can offer that asset again. The local source folder is preserved.
+
+#### Your own changes and release updates
+
+From 1.18.67 on, a release doesn't undo what you've changed in Nightshift yourself. Before it installs one, Nightshift compares the version you have with the release of the same number. If they're the same, it updates as usual and needs no Git. If they differ, it merges your changes with the new release, runs all tests on the result and installs that. Your inbox and **Settings**, **Updates** then name the files that have changes of your own.
+
+- **Your own changes are what you've installed.** Work in your source folder that you haven't installed yet isn't included, and nothing in that folder changes: not its files, nor its branch or what's staged. Line ends and files that Git ignores don't count as changes. Neither do tests, if nothing else of yours is different.
+- **If it conflicts,** nothing is installed, and your inbox names the files once. Commit your work in the source folder, run the two commands under [To get a new version](#get-a-new-version-while-you-have-changes), solve the conflict and press **Install**. Nightshift looks at it again when there's a newer release or you've installed another version.
+- **If the merged version fails its tests,** the version you have stays, and no routine is started to fix it. The cause may be in your changes, so solve it the same way.
+- **If Nightshift can't tell what's yours,** it installs nothing and says why. That happens if there's no release of the version you have, if Git is missing, or if the code on GitHub isn't what was released. It looks again every six hours.
+- **If you don't need your changes any more,** press **Replace my changes with the release** under **Settings**, **Updates**, **From GitHub**. It's only there when one of these has happened, and no routine can do it.
+- **Once everything of yours is in a release,** Settings says that nothing of your own is left, and updates go on as usual.
+
+This needs Git 2.38 or newer, but no token.
+
+Your source folder doesn't follow these updates, so it can be older than what's installed. Installing from it would then undo the update. Settings says so and asks you first, and a routine can't do it at all.
 
 ### What this Nightshift is for
 
@@ -413,7 +428,7 @@ This is for a friend who adds something to Nightshift and sends it to the main r
 4. Under **Settings**, **Updates**:
    - Check that **Source folder** is your clone.
    - Choose **Contributor**, with `Elephoont/Nightshift` as the main repository and `YOU/Nightshift` as your fork.
-   - Leave **Update from GitHub releases** off while you have changes of your own, because a release replaces them.
+   - Turn on **Update from GitHub releases** with `Elephoont/Nightshift` if you like. [Changes that you've installed are kept](#your-own-changes-and-release-updates).
 5. Under **Settings**, **GitHub**, save a token and turn on **Allow routines to manage GitHub repositories**. It has to be a classic token with only the scope `public_repo`. On GitHub it's under **Settings**, **Developer settings**, **Personal access tokens**, **Tokens (classic)**. A fine-grained one can't write to a public repository that isn't yours.
 
    **A classic token reaches more than this one repository.** Whoever has it can change code, issues and pull requests in every public repository that you may write to, and comment on any other. It doesn't reach private ones. So give it an end date, and delete it on GitHub when you stop. Nightshift only lets a routine use it for the repository you enter for that routine.
@@ -451,16 +466,18 @@ Start it by hand until you like what it does. Then you can give it a schedule.
 
 **Make the first one tiny,** such as a typo, to see that everything works. Small pull requests are also quicker to review and rarely conflict.
 
-**To get a new version while you have changes,** commit them first. Then run this on your branch and press **Install**:
+#### Get a new version while you have changes
+
+With **Update from GitHub releases** on, your installed Nightshift gets new versions by itself and keeps what you've installed of your own. Your clone doesn't, so do this before you install from it again, or when your inbox says that a release conflicts. Commit your changes first. Then run this on your branch and press **Install**:
 
 ```powershell
 git fetch upstream
 git merge upstream/main
 ```
 
-If Git reports a conflict, solve it in the files it names, or go back with `git merge --abort`. Once everything of yours is in a release, switch to main with `git switch main`, run the same two commands, and press **Install**. You can turn release updates on again then.
+If Git reports a conflict, solve it in the files it names, or go back with `git merge --abort`. Once everything of yours is in a release, you can switch to main with `git switch main` and run the same two commands.
 
-If the pull request can't be opened:
+#### If the pull request can't be opened
 
 - **It has to come from its fork:** the head needs your name in front, as `YOU:feature/my-change`.
 - **It's some commits behind main:** run the two commands above on your branch, test it, push it and try again.

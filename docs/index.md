@@ -17,7 +17,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Discord messages and presence](../openspec/specs/discord-presence/spec.md) | OpenSpec: when your inbox waits while you're at the PC, when you count as away, and what's sent anyway |
 | [Ideas board](../openspec/specs/ideas-board/spec.md) | OpenSpec: how an idea is started once, when queued ideas start or wait, and who sets the order |
 | [Pull request collaboration](../openspec/specs/pull-request-collaboration/spec.md) | OpenSpec: whose news on a pull request starts a routine, how what agents write there is marked and limited, when a merge needs your yes, how a pull request gets into Nightshift's own source, how it waits in line for that, when its author is told about a conflict, how the main Nightshift shows what others are working on and which pull requests wait too long, how one is opened from a fork and how recent its branch has to be, who's offered the ready-made routine for contributors, and what a main, a contributor's or an only used Nightshift may do |
-| [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, how it tells a timeout from a failed test, and when a run that should fix a failed update is tried again or ends |
+| [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, how it tells a timeout from a failed test, how your own changes are kept when a GitHub release is installed, when installing from an older source folder needs your yes, and when a run that should fix a failed update is tried again or ends |
 | [Release publishing](../openspec/specs/release-publishing/spec.md) | OpenSpec: what has to be right before a tested version is published on GitHub, how an interrupted one goes on, and how updates from releases are turned on |
 | [Run waits](../openspec/specs/run-waits/spec.md) | OpenSpec: what happens to open approvals and questions when a run ends, how answers and notes reach a run that carries on, when an **Automatic** run that waits for a usage limit can start on another provider, how a waiting run is started early, and how Nightshift tells why it waits |
 | [Subagents](../openspec/specs/subagents/spec.md) | OpenSpec: what subagents of a run on Claude, Codex or Antigravity may do, how they count towards its limits, and how a version of the Claude CLI, Codex or Antigravity is checked before it gets them |
@@ -26,6 +26,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 
 - [Set up](../README.md#set-up)
 - [GitHub release updates](../README.md#github-release-updates)
+- [Keep your own changes through release updates](../README.md#your-own-changes-and-release-updates)
 - [What this Nightshift is for: only use it, contributor or main](../README.md#what-this-nightshift-is-for)
 - [Updating from inside Nightshift](../README.md#updating-from-inside-nightshift)
 - Who does the work: [Claude](../README.md#your-claude-plan), [Codex](../README.md#codex-next-to-claude), [Antigravity](../README.md#antigravity-on-your-google-plan) or [Gemini](../README.md#gemini-with-a-google-api-key)

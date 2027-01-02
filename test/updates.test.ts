@@ -398,9 +398,13 @@ test("a release that couldn't be made ready is tried again later, up to 3 times,
   let version = "2.0.0";
   let downloads = 0;
   const bundle = () => JSON.stringify(Object.fromEntries(Object.entries({ "package.json": JSON.stringify({ name: "nightshift-personal", version }), ...files }).map(([name, text]) => [name, Buffer.from(text).toString("base64")])));
+  /** The release of the version that's installed, which has nothing of the user's own. */
+  const current = () => JSON.stringify(Object.fromEntries(["package.json", ...fs.readdirSync(path.join(app, "src")).map((name) => `src/${name}`)].map((name) => [name, fs.readFileSync(path.join(app, name)).toString("base64")])));
   const server = createServer((req, res) => {
     if (req.url!.endsWith("/assets/1")) return downloads++, void res.end(bundle());
-    res.end(JSON.stringify({ tag_name: `v${version}`, draft: false, prerelease: false, assets: [{ id: 1, name: ASSET, digest: `sha256:${createHash("sha256").update(bundle()).digest("hex")}` }] }));
+    if (req.url!.endsWith("/assets/2")) return void res.end(current());
+    const [id, tag, data] = req.url!.endsWith("/latest") ? [1, `v${version}`, bundle()] : [2, req.url!.split("/").at(-1), current()];
+    res.end(JSON.stringify({ tag_name: tag, draft: false, prerelease: false, assets: [{ id, name: ASSET, digest: `sha256:${createHash("sha256").update(data).digest("hex")}` }] }));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const env = { NIGHTSHIFT_TEST_KEY: "x", NIGHTSHIFT_TEST_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
