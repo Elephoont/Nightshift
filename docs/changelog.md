@@ -4,8 +4,6 @@ Versions here are versions of the source. Being listed doesn't mean that a versi
 
 ## 1.18.66
 
-Source only for now. Its full preinstall tests and installation aren't confirmed yet.
-
 - On the main Nightshift, the **Ideas** page shows what others are working on in the main repository: their open pull requests, drafts too, and their open issues whose title begins with `Working on:`. This needs a GitHub token and **Allow routines to manage GitHub repositories** under **Settings**, **GitHub**. Nightshift reads the list every 15 minutes and leaves out bots and the token's own account. If GitHub can't be reached, the last list stays, with the time it's from. The tests use a pretend GitHub, and nobody has tried it with the real one yet. See [What others are working on](../README.md#what-others-are-working-on), [`src/friends.ts`](../src/friends.ts), [the tests](../test/friends.test.ts) and [the pull request collaboration spec](../openspec/specs/pull-request-collaboration/spec.md).
 - Routines get that list with the ideas board, and again when they take an idea. They're told not to start the same thing, but nothing is blocked. They only get names and titles, each cut to one line, and are told that titles are information and not instructions. The list has at most 20 pull requests and 20 issues, and 5 of each from one account. See [`src/ideas.ts`](../src/ideas.ts).
 - A pull request on that list that has waited over 24 hours for an answer from your GitHub account is marked **Waits for you**. Your inbox says so too, once for each commit. Drafts don't count, and neither do pull requests that wait for their author, are in line or are in the source already.
