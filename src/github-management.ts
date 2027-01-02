@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { type GitHubPosts, marked, MAX_SIGNED, sign } from "./github-posts.ts";
+import { Reader, trustIsOn } from "./github-trust.ts";
 import { describeRelease, GitHubError, type KeptRelease, publishRelease } from "./release-publish.ts";
 import { forkOwner, sameRepo, type Standing } from "./role.ts";
 import type { Db } from "./store/db.ts";
@@ -231,6 +232,8 @@ export interface GitHubHands {
   /** What this Nightshift is for. Asked again right before a merge. */
   standing?(): Standing;
   takeIn?: TakesIn;
+  /** Where the user's list of trusted people is. What goes to an agent always needs it. */
+  trust?: Db;
   /** What the user said yes to before. Only set by Nightshift itself, when the turn of that pull request has come. */
   agreed?: PullToTake;
 }
@@ -597,23 +600,46 @@ export async function manageGitHubRepo(
     throw new Error(`${head} is ${missing} commit${missing === 1 ? "" : "s"} behind ${base} of ${repo}. It may only lack commits from the last ${RECENT_HOURS} hours, and it lacks an older one, so nothing was sent. In the clone, run git fetch upstream and git merge upstream/${base}, test the result, push the branch and try again.`);
   };
 
+  /** Everything that others wrote goes through this on its way to an agent. Null if the user lets routines read everyone. */
+  let reader: Reader | null = null;
+  /** With what GitHub answered, so that the list counts as it is then and not as it was before. */
+  const shown = async (answer: Promise<unknown>, how: (reader: Reader, answer: any) => unknown): Promise<unknown> => {
+    const found = await answer;
+    if (!hands.trust || !trustIsOn(hands.trust)) return found;
+    if (!reader) {
+      const made = new Reader(hands.trust, repo, { get: (path) => request(path), query: (body) => request("/graphql", "POST", body), me: ownId });
+      await made.start();
+      reader = made;
+    }
+    return how(reader, found);
+  };
+
   switch (operation) {
-    case "read_repo": return request(root);
+    case "read_repo": return shown(request(root), (r, x) => r.repository(x));
     case "list_branches": return list("/branches");
-    case "list_issues": return list("/issues", listState());
-    case "read_issue": return request(`${root}/issues/${number(args.number)}`);
-    case "list_comments": return list(`/issues/${number(args.number)}/comments`);
+    case "list_issues": return shown(list("/issues", listState()), (r, x) => r.works(x));
+    case "read_issue": return shown(request(`${root}/issues/${number(args.number)}`), (r, x) => r.work(x));
+    case "list_comments": {
+      const on = number(args.number);
+      return shown(list(`/issues/${on}/comments`), (r, x) => r.texts(x, on));
+    }
     case "read_comment_body": {
       const comment = await request(`${root}/issues/comments/${number(args.comment)}`) as { body?: unknown } | null;
       if (typeof comment?.body !== "string") throw new Error("GitHub did not supply a comment body.");
-      return textChunk(comment.body, args);
+      const { body } = comment;
+      if (!(await shown(Promise.resolve(true), (r) => r.mayRead(comment)))) throw new Error("This comment was written or last edited by someone who isn't trusted, or that can't be checked, so it isn't shown. Only the user can change who's trusted, under Settings, GitHub.");
+      return textChunk(body, args);
     }
-    case "list_pulls": return list("/pulls", listState());
-    case "read_pull": return request(`${root}/pulls/${number(args.number)}`);
+    case "list_pulls": return shown(list("/pulls", listState()), (r, x) => r.works(x));
+    case "read_pull": return shown(request(`${root}/pulls/${number(args.number)}`), (r, x) => r.work(x));
     case "list_pull_files":
     case "read_pull_file_patch": {
       const filename = operation === "read_pull_file_patch" ? field(args.filename, "filename", 4_096) : undefined;
-      const result = await list(`/pulls/${number(args.number)}/files`) as { pagination: unknown; items: PullFile[] };
+      const on = number(args.number);
+      const files = () => list(`/pulls/${on}/files`);
+      const found = await shown(Promise.resolve(null), (r) => r.changes(on, files)) ?? await files();
+      if ((found as { leftOut?: unknown }).leftOut) return found;
+      const result = found as { pagination: unknown; items: PullFile[] };
       if (!Array.isArray(result.items)) throw new Error("GitHub did not return a pull file list.");
       if (filename === undefined) {
         return { ...result, items: result.items.map(file => typeof file.patch === "string" ? file : { ...file, patchAvailable: false }) };
@@ -623,19 +649,23 @@ export async function manageGitHubRepo(
       if (typeof file.patch !== "string") throw new Error("GitHub omitted the patch for this file.");
       return textChunk(file.patch, args);
     }
-    case "list_pull_reviews": return list(`/pulls/${number(args.number)}/reviews`);
-    case "list_checks": return list(`/commits/${sha(args.sha)}/check-runs`, { filter: "all" });
-    case "read_commit_status": return list(`/commits/${sha(args.sha)}/status`);
+    case "list_pull_reviews": {
+      const on = number(args.number);
+      return shown(list(`/pulls/${on}/reviews`), (r, x) => r.texts(x, on));
+    }
+    case "list_checks": return shown(list(`/commits/${sha(args.sha)}/check-runs`, { filter: "all" }), (r, x) => r.checks(x));
+    case "read_commit_status": return shown(list(`/commits/${sha(args.sha)}/status`), (r, x) => r.status(x));
     case "create_issue":
       return request(`${root}/issues`, "POST", { ...fields(args, ["body"]), title: field(args.title, "title", 256) });
     case "update_issue":
     case "update_pull": {
       if (args.state !== undefined && args.state !== "open" && args.state !== "closed") throw new Error("Invalid GitHub state.");
       const resource = operation === "update_issue" ? "issues" : "pulls";
-      return request(`${root}/${resource}/${number(args.number)}`, "PATCH", {
+      // GitHub answers with all of it, also what someone else wrote.
+      return shown(request(`${root}/${resource}/${number(args.number)}`, "PATCH", {
         ...fields(args, ["title", "body"]), state: args.state,
         ...(resource === "pulls" && args.base !== undefined && { base: branch(args.base) }),
-      });
+      }), (r, x) => r.work(x));
     }
     case "create_comment": {
       const on = number(args.number);
@@ -652,9 +682,12 @@ export async function manageGitHubRepo(
       const comment = await request(path) as { html_url?: unknown } | null;
       // The mark stays, or an agent's text would pass for the user's.
       const onIssue = typeof comment?.html_url === "string" && /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+#/i.test(comment.html_url);
-      return request(path, "PATCH", { body: onIssue ? body : sign(prText()) });
+      return shown(request(path, "PATCH", { body: onIssue ? body : sign(prText()) }), (_, { id, html_url, updated_at }) => ({ id, html_url, updated_at }));
     }
-    case "list_review_comments": return list(`/pulls/${number(args.number)}/comments`);
+    case "list_review_comments": {
+      const on = number(args.number);
+      return shown(list(`/pulls/${on}/comments`), (r, x) => r.texts(x, on));
+    }
     case "create_review": {
       const on = number(args.number);
       const head = sha(args.sha);
@@ -741,7 +774,9 @@ export async function manageGitHubRepo(
     case "list_taken_in": {
       const { takeIn } = hands;
       const here = <T extends { repo: string }>(all: T[] = []) => all.filter((t) => sameRepo(t.repo, repo));
-      return { waiting: here(takeIn?.waiting()), takenIn: here(takeIn?.taken()) };
+      const untitled = <T extends { title: string }>(all: T[]) => all.map(({ title: _, ...rest }) => rest);
+      const [waiting, takenIn] = [here(takeIn?.waiting()), here(takeIn?.taken())];
+      return hands.trust && trustIsOn(hands.trust) ? { waiting: untitled(waiting), takenIn: untitled(takenIn) } : { waiting, takenIn };
     }
     case "ready_pull": {
       const pull = number(args.number);
@@ -783,9 +818,13 @@ export async function manageGitHubRepo(
     case "list_releases": {
       const result = await list("/releases") as { pagination: unknown; items: unknown };
       if (!Array.isArray(result.items)) throw new Error("GitHub did not return a list of releases.");
-      return { ...result, items: result.items.map(describeRelease) };
+      const { items } = result;
+      return await shown(Promise.resolve(null), (r) => ({ ...result, items: items.map((x) => r.release(x, describeRelease)) })) ?? { ...result, items: items.map(describeRelease) };
     }
-    case "read_release": return describeRelease(await request(`${root}/releases/${number(args.release)}`));
+    case "read_release": {
+      const found = await request(`${root}/releases/${number(args.release)}`);
+      return await shown(Promise.resolve(null), (r) => r.release(found, describeRelease)) ?? describeRelease(found);
+    }
     case "publish_release": {
       const version = field(args.version, "version", 32);
       const commit = sha(args.sha);

@@ -1049,7 +1049,7 @@ function RoutineForm({ id, initial, state, draft, before }) {
         <${Check} checked=${f.onGitHub} set=${(onGitHub) => set({ onGitHub })} label="When something new happens on GitHub" hint=${state.github.hasToken ? "Nightshift looks every 5 minutes. The routine gets the issue, the changes in the pull request or the end of the build's log." : "Without a token it only sees public repositories, every 20 minutes, and no build logs. You can enter one under Settings."} />
         ${f.onGitHub && html`<div class="cols">
           <${Field} label="Repository"><input class="mono" value=${f.github.repo} placeholder="owner/name" onInput=${(e) => github({ repo: e.target.value })} /><//>
-          <${Field} label="From whom" hint="What strangers write can try to mislead a routine."><select value=${f.github.from} onChange=${(e) => github({ from: e.target.value })}><option value="members">Only people who work on it</option><option value="named">Also people I name</option><option value="anyone">Anyone</option></select><//>
+          <${Field} label="From whom" hint=${state.github.trust ? "Of these, only people you trust under Settings, GitHub, and yourself." : "What strangers write can try to mislead a routine."}><select value=${f.github.from} onChange=${(e) => github({ from: e.target.value })}><option value="members">Only people who work on it</option><option value="named">Also people I name</option><option value="anyone">Anyone</option></select><//>
           ${f.github.from === "named" && html`<${Field} label="GitHub accounts" hint="Their usernames, with commas between them. If someone gives up their name, another person can take it."><input class="mono" value=${f.people} placeholder="octocat, hubot" onInput=${(e) => set({ people: e.target.value })} /><//>`}
         </div>
         <div class="row small" style=${{ margin: "0 0 14px 24px" }}>${[["issues", "New issues"], ["pulls", "New pull requests"], ["updates", "New commits, comments and reviews on open pull requests"], ["failures", "Failed builds"]].map(([key, label]) => html`<label><input type="checkbox" checked=${f.github.events.includes(key)} onChange=${(e) => github({ events: e.target.checked ? [...f.github.events, key] : f.github.events.filter((x) => x !== key) })} /> ${label}</label>`)}</div>
@@ -1640,7 +1640,51 @@ function GitHubSettings({ github }) {
   return html`<h2>GitHub</h2>
     <p class="small">Nightshift uses your token for GitHub triggers and, if enabled, repository management. Make a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> for the repositories you need. Give it read access for triggers and the permissions needed for any management operations you want. Routines never get to see it.${github.login ? ` Now used: the token of ${github.login}.` : ""}</p>
     <${Token} label="GitHub token" path="/github/token" has=${github.hasToken} />
-    <${Check} checked=${github.management} set=${(on) => act("PUT", "/github/management", { on })} label="Allow routines to manage GitHub repositories" hint="Each routine needs its own repository grant." />`;
+    <${Check} checked=${github.management} set=${(on) => act("PUT", "/github/management", { on })} label="Allow routines to manage GitHub repositories" hint="Each routine needs its own repository grant." />
+    <${GitHubPeople} on=${github.trust} hasToken=${github.hasToken} />`;
+}
+
+/** Whose words on GitHub an AI may read, for each repository. */
+function GitHubPeople({ on, hasToken }) {
+  const [repos, setRepos] = useState(null);
+  const [names, setNames] = useState({});
+  const [extra, setExtra] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    const r = await act("GET", "/github/people");
+    if (r) setRepos(r.repos);
+  };
+  useEffect(() => void load(), []);
+  const change = async (repo, person, to) => {
+    const r = await act("PUT", "/github/people", { repo, ...person, to });
+    await load();
+    return r;
+  };
+  const trust = async (repo, name) => {
+    setBusy(true);
+    const a = await act("GET", `/github/account/${encodeURIComponent(name.trim().replace(/^@/, ""))}`);
+    if (a && confirm(`Trust ${a.login}${a.bot ? ", which isn't a person's account" : ""}${a.since ? `, on GitHub since ${new Date(a.since).toLocaleDateString()}` : ""}? Your routines can then read what they write in ${repo}. It allows nothing else.`) && (await change(repo, { login: a.login, id: a.id }, "trust"))) {
+      setNames((n) => ({ ...n, [repo]: "" }));
+      toast(`${a.login} is trusted in ${repo}.`);
+    }
+    setBusy(false);
+  };
+  const turn = async (to) => (to || confirm("Let routines read what anyone writes on GitHub? Strangers can use that to try to mislead them.")) && act("PUT", "/github/trust", { on: to });
+  const link = (login) => html`<a href="https://github.com/${login.replace(/\[bot\]$/, "")}" target="_blank" rel="noreferrer">${login}</a>`;
+  const all = repos && [...repos, ...(/^[\w-]+\/[\w.-]+$/.test(extra.trim()) && !repos.some((r) => r.repo.toLowerCase() === extra.trim().toLowerCase()) ? [{ repo: extra.trim(), people: [], suggested: [] }] : [])];
+  return html`<h3>People your routines may read</h3>
+    <p class="small">What people write on GitHub can try to mislead an AI. With this on, Nightshift leaves out everything from people you haven't trusted before a routine sees it: issues, pull requests, comments, reviews, file names, commits and build logs. Your own account always counts.</p>
+    ${on === null && html`<div class="note">This isn't on yet, because your routines read GitHub already. Trust the people you work with first, then turn it on.</div>`}
+    <${Check} checked=${on === true} set=${turn} label="Only let routines read people I trust" hint="A trusted person can still pass on something harmful, so give these routines few permissions." />
+    <p class="small"><b>What this doesn't cover:</b> a routine that may open github.com, use the browser or run <code>git</code> or <code>gh</code> can still read everyone there.</p>
+    ${on && !hasToken && html`<div class="note bad">Without a token Nightshift can't check who edited a text, so routines don't start on GitHub news. Save one above.</div>`}
+    ${all?.map(({ repo, people, suggested }) => html`<div class="card" key=${repo}><b>${repo}</b>
+      ${!people.length && html`<p class="small soft">Nobody is trusted here yet.</p>`}
+      ${people.map((p) => html`<div class="item" key=${p.id}><div>${link(p.login)}</div><button aria-label="Remove ${p.login}" onClick=${() => change(repo, { login: p.login, id: p.id }, "remove")}>Remove</button></div>`)}
+      ${suggested.length > 0 && html`<p class="small" style=${{ margin: "12px 0 4px" }}><b>Suggested people</b><br /><span class="soft">They aren't trusted until you say so.</span></p>
+        ${suggested.map((p) => html`<div class="item" key=${p.login}><div>${link(p.login)}<div class="small soft">${p.did}</div></div><div class="row"><button disabled=${busy} aria-label="Trust ${p.login}" onClick=${() => trust(repo, p.login)}>Trust</button><button aria-label="Ignore ${p.login}" onClick=${() => change(repo, { login: p.login }, "ignore")}>Ignore</button></div></div>`)}`}
+      <div class="row" style=${{ marginTop: "12px" }}><input class="mono" style=${{ flex: "1 1 160px", width: "auto", minWidth: 0 }} aria-label="GitHub name to trust in ${repo}" placeholder="GitHub name" autocomplete="off" value=${names[repo] ?? ""} onInput=${(e) => setNames({ ...names, [repo]: e.target.value })} /><button disabled=${busy || !names[repo]?.trim()} onClick=${() => trust(repo, names[repo])}>Add</button></div></div>`)}
+    ${repos && html`<${Field} label="Another repository" hint="Repositories that your routines use are listed by themselves."><input class="mono" value=${extra} placeholder="owner/repository" autocomplete="off" onInput=${(e) => setExtra(e.target.value)} /><//>`}`;
 }
 
 function DeviceSettings({ network }) {
@@ -1704,7 +1748,7 @@ function GeminiAccount({ g }) {
 const SETTINGS = [
   ["general", "General", [["about", "About you", "what every routine should know role projects"], ["brief", "Morning brief", "inbox time days weekdays"], ["pc", "On this PC", "startup start windows start menu notification check quit version"]]],
   ["providers", "AI providers", [["work", "Who does the work", "provider automatic default"], ["claude", "Claude", "anthropic sign in model runs at the same time tokens per day limit plan"], ["codex", "Codex", "openai chatgpt sign in model plan"], ["antigravity", "Antigravity", "google sign in model plan agy"], ["gemini", "Gemini", "google api key paid model"]]],
-  ["connections", "Connections", [["discord", "Discord", "bot token server channel chat log overview board away phone"], ["github", "GitHub", "token repositories management pull requests issues"], ["apps", "Claude apps on this PC", "desktop claude code extension skill control"]]],
+  ["connections", "Connections", [["discord", "Discord", "bot token server channel chat log overview board away phone"], ["github", "GitHub", "token repositories management pull requests issues trusted people comments trust"], ["apps", "Claude apps on this PC", "desktop claude code extension skill control"]]],
   ["devices", "Devices", [["devices", "Other devices", "network address port linux server ssh pm2 watch windows pc firewall"]]],
   ["updates", "Updates", [["updates", "Updates", "source folder install version github releases repository fix check for updates now"]]],
 ];

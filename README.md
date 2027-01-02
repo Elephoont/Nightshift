@@ -311,7 +311,7 @@ On [the main Nightshift](#what-this-nightshift-is-for), with **Allow routines to
 
 - **Nightshift reads it itself** every 15 minutes, so no routine needs access to GitHub for it. If GitHub can't be reached, the last list stays, with the time it's from.
 - **Routines get the list with the board,** and again when they take an idea. They're told not to start the same thing. They judge that themselves, so nothing is blocked.
-- **Titles are written by strangers.** Each one is cut to a single short line and marked as information for the routine. Nothing else they wrote is passed on. The list has at most 20 pull requests and 20 issues, and 5 of each from one account.
+- **Titles are written by strangers.** Each one is cut to a single short line and marked as information for the routine. Nothing else they wrote is passed on. If you [only let routines read people you trust](#choose-whose-words-routines-may-read), routines just get the numbers of what others have open. You still see all of it. The list has at most 20 pull requests and 20 issues, and 5 of each from one account.
 - **Waits for you** is on a pull request that has waited for an answer for over 24 hours. Your inbox says so too, once for each commit.
   - **It waits** from the first commit or comment of its author that came after the last comment or review from your GitHub account. If you've never answered, it waits from when it was opened.
   - **These don't count as waiting:** a draft, one that waits for its author, and one that's in line or in the source already.
@@ -397,7 +397,28 @@ Without a token, Nightshift looks at public repositories every 20 minutes. With 
 
 Nightshift uses this token to look for news and, if you turn that on, to [let routines manage a repository](#let-a-routine-manage-a-repository). It isn't passed on to Git or GitHub CLI, so a routine that pushes commits needs Git to be signed in on this PC.
 
-A routine that starts on news only gets what people who work on the repository write. Under **From whom** you can also choose **Also people I name**, for friends who send pull requests from a fork, or **Anyone**. What others write can try to mislead a routine, so give such a routine few permissions.
+A routine that starts on news only gets what people who work on the repository write. Under **From whom** you can also choose **Also people I name**, for friends who send pull requests from a fork, or **Anyone**. What others write can try to mislead a routine, so give such a routine few permissions. [Your list of trusted people](#choose-whose-words-routines-may-read) narrows this further.
+
+### Choose whose words routines may read
+
+What people write on GitHub can try to mislead an AI. With **Only let routines read people I trust** turned on, under **Settings**, **Connections**, **GitHub**, Nightshift leaves out everything from others before a routine sees it.
+
+A new installation starts with this on. If your routines read GitHub already, nothing changes until you turn it on, and your inbox asks you once. Trust the people you work with first. It needs a token, because without one Nightshift can't check who edited a text. Until you save one, routines don't start on GitHub news.
+
+- **There's one list for each repository.** Your own account always counts. Add someone by name, or press **Trust** under **Suggested people**. Those are people you named in a routine, have something open there, or whose text was left out. They aren't trusted until you say so, and **Ignore** hides them. Bots aren't suggested, but you can add one by name, such as `dependabot[bot]`.
+- **The account counts, not its name.** If someone gives up their name and another person takes it, that person isn't trusted.
+- **Only you can change the list,** on this page. No routine has a tool for it. Taking someone off counts from the next request on, also for runs at work. What a run has read already stays in its conversation and its log.
+- **What's left out:** titles, descriptions, comments, reviews, branch and file names, changes, and the names and logs of builds. The routine only learns how many there are, the numbers of issues and pull requests, and facts such as whether one is open.
+- **Each text is checked by itself.** A stranger's comment on a friend's pull request is left out. So is a friend's text that someone who isn't trusted edited last, or if GitHub doesn't say who did.
+- **The changes of a pull request** are only shown if its author, the owner of its branch and the author of every commit are trusted. If GitHub doesn't know the email address in a commit, nobody is its author, so the changes are left out. The friend can add that address to their GitHub account.
+- **Checks** show their result, but only names that the default branch has too, and never their output.
+- **From whom** in a routine still counts as well. **Anyone** then means everyone on your list.
+
+It doesn't cover everything:
+
+- **Other ways to GitHub.** A routine that may open github.com, use the browser or run `git` or `gh` can read everyone there.
+- **Names of branches, labels and releases in the repository itself.** Branches and labels aren't checked, because only people who may write to the repository can make them. A release is only checked for who made it.
+- **Trusted people.** They can quote someone else, or their own AI can be misled. So their words are still marked as information, and trusting someone allows no merge.
 
 ### Review pull requests from friends
 
@@ -409,7 +430,7 @@ A routine can review a friend's pull request on GitHub, discuss it there with th
 
 It starts on pull requests that are opened after that, and on news on the ones that are open. It has no commands, no websites and no files of yours, and it's told never to run a friend's code. Whether the code works has to come from GitHub's own checks.
 
-- **Who counts** goes for both the pull request's author and the author of each comment or review. A stranger's comment on a friend's pull request doesn't start it. The routine can still read that comment once it runs.
+- **Who counts** goes for both the pull request's author and the author of each comment or review. A stranger's comment on a friend's pull request doesn't start it. The routine can still read that comment once it runs, unless you [only let routines read people you trust](#choose-whose-words-routines-may-read). Then your friends have to be on that list too.
 - **Everything a routine writes on a pull request is marked.** Nightshift adds a line that says an AI wrote it, because you and your routines share one GitHub account. Marked comments from your account never start a routine. A mark that someone else copied doesn't count. Descriptions of pull requests aren't marked.
 - **Two AIs can't go on forever.** After 3 comments or reviews in a row on one pull request, Nightshift asks you before the next. It also goes on once you write there yourself. If you say no or don't answer, it doesn't ask about that pull request again for a day. There are never more than 10 in 24 hours. These numbers are for all routines together. News on one pull request starts a routine 12 times in 24 hours at most, and later news waits.
 - **Merging waits for your yes** if the pull request comes from a fork or from another account, or if it isn't clear where it comes from. You see its title, author, files and commit. Your yes only counts for that commit. Without an answer, nothing is merged. Reply to the report to have it ask again.

@@ -14,6 +14,7 @@ import { canResumeCodex, CODEX_MISSING, type CodexAccount, codexSignIn, findCode
 import { PROGRAM, type Paths, readFile } from "./config.ts";
 import { CONNECTIONS } from "./connections.ts";
 import { githubManagementAccess } from "./github-management.ts";
+import { GITHUB_QUESTION } from "./history.ts";
 import { aboutRole, standing } from "./role.ts";
 import { GitHubPosts } from "./github-posts.ts";
 import { CONTROL, type Controls } from "./control.ts";
@@ -1571,7 +1572,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       db.updateRun(run.id, { folder, model: model ?? "default" });
       const { connections } = routine;
-      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), confirm: (wants, reason, input) => confirm(reason, input, wants, "your GitHub repository"), standing: () => standing(db), takeIn: this.updater?.pulls?.hands({ runId: run.id, routineId: run.routineId }) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change"), hands: this.#ideaHands(run) } })).map((tool) => ({
+      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), trust: db, confirm: (wants, reason, input) => confirm(reason, input, wants, GITHUB_QUESTION), standing: () => standing(db), takeIn: this.updater?.pulls?.hands({ runId: run.id, routineId: run.routineId }) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change"), hands: this.#ideaHands(run) } })).map((tool) => ({
         ...tool,
         // They look at your own folder, so a path in the copy means the same one there.
         run: (args) => tool.run(copy && tool.name !== "github_request" ? Object.fromEntries(Object.entries(args ?? {}).map(([k, v]) => [k, typeof v === "string" && path.isAbsolute(v) && isInside(v, folder) ? path.join(real.folder, path.relative(folder, path.resolve(v))) : v])) : args),
@@ -1689,7 +1690,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         const allowed = await askUser(about, input, reason, wants);
         if (!allowed) {
           db.updateRun(run.id, { blocked: ++blocked });
-          log("blocked", `${reason.replace(/\.$/, "")}, and that wasn't approved`, JSON.stringify(input, null, 2));
+          log("blocked", `${reason.replace(/\.$/, "")}, and that wasn't approved`, about === GITHUB_QUESTION ? "" : JSON.stringify(input, null, 2)); // it's with the question
         }
         return allowed;
       };

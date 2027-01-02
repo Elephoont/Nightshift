@@ -13,6 +13,8 @@ import { Controls } from "./control.ts";
 import { Discord, discordServer, discordSettings, discordUser } from "./discord.ts";
 import { Friends } from "./friends.ts";
 import { GitHub } from "./github.ts";
+import { GITHUB_MANAGE } from "./github-management.ts";
+import { settleTrust } from "./github-trust.ts";
 import { Link } from "./link.ts";
 import { Outside } from "./network.ts";
 import { Remotes } from "./remotes.ts";
@@ -65,7 +67,7 @@ const controls = (runner.controls = new Controls({
     antigravity: { installed: !antigravity.state.missing, version: antigravity.state.version, signedIn: antigravity.state.signedIn, problem: antigravity.state.problem, model: db.setting("antigravityModel") || null, models: antigravity.state.models, limits: runner.agyLimits() }, notifications: notifyMe(db), brief: briefSettings(db),
     discord: { ...discordSettings(db), ...discord.state, user: discordUser(db), server: discordServer(db), chatChannel: chatChannel(db), board: boardOn(db) },
     developmentHandoff: developmentHandoff(db),
-    reachableFromTheNetwork: outside.enabled, updates: { ...standingSettings(updater.standing), source: updater.source, failedOnesStartAFix: updater.fixes, fromGitHubReleases: updater.releases, installing: updater.busy, pullRequestsInLine: updater.pulls.list() }, aboutTheUser: readFile(paths.aboutMe),
+    reachableFromTheNetwork: outside.enabled, updates: { ...standingSettings(updater.standing), source: updater.source, failedOnesStartAFix: updater.fixes, fromGitHubReleases: updater.releases, installing: updater.busy, pullRequestsInLine: updater.pulls.list().map(({ title: _, ...pull }) => pull) }, aboutTheUser: readFile(paths.aboutMe),
   }),
 }));
 const link = new Link({ paths, db, routines, runner, controls, uiToken, patience: Number(process.env.NIGHTSHIFT_TEST_PATIENCE) || undefined });
@@ -98,6 +100,7 @@ const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: PORT }, (i
   void account.look();
   void codex.start().catch((e) => console.error("Couldn't look for Codex:", e));
   void antigravity.start().catch((e) => console.error("Couldn't look for Antigravity:", e));
+  settleTrust(db, routines.all().some((r) => !r.ok || !!r.routine.github || r.routine.connections.includes(GITHUB_MANAGE)));
   runner.start();
   updater.started(); // after that, because it may start a run, which would look like one that was cut off
   void signIn().catch((e) => console.error("Couldn't read the saved tokens:", e)).then(() => {

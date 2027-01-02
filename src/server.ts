@@ -18,6 +18,8 @@ import { chatChannel } from "./chat.ts";
 import { type Discord, discordServer, discordSettings, discordUser, parseUser } from "./discord.ts";
 import { friendsWork } from "./friends.ts";
 import type { GitHub } from "./github.ts";
+import { parseGitHubRepo } from "./github-management.ts";
+import { checkLogin, distrust, ignorePerson, peopleOf, setTrust, trustedRepos, trustPerson, trustSetting } from "./github-trust.ts";
 import { deleteIdea, rankIdea, saveIdea, setIdea } from "./ideas.ts";
 import type { Link } from "./link.ts";
 import { LAN_PORT,type Outside } from "./network.ts";
@@ -210,7 +212,7 @@ export function createServer(d: ServerDeps): Hono {
       brief: briefSettings(d.db),
       discord: { ...discordSettings(d.db), ...d.discord.state, user: discordUser(d.db), server: discordServer(d.db), chatChannel: chatChannel(d.db), board: boardOn(d.db), hasToken: !!d.secrets.get("discord"), presence: d.discord.presence, presenceProblem: d.scheduler.pc.problem },
       claudeLink: { on: d.link.on, folder: d.link.folder },
-      github: { management: d.db.setting("githubManagement") === "yes", hasToken: !!d.secrets.get("github"), login: d.db.setting("githubLogin") || null },
+      github: { management: d.db.setting("githubManagement") === "yes", hasToken: !!d.secrets.get("github"), login: d.db.setting("githubLogin") || null, trust: trustSetting(d.db) },
       network: { on: d.outside.enabled, port: LAN_PORT, problem: d.outside.problem, code: d.outside.port ? `http://${hostname()}:${d.outside.port}/report#${d.servers.key}` : null, servers: d.servers.all().map((s) => ({ ...s, trouble: d.servers.trouble.get(s.name) ?? null, address: d.remotes.all().find((r) => r.name === s.name)?.address ?? null })), key: d.remotes.publicKey(), folder: path.join(APP_ROOT, "server-watch") },
       routines: d.routines.all().map(describeRoutine),
       runs: d.db.recentRuns(100).map(({ summary: _, ...run }) => run),
@@ -641,6 +643,45 @@ export function createServer(d: ServerDeps): Hono {
   });
   app.put("/api/github/management", async (c) => {
     d.db.setSetting("githubManagement", (await body(c)).on === true ? "yes" : "no");
+    return ok(c);
+  });
+  // Whose words an AI may read. Only this page changes it, and no agent has a tool for that.
+  app.get("/api/github/people", (c) => {
+    const routines = d.routines.all().flatMap((r) => (r.ok ? [r.routine] : []));
+    const { role, repo: main } = d.updater.standing;
+    const repos = new Map<string, string>();
+    const add = (repo: string | null | undefined) => void (repo && !repos.has(repo.toLowerCase()) && repos.set(repo.toLowerCase(), repo));
+    add(role === "main" || role === "contributor" ? main : null);
+    for (const r of routines) add(r.github?.repo), add(r.connections.includes("github-manage") ? r.githubManageRepo : null);
+    trustedRepos(d.db).forEach(add);
+    const others = friendsWork(d.db, (...pull) => d.updater.handles(...pull));
+    return c.json({
+      on: trustSetting(d.db),
+      repos: [...repos.values()].map((repo) => peopleOf(d.db, repo, [
+        ...routines.flatMap((r) => (sameRepo(r.github?.repo, repo) ? (r.github!.people ?? []).map((login) => ({ login, did: `named in ${r.name}` })) : [])),
+        ...(sameRepo(others?.repo, repo) ? others!.items.map((i) => ({ login: i.who, did: `opened ${i.kind === "pull" ? "pull request" : "issue"} #${i.number}` })) : []),
+        ...(role === "contributor" && sameRepo(main, repo) ? [{ login: repo.split("/")[0], did: "owns the main repository" }] : []),
+      ])),
+    });
+  });
+  app.get("/api/github/account/:login", async (c) => c.json(await d.github.account(checkLogin(c.req.param("login")))));
+  app.put("/api/github/trust", async (c) => {
+    setTrust(d.db, (await body(c)).on === true);
+    d.runner.emit("change");
+    return ok(c);
+  });
+  app.put("/api/github/people", async (c) => {
+    const { repo: given, login, id, to } = await body(c);
+    const repo = parseGitHubRepo(given);
+    if (!repo) throw new ValidationError(["Enter the repository as owner/repository."]);
+    if (to === "remove" && typeof id === "number") distrust(d.db, repo, id);
+    else if (to === "ignore") ignorePerson(d.db, repo, checkLogin(login));
+    else if (to === "trust") {
+      const found = await d.github.account(checkLogin(login));
+      if (found.id !== id) throw new ValidationError([`The name ${found.login} belongs to another account now, so nobody was added. Look at it again.`]);
+      trustPerson(d.db, repo, found);
+    } else throw new ValidationError(["Choose what to do with this person."]);
+    d.runner.emit("change");
     return ok(c);
   });
   app.put("/api/github/token", async (c) => {
