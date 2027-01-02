@@ -1,0 +1,8 @@
+- [x] Find the browser, start it over a pipe with an empty profile, and end it with the run.
+- [x] Decide about pages by the website rules, with asking and Always allow.
+- [x] Hold every connection to the same rules in a proxy, and check the address that a name leads to.
+- [x] Offer the tools to Claude, Codex, Antigravity and Gemini, with pictures where the model can take them.
+- [x] Add the setting to the form, the routine's page, the saved file, the prompt and the check for more access.
+- [x] Log each step without what was typed.
+- [x] Test it with a real browser and pretend models.
+- [x] Update the README and PLAN.

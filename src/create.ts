@@ -54,6 +54,7 @@ export function childOf(creator: Routine, wanted: Wanted): Omit<Routine, "id" | 
     updates: "refuse", // you give that to one routine, not to whatever it makes
     starts: [], // and the same goes for this
     cliTools: false, // turning on the CLI's own tools is wider access
+    browser: false, // and so is a browser, which can change things on websites
     createdBy: id,
     approved: creator.createRoutines === "allow",
   };

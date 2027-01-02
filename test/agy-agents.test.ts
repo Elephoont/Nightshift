@@ -7,7 +7,8 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
-import { ASK, EDIT, permissions, tempDir, tempPaths, until } from "./helpers.ts";
+import { Site, skip as noBrowser } from "./browser-site.ts";
+import { allowing, ASK, EDIT, permissions, tempDir, tempPaths, until } from "./helpers.ts";
 import { AgyAccount, AgyUnsafe, agyCliKey } from "../src/agy.ts";
 import { agyApproval, probeAgySearch, probeAgySubagents } from "../src/probe.ts";
 import { buildPrompt } from "../src/prompt.ts";
@@ -100,6 +101,19 @@ describe("on a pretend Antigravity", { skip: process.platform !== "win32" && "ne
     // Only the run's own conversation can be carried on, and nothing of the subagent is left.
     assert.deepEqual(fs.readdirSync(path.join(home, "antigravity-conversations")), [run.sessionId]);
     assert.deepEqual(f.parts(home), []);
+  });
+
+  test("a run has the same browser as on other providers, and hears that it can't see the picture", { skip: noBrowser }, async (t) => {
+    const f = await fixture(t);
+    const site = new Site();
+    await site.open();
+    t.after(() => site.close());
+    const run = await f.run([own("browser_open", { url: site.at("/second", "localhost") }), own("browser_screenshot", {}), own("browser_open", { url: site.at("/", "127.0.0.1") })].join(" "), { browser: true, permissions: permissions({ sites: allowing("localhost") }) });
+    assert.deepEqual([run.status, run.error, run.toolCalls, run.blocked], ["succeeded", null, 3, 1]);
+    const [page, picture, other] = f.seen(run);
+    assert.match(page.output!, /# Two/);
+    assert.match(picture.output!, /Saved as `.*1\.png`.*You can't see it on this provider/);
+    assert.match(other.error!, /says exactly 127\.0\.0\.1/);
   });
 
   test("each works with its own token in its own folder, only gets what's for it, and the limits hold", async (t) => {

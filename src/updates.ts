@@ -18,7 +18,7 @@ import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./co
 import { lineDiff } from "./diff.ts";
 import { parseGitHubRepo } from "./github-management.ts";
 import type { KeptRelease } from "./release-publish.ts";
-import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, readReleaseAsset, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
+import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, newer, readReleaseAsset, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
 import { updateFailureDetails } from "./prompt.ts";
 import type { Runner } from "./runner.ts";
 import type { Db } from "./store/db.ts";
@@ -34,6 +34,9 @@ const SMOKE_LIMIT = 15_000;
 /** Of how many versions the tested release file is kept, because publishing one is often only possible after the next is installed. */
 const KEPT = 5;
 const RELEASE_CHECK_EVERY = 6 * 60 * 60_000;
+/** Minutes before a release is tried again that couldn't be made ready, such as when npm was offline. One try more than these, and it's over. */
+const RELEASE_WAITS = [30, 180];
+const RELEASE_TRIES = RELEASE_WAITS.length + 1;
 type Smoke = "passed" | "failed" | "timed out";
 const FLAG = "--disable-warning=ExperimentalWarning";
 /** How often in a row a routine may try to fix an update, so that it can't go on using tokens for one that keeps failing. */
@@ -61,7 +64,10 @@ interface Job {
   by: AskedBy;
   /** The folder of the version that was running, to tell afterwards whether it changed. */
   app: string;
-  release?: boolean;
+  /** Which release it is, if it comes from GitHub. */
+  release?: string;
+  /** Its packages are there. What goes wrong before that isn't the fault of the version. */
+  ready?: boolean;
   testsPassed?: boolean;
   testEvidence?: string;
   sourceDigest?: string;
@@ -79,6 +85,20 @@ interface Evidence {
   preinstall: string;
   assetDigest: string;
   stagedSmoke?: Smoke;
+}
+
+/** The run that fixes a failed update, which try that is, and the version that failed. */
+interface Fixing {
+  runId: string;
+  n: number;
+  version?: string;
+}
+
+/** A release that couldn't be made ready: how often that was tried, and when it may be tried again. */
+interface ReleaseTry {
+  key: string;
+  n: number;
+  at: number;
 }
 
 /** How the last look for a release went. */
@@ -257,6 +277,57 @@ export class Updater {
     runner.emit("change");
   }
 
+  get #releaseTry(): ReleaseTry | null {
+    return JSON.parse(this.#d.db.setting("releaseTry") || "null");
+  }
+
+  get #fixing(): Fixing | null {
+    return JSON.parse(this.#d.db.setting("fixingUpdate") || "null");
+  }
+
+  /** The version of a release that failed here and is still newer than this one. */
+  #failedRelease(): string | null {
+    for (const key of [this.#d.db.setting("releaseAttempt"), this.#releaseTry?.key]) {
+      const [, repo, version] = /^(.+)@([\d.]+):/.exec(key ?? "") ?? [];
+      if (repo && repo === this.releases.repo && newer(version, versionOf(this.#app))) return version;
+    }
+    return null;
+  }
+
+  /** Looks for the release again that failed, because you asked for it. */
+  retryRelease(): void {
+    if (!this.releases.on) throw new ValidationError(["Turn on updates from GitHub releases first."]);
+    if (this.busy) throw new ValidationError(["An update is being installed already."]);
+    if (!this.#failedRelease()) throw new ValidationError(["There's no release that failed here, so there's nothing to try again."]);
+    for (const key of ["releaseAttempt", "releaseTry", "releaseCheck"]) this.#d.db.setSetting(key, "");
+    this.#watchReleases(1_000);
+    this.#d.runner.emit("change");
+  }
+
+  /** Why a release isn't tried now, or null if it may be. */
+  #holdsBack(key: string, version: string): string | null {
+    if (key === this.#d.db.setting("releaseAttempt")) return `Version ${version} was tried already, so it isn't installed again by itself.`;
+    const last = this.#releaseTry;
+    return last?.key === key && last.at > Date.now() ? `Version ${version} couldn't be made ready, so it's tried again later, ${RELEASE_TRIES} times at most.` : null;
+  }
+
+  /** What comes after a release that failed. Only what may pass by itself is tried again, and not for ever. */
+  #releaseFailed(job: Job, key: string): string {
+    const { db } = this.#d;
+    const byHand = "You can try it again under Settings, under Updates.";
+    const last = this.#releaseTry;
+    db.setSetting("releaseTry", "");
+    if (job.stage !== "checking" || job.ready) return `It isn't tried again by itself. ${byHand}`;
+    const n = last?.key === key ? last.n + 1 : 1;
+    if (n >= RELEASE_TRIES) return `That was try ${n} of ${RELEASE_TRIES}, so it isn't tried again by itself. ${byHand}`;
+    const minutes = RELEASE_WAITS[n - 1];
+    db.setSetting("releaseAttempt", "");
+    db.setSetting("releaseTry", JSON.stringify({ key, n, at: Date.now() + minutes * 60_000 } satisfies ReleaseTry));
+    if (!this.releases.on) return "";
+    this.#watchReleases(minutes * 60_000 + 1_000);
+    return `That may pass by itself, so it's tried again in ${minutes < 60 ? `${minutes} minutes` : `${minutes / 60} hours`}. That's try ${n + 1} of ${RELEASE_TRIES}. ${byHand}`;
+  }
+
   get #installed(): boolean {
     return this.#d.installed ?? INSTALLED;
   }
@@ -268,9 +339,9 @@ export class Updater {
   }
 
   /** For the Settings page. */
-  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; releases: { on: boolean; repo: string; last: ReleaseLook | null } } {
+  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null } } {
     const last = JSON.parse(this.#d.db.setting("releaseCheck") || "null") as ReleaseLook | null;
-    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, releases: { ...this.releases, last } };
+    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, releases: { ...this.releases, last, failed: this.#failedRelease() } };
     try {
       const source = this.#check();
       return { ...base, version: versionOf(source), files: compare(this.#app, source).map((f) => f.path), problem: null };
@@ -319,8 +390,8 @@ export class Updater {
     } catch {} // the next start tidies up
   }
 
-  /** Tests and installs a copy. It goes on by itself, and the inbox gets the outcome. */
-  start(id: string, by: AskedBy, release = false): void {
+  /** Tests and installs a copy. It goes on by itself, and the inbox gets the outcome. "release" says which one it is, if it's from GitHub. */
+  start(id: string, by: AskedBy, release?: string): void {
     if (this.#job) throw new ValidationError([`Version ${this.#job.version} is being installed already. Wait until that's done.`]);
     const folder = this.#at(id);
     if (!fs.existsSync(folder)) throw new ValidationError(["That update isn't there any more. Ask for it again."]);
@@ -357,6 +428,7 @@ export class Updater {
     const beforeSetup = preinstallTests(folder).length ? snapshotDigest(folder) : undefined;
     const ready = await this.#run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(folder, "scripts", "setup.ps1")], folder, env);
     if (ready.code !== 0) throw new Error(`Its packages couldn't be installed, so nothing has changed.\n\n${ready.output}`);
+    job.ready = true;
     const files = preinstallTests(folder);
     const beforeTests = beforeSetup && files.length ? snapshotDigest(folder) : undefined;
     if (files.length) {
@@ -562,7 +634,7 @@ export class Updater {
     if (!this.fixes) return { routineId: null, words: "" };
     const routine = this.#fixer(job.by);
     if (!routine) return { routineId: null, words: job.by ? "" : "No routine that's turned on may update Nightshift, so none was started to fix it." };
-    const last: { runId: string; n: number } | null = JSON.parse(db.setting("fixingUpdate") || "null");
+    const last = this.#fixing;
     const n = last && last.runId === job.by?.runId ? last.n + 1 : 1;
     if (n > FIXES) return { routineId: routine.id, words: `${routine.name} has tried to fix it ${FIXES} times in a row, so it isn't started again by itself.` };
 
@@ -573,11 +645,11 @@ export class Updater {
       updateFailureDetails(notice),
     ].join("\n\n");
     const start = () => {
-      if (this.#closed || this.#job) return void runner.off("change", start); // another update is on its way already
+      if (this.#closed || (this.#job && !this.#job.release)) return void runner.off("change", start); // another update of the source is on its way already
       try {
         const run = runner.queue(routine.id, "update", { cause });
         if (!run) return; // it's still busy, so try again when something changes
-        db.setSetting("fixingUpdate", JSON.stringify({ runId: run.id, n }));
+        db.setSetting("fixingUpdate", JSON.stringify({ runId: run.id, n, version: job.version } satisfies Fixing));
       } catch (e) {
         console.error(`Couldn't start "${routine.name}" to fix the update:`, e);
       }
@@ -592,7 +664,7 @@ export class Updater {
   readonly #fixAgain = (): void => {
     if (this.#closed || this.#job) return;
     const { db, runner } = this.#d;
-    const last: { runId: string; n: number } | null = JSON.parse(db.setting("fixingUpdate") || "null");
+    const last = this.#fixing;
     const run = last && db.run(last.runId);
     if (!run || run.trigger !== "update" || run.status !== "failed" || !run.unreached) return;
     // Settle it first, because queueing a run emits "change" again.
@@ -607,19 +679,30 @@ export class Updater {
     try {
       const next = runner.queue(run.routineId, "update", { cause: run.cause?.replace(tryWords(last.n), tryWords(n)), notBefore: Date.now() + minutes * 60_000 });
       if (!next) return; // another run of it is on its way, and that one is told about the update too
-      db.setSetting("fixingUpdate", JSON.stringify({ runId: next.id, n }));
+      db.setSetting("fixingUpdate", JSON.stringify({ ...last, runId: next.id, n } satisfies Fixing));
       db.addEvent(run.id, "note", `It hadn't done anything yet, so it starts again in ${minutes} minutes, try ${n} of ${FIXES}`);
     } catch (e) {
       console.error(`Couldn't start "${run.routineName}" again to fix the update:`, e);
     }
   };
 
-  /** Ends a fix that still waits when another update begins: what it would fix is out of date. If this one fails too, it gets a fix of its own. */
+  /**
+   * Ends a fix that still waits when another update of the source begins: what it would fix is out of date. If this one
+   * fails too, it gets a fix of its own. A release may still fail and never gets one, so that only counts once it's installed.
+   */
   #dropFix(job: Job): void {
     const { db, runner } = this.#d;
-    const last: { runId: string; n: number } | null = JSON.parse(db.setting("fixingUpdate") || "null");
-    if (!last || last.runId === job.by?.runId) return;
+    const last = this.#fixing;
+    if (!last || job.release || last.runId === job.by?.runId) return;
     if (runner.drop(last.runId, `Nightshift ${job.version} is being installed now, so the failed update that this run was for doesn't need fixing any more.`)) db.setSetting("fixingUpdate", "");
+  }
+
+  /** Ends a fix that still waits if the release that's installed now is the version it was for, or a newer one. */
+  #replaceFix(job: Job): void {
+    const { db, runner } = this.#d;
+    const last = this.#fixing;
+    if (!last?.version || newer(last.version, job.version)) return;
+    if (runner.drop(last.runId, `Nightshift ${job.version} was installed from GitHub, so the failed update to ${last.version} that this run was for doesn't need fixing any more.`)) db.setSetting("fixingUpdate", "");
   }
 
   #tell(job: Job, worked: boolean, text: string, broken = false): void {
@@ -637,9 +720,10 @@ export class Updater {
     }
     const notice = `(From Nightshift itself) ${title}. ${text}`;
     const fix = broken && !job.release ? this.#fix(job, notice) : null;
+    const next = broken && job.release ? this.#releaseFailed(job, job.release) : fix?.words;
     const noted = job.by?.routineId ?? fix?.routineId;
     const [first, ...output] = text.split("\n\n");
-    const body = [first, fix?.words, output.length && `\`\`\`\n${output.join("\n\n").replaceAll("```", "'''")}\n\`\`\``].filter(Boolean).join("\n\n");
+    const body = [first, next, output.length && `\`\`\`\n${output.join("\n\n").replaceAll("```", "'''")}\n\`\`\``].filter(Boolean).join("\n\n");
     db.addInbox(run || null, worked ? "update" : "problem", title, body);
     if (noted) db.addReply(noted, job.by ? "the update of Nightshift you asked for" : "an update of Nightshift that the user started", notice);
   }
@@ -662,6 +746,7 @@ export class Updater {
           this.#tell(job, true, `${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`);
           db.setSetting("updating", "");
         });
+        if (job.release) this.#replaceFix(job);
       } else {
         db.setSetting("updating", "");
         if (job.stage !== "installing") this.#tell(job, false, "Nightshift was closed before it got to that. Nothing has changed.");
@@ -708,7 +793,7 @@ export class Updater {
   async #checkRelease(repo: string, signal: AbortSignal, testBase?: string): Promise<string | null> {
     if (this.busy) return null;
     const { db } = this.#d;
-    const { text, update } = await releaseUpdate(repo, versionOf(this.#app), db.setting("releaseAttempt") || "", signal, testBase);
+    const { text, update } = await releaseUpdate(repo, versionOf(this.#app), (key, version) => this.#holdsBack(key, version), signal, testBase);
     if (signal.aborted || this.busy) return null;
     if (!update) return text;
     const id = `${stamp()}-${randomBytes(4).toString("hex")}`;
@@ -716,7 +801,7 @@ export class Updater {
     try {
       stageRelease(folder, update.files, [...ITEMS, ...ALSO], MAX_FILES);
       if (versionOf(folder) !== update.version) throw new Error("The source version does not match the GitHub release tag.");
-      this.start(id, null, true);
+      this.start(id, null, update.key);
       db.setSetting("releaseAttempt", update.key);
       return text;
     } catch (error) {

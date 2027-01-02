@@ -44,6 +44,19 @@ export async function googleModels(key: string): Promise<string[]> {
   return models;
 }
 
+/** Whether a model takes a picture in the answer of a tool. Google has that from Gemini 3 on. */
+export const showsPictures = (model: string | null): boolean => /^gemini-([3-9]|[1-9]\d)(?!\d)/.test(model ?? "");
+/** Each one is sent again with every step, so the model only keeps seeing the newest. */
+const PICTURES_KEPT = 3;
+
+function dropOldPictures(contents: any[]): void {
+  const shown = contents.flatMap((c) => c.parts.filter((p: any) => p.functionResponse?.parts).map((p: any) => p.functionResponse));
+  for (const response of shown.slice(0, -PICTURES_KEPT)) {
+    delete response.parts;
+    response.response.output = `${response.response.output}\n\n[The picture isn't shown any more, because there are newer ones.]`;
+  }
+}
+
 const file = (home: string, id: string) => path.join(home, ".gemini-sessions", id + ".json");
 export const hasGemini = (home: string, id: string) => /^[a-f0-9-]{36}$/.test(id) && fs.existsSync(file(home, id));
 
@@ -132,13 +145,17 @@ export function runGemini(request: AgentRequest, events: AgentEvents, tools: Run
       const replies = [];
       for (const call of calls) {
         if (call.name === "finish_run" && call !== calls.at(-1)) throw new Error("finish_run must be last.");
-        if (!allowed.has(call.name) || completed.has(fingerprint(call)) || (call.id && ids.has(call.id))) throw new Error("Unexpected or repeated Gemini tool call.");
+        // A browser starts anew after a wait, so doing the same in it again is what it takes to go on.
+        const again = completed.has(fingerprint(call)) && !String(call.name).startsWith("browser_");
+        if (!allowed.has(call.name) || again || (call.id && ids.has(call.id))) throw new Error("Unexpected or repeated Gemini tool call.");
         if (call.id) ids.add(call.id);
         const result = await rpc("tools/call", { name: call.name, arguments: call.args ?? {} });
         replies.push({ functionResponse: { name: call.name, ...(call.id && { id: call.id }),
-          response: { [result.isError ? "error" : "output"]: result.content[0].text } } });
+          response: { [result.isError ? "error" : "output"]: result.content[0].text },
+          ...(result.content[1] && { parts: [{ inlineData: { mimeType: result.content[1].mimeType, data: result.content[1].data } }] }) } });
       }
       if (replies.length) contents.push({ role: "user", parts: replies });
+      dropOldPictures(contents);
       writeFile(history, JSON.stringify(contents));
       events.started(id);
       if (!calls.length || (calls.at(-1)?.name === "finish_run" && replies.at(-1)?.functionResponse.response.output)) return words.trim();

@@ -150,6 +150,8 @@ export interface Routine {
   starts: string[];
   /** Whether Claude runs and their subagents may also use Grep, Glob and WebSearch, and those on Codex and Antigravity their web search. Off unless turned on. */
   cliTools: boolean;
+  /** Whether its runs may use a browser on the websites that its rules allow (see browser.ts). Off unless turned on. */
+  browser: boolean;
   limits: Limits;
   notify: Notify;
   /** The routine whose agent created this one, or null if you did. */

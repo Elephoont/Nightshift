@@ -602,6 +602,7 @@ const RulesSummary = ({ r, r: { permissions: p } }) => html`<div class="card">
   ${r.connections.length ? html`<p class="small">Can also use: ${connections.filter((c) => r.connections.includes(c.id)).map((c) => c.label.replace(/^[A-Z]/, (l) => l.toLowerCase())).join(", ")}.</p>` : null}
   ${r.connections.includes("github-manage") && r.githubManageRepo ? html`<p class="small">GitHub repository <code>${r.githubManageRepo}</code></p>` : null}
   ${r.cliTools ? html`<p class="small">The CLI's own search tools: on. On Claude that's Grep, Glob, and WebSearch where website rules allow. On Codex and Antigravity it's web search, if every website is allowed.</p>` : null}
+  ${r.browser ? html`<p class="small">A browser of its own: on. It can open the websites that the rules allow, and click and type there.</p>` : null}
   ${r.folder !== "sandbox" && canChange(p) ? html`<p class="small">Its changes: ${CHANGES[r.changes][0].replace(/^[A-Z]/, (l) => l.toLowerCase())}.</p>` : null}
   <p class="small">Can create other routines: ${CREATING[r.createRoutines].toLowerCase().replace(" i ", " you ")}.</p>
   ${r.updates !== "refuse" ? html`<p class="small">Can update Nightshift itself: ${{ ask: "yes, but you approve each update", allow: "yes, without asking you" }[r.updates]}.</p>` : null}
@@ -679,7 +680,7 @@ const Copy = ({ text, label }) => html`<div class="copy"><span class="small soft
 
 const BLANK = {
   name: "", instructions: "", schedule: null, after: null, afterWhen: "finished", watch: null, spare: null, pc: null, github: null, web: false, enabled: true, ifMissed: "run-once", provider: null, model: null, folder: "sandbox", changes: "ask",
-  permissions: { ...STARTS[0][1], files: [], commands: [], sites: [] }, connections: [], githubManageRepo: null, createRoutines: "ask", updates: "refuse", starts: [], cliTools: false,
+  permissions: { ...STARTS[0][1], files: [], commands: [], sites: [] }, connections: [], githubManageRepo: null, createRoutines: "ask", updates: "refuse", starts: [], cliTools: false, browser: false,
   limits: { minutes: 20, toolCalls: 150, tokens: 2000000, approvalMinutes: 60 }, notify: "only-if-needed",
 };
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -738,7 +739,7 @@ function RoutineForm({ id, initial, state, draft }) {
       pc: f.onPc ? { ...f.pc, program: ["close", "crash"].includes(f.pc.event) ? f.pc.program.trim() || null : null } : null, github: f.onGitHub ? f.github : null, spare: f.onSpare ? f.spare : null, web: f.web,
       watch: f.watching ? { folder: f.watch.folder.trim() || null, files: f.watch.files.trim() || null, gapMinutes: f.watch.gapMinutes } : null, ifMissed: f.ifMissed,
       provider: f.provider || null, model: f.model || null, folder: f.own ? f.path : "sandbox", changes: f.changes, notify: f.notify, limits: f.limits,
-      connections: f.connections, githubManageRepo: f.connections.includes("github-manage") ? f.githubManageRepo?.trim() || null : null, createRoutines: f.createRoutines, updates: f.updates, starts: f.starts.filter((s) => others.some((r) => r.id === s)), cliTools: f.cliTools,
+      connections: f.connections, githubManageRepo: f.connections.includes("github-manage") ? f.githubManageRepo?.trim() || null : null, createRoutines: f.createRoutines, updates: f.updates, starts: f.starts.filter((s) => others.some((r) => r.id === s)), cliTools: f.cliTools, browser: f.browser,
       permissions: { ...f.permissions, files: f.permissions.files.filter((r) => r.path.trim()), commands: f.permissions.commands.filter((r) => r.match.trim()), sites: f.permissions.sites.filter((r) => r.match.trim()) },
     };
     const missing = [f.when.kind === "custom" && !body.schedule && "Enter a cron expression, or pick another schedule.", f.own && !f.path.trim() && "Enter the folder it should work in."].filter(Boolean);
@@ -811,6 +812,8 @@ function RoutineForm({ id, initial, state, draft }) {
         <p style=${{ margin: "18px 0 4px" }}>What else can it use?</p>
         ${state.connections.map(({ id: key, label, hint }) => html`<${Check} checked=${f.connections.includes(key)} set=${(on) => set({ connections: on ? [...f.connections, key] : f.connections.filter((s) => s !== key) })} label=${label} hint=${hint} />`)}
         ${f.connections.includes("github-manage") && html`<${Field} label="GitHub repository" hint="Enter owner/repository. This connection also needs GitHub repository management enabled in Settings."><input ...${text("githubManageRepo")} placeholder="owner/repository" /><//>`}
+        <p style=${{ margin: "18px 0 4px" }}>A browser</p>
+        <${Check} checked=${f.browser} set=${(browser) => set({ browser })} label="Let runs open web pages in a browser and use them" hint=${html`A run can open a page, click, type, read its errors and take screenshots. <strong>Clicking and typing can change things on a website,</strong> such as sending a form. Your website rules decide which ones it can open, and everything a page loads is held to them too. A page on this PC needs a rule for <code>localhost</code> or <code>127.0.0.1</code>.<br />It uses the Chrome or Edge on this PC without showing a window. It starts empty, so it isn't signed in anywhere, and everything in it is deleted after the run. Subagents and routines it creates don't get it.`} />
         <p style=${{ margin: "18px 0 4px" }}>The CLI's own tools</p>
         <${Check} checked=${f.cliTools} set=${(cliTools) => set({ cliTools })} label="Let runs use the search tools of Claude, Codex and Antigravity" hint=${html`<strong>On Claude:</strong> adds Grep, Glob and WebSearch alongside Nightshift's own search, still checked by your rules and logged. Searches are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let it read, or a link to one, and for large folders, such as many projects with node_modules. Nightshift's own search works there.<br />WebSearch sends search words to Anthropic, counts toward your Claude plan, and follows your website rules (Any other website must be allowed or ask me, or pass matching allowed_domains).<br /><strong>On Codex:</strong> adds its web search, but only if your rules allow every website without exceptions, because Codex doesn't ask before it searches. Search words go to OpenAI. Each search is logged and counts as a tool call. Codex's own shell and file editing stay off.<br /><strong>On Antigravity:</strong> the same as on Codex, but search words go to Google. Its own tools for files, commands and web pages stay off.<br /><strong>On Gemini:</strong> changes nothing. It uses Nightshift's own tools, and the log says so.`} />
         <div style=${{ marginTop: "18px" }}><${Field} label="Can it create other routines?" hint="They work in the same folder and never get more access than this one has."><select value=${f.createRoutines} onChange=${(e) => set({ createRoutines: e.target.value })}>${Object.entries(CREATING).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//></div>
@@ -920,7 +923,7 @@ function LogEntry({ e }) {
     let hint = "";
     if (e.kind === "tool") {
       const input = JSON.parse(e.detail) ?? {};
-      hint = [input.commands, input.command, input.file_path, input.url, input.query, input.name, input.files?.map?.((f) => f.path), input.path, input.requests?.map?.((q) => q.url), input.text, input.folder, input.pattern, input.note, input.headline, e.text === "Agent" && input.description].flat().filter(Boolean).join(", ");
+      hint = [input.commands, input.command, input.file_path, input.url, input.query, input.name, input.files?.map?.((f) => f.path), input.path, input.requests?.map?.((q) => q.url), input.ref, input.text, input.folder, input.pattern, input.note, input.headline, e.text === "Agent" && input.description].flat().filter(Boolean).join(", ");
     }
     body = html`<details><summary class="is-${e.kind}">${e.text}${hint && html` <span class="soft">${hint.slice(0, 160)}</span>`}</summary><pre>${e.detail}</pre></details>`;
   } else body = html`<span class="is-${e.kind}">${e.text}</span>`;
@@ -1107,11 +1110,11 @@ function UpdateSettings({ version, handoff, routines }) {
     ${(handoff.unlimited || (from && to)) && html`<${Check} checked=${handoff.unlimited} set=${(on) => act("PUT", "/update/development-handoff", { on })} label="Remove the 24-hour start cap for the development handoff" hint=${`${from?.name ?? handoff.from} can start ${to?.name ?? handoff.to} beyond six starts in 24 hours. This still requires permission to start the routine.`} />`}
     <${Field} label="Source folder" hint="New versions come from here. Leave empty for the folder Nightshift was installed from."><input class="mono" value=${folder ?? u.source ?? ""} onInput=${(e) => setFolder(e.target.value)} /><//>
     ${folder !== null && html`<div class="row"><button onClick=${save}>Save folder</button><button onClick=${() => setFolder(null)}>Cancel</button></div>`}
-    <${ReleaseSettings} releases=${u.releases} />`;
+    <${ReleaseSettings} releases=${u.releases} busy=${!!u.stage} />`;
 }
 
 /** Updates from what someone published on GitHub, instead of from a folder on this PC. */
-function ReleaseSettings({ releases: r }) {
+function ReleaseSettings({ releases: r, busy }) {
   const [repo, setRepo] = useState(null);
   const name = (repo ?? r.repo).trim();
   const [, setTries] = useState(0);
@@ -1123,7 +1126,8 @@ function ReleaseSettings({ releases: r }) {
     <${Field} label="Repository" hint="Its releases are what you'd get, so only enter one whose owner you trust to run code on this PC. It has to be public."><input class="mono" autocomplete="off" value=${repo ?? r.repo} placeholder="owner/repository" onInput=${(e) => setRepo(e.target.value)} /><//>
     ${repo !== null && repo.trim() !== r.repo && html`<div class="row"><button onClick=${() => save(r.on && !!name)}>Save repository</button><button onClick=${() => setRepo(null)}>Cancel</button></div>`}
     <${Check} checked=${r.on} set=${save} label="Update from GitHub releases" hint="Looks for a new release every 6 hours, tests it and installs it once no routine is running. Your routines, settings and history stay. It replaces the version you have, including changes you've made to Nightshift yourself. Leave this off on a PC where you work on its source." />
-    ${r.on && html`<p class="small ${r.last && !r.last.ok ? "" : "soft"}" role="status">${r.last ? `${r.last.ok ? "" : "The last check didn't work. "}${r.last.text} Checked ${when(r.last.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.` : "It hasn't looked yet."}</p>`}`;
+    ${r.on && html`<p class="small ${r.last && !r.last.ok ? "" : "soft"}" role="status">${r.last ? `${r.last.ok ? "" : "The last check didn't work. "}${r.last.text} Checked ${when(r.last.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.` : "It hasn't looked yet."}</p>`}
+    ${r.on && r.failed && !busy && html`<div class="row"><button onClick=${async () => (await act("POST", "/update/releases/retry")) && toast("It looks for the release now.")}>Try version ${r.failed} again</button></div>`}`;
 }
 
 /** A token goes in, and never comes back out. */

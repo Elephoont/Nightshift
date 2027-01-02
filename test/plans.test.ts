@@ -109,6 +109,19 @@ test("the overview fits in one message, with six limits and the longest names, a
   for (const title of ["Now", "Waiting for you", "Latest", "Your plans"]) assert.ok(text.includes(`**${title}**`), title);
 });
 
+test("the overview has room for two limits of a plan, and the one that's used most is always one of them", (t) => {
+  const db = new Db(tempPaths().db);
+  t.after(() => db.close());
+  const now = Date.now();
+  const limits = { five_hour: 0.2, seven_day: 0.4, [`a model with ${"a long name ".repeat(20)}`]: 0.9, other: 0.1 };
+  const [five, week, model, other] = Object.entries(limits).map(([name, used]) => ({ name, used, resetsAt: now + HOUR }));
+  for (const [windows, shown] of [[[five, week, model], [20, 90]], [[model, five, week], [90, 20]], [[five, model, week, other], [20, 90]], [[other, week, five, model], [10, 90]], [[week, five, other], [40, 20]], [[five, week], [20, 40]], [[model], [90]]] as const) {
+    const text = boardText(db, [], false, [], { windows: [...windows], blockedUntil: null, at: now, old: false, note: null });
+    assert.deepEqual([...text.matchAll(/^[▰▱]{10} Antigravity, .*: (\d+)% used/gm)].map((m) => Number(m[1])), shown);
+    assert.ok(text.length <= 1_950 && !/a long name a long name a long name a long name a long name /.test(text), text);
+  }
+});
+
 test("the overview says who does a run, and nothing for an old one without a provider", (t) => {
   const db = new Db(tempPaths().db);
   t.after(() => db.close());

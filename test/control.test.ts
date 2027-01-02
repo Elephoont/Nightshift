@@ -59,6 +59,9 @@ describe("what gives a routine more access", () => {
     assert.equal(more.length, 7, more.join("\n"));
     assert.match(more.join("\n"), /Grep, Glob.*WebSearch/);
     none(placed({ cliTools: true }), placed({ cliTools: false }));
+    some(placed({}), placed({ browser: true }), /browser/);
+    none(placed({ browser: true }), placed({ browser: false }));
+    none(placed({ browser: true }), placed({ browser: true }));
 
     // One in a private folder of its own opens nothing, whatever its maker may do with its own files.
     const maker = { routine: parseRoutine("maker", { name: "Maker", permissions: permissions({ ownFolder: only("allow") }) }, "x", data), folder: path.join(data, "maker") };

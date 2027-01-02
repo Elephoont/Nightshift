@@ -7,6 +7,7 @@ import { claude, skip } from "./app.ts";
 import { decide, type MockApi, startMockApi } from "./mock-api.ts";
 import { ASK, EDIT, permissions, tempDir, tempPaths, until } from "./helpers.ts";
 import { isWrappingUp, runningLow, timeCounts } from "../src/budget.ts";
+import { type AgentEvents, runClaude } from "../src/claude.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
@@ -134,6 +135,36 @@ for (const [name, second, counts] of [["another subagent works", "<<delay:60000>
     assert.equal(db.run(run.id)!.status, counts ? "limit" : "stopped");
   });
 }
+
+test("a subagent that the CLI turns down by itself wasn't at work, so it doesn't count as one that's done", options, async (t) => {
+  t.after(() => void delete deps.runClaude);
+  const finished: Parameters<AgentEvents["toolFinished"]>[] = [];
+  deps.runClaude = (request, events) => runClaude(request, { ...events, toolFinished: (...all) => (finished.push(all), events.toolFinished(...all)) });
+  const real = await start(make("Turned down", `[[tool:Agent ${JSON.stringify({ description: "No prompt", subagent_type: "helper" })}]] [[say:ok]]`), "manual");
+  assert.deepEqual([real.status, finished.map(([tool, ok, , by, asked]) => [tool, ok, by, asked])], ["succeeded", [["Agent", false, undefined, false]]], JSON.stringify(db.events(real.id)));
+
+  const launched = Promise.withResolvers<AgentEvents>();
+  const over = Promise.withResolvers<string>();
+  deps.runClaude = (_, events) => (launched.resolve(events), { finished: over.promise, stop: async () => over.resolve("") });
+  const run = runner.queue(make("Counting", "x"), "manual")!;
+  const events = await launched.promise;
+  const begin = () => events.approve({ tool: "Agent", input: { description: "d", prompt: "p", subagent_type: "helper" } });
+  const turnedDown = () => events.toolFinished("Agent", false, "InputValidationError", undefined, false);
+  turnedDown();
+  assert.ok((await begin()).allowed);
+  turnedDown();
+  assert.deepEqual([(await begin()).allowed, (await begin()).allowed], [true, true]);
+  turnedDown();
+  assert.match((await begin()).reason, /3 subagents are at work already/);
+  for (let started = 3; started < 10; started++) {
+    events.toolFinished("Agent", true, "done");
+    assert.ok((await begin()).allowed, `number ${started + 1}`);
+  }
+  events.toolFinished("Agent", true, "done");
+  assert.match((await begin()).reason, /has started 10 subagents/);
+  over.resolve("done");
+  assert.equal((await settled(run.id)).status, "succeeded");
+});
 
 test("if the CLI is updated during its check, that run does without subagents and says so", options, async (t) => {
   db.setSetting("checkedSubagents", "");

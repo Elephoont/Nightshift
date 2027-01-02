@@ -356,7 +356,7 @@ test("updating from releases is a choice that's kept, and off means that nothing
 
   updater.started();
   await settle();
-  assert.deepEqual([updater.look().releases, asked], [{ on: false, repo: "", last: null }, []], "off until you turn it on");
+  assert.deepEqual([updater.look().releases, asked], [{ on: false, repo: "", last: null, failed: null }, []], "off until you turn it on");
   assert.throws(() => updater.setReleases(true, ""), /Enter the repository first/);
   assert.throws(() => updater.setReleases(true, "https://github.com/a/b"), /owner\/repository/);
   updater.setReleases(false, "octocat/hello");
@@ -391,6 +391,73 @@ test("updating from releases is a choice that's kept, and off means that nothing
   assert.deepEqual(again.releases, { on: false, repo: "octocat/other" });
   for (const key of ["releaseUpdates", "releaseRepo"]) db.setSetting(key, "");
   assert.deepEqual(again.releases, { on: true, repo: "octocat/env" });
+});
+
+test("a release that couldn't be made ready is tried again later, up to 3 times, and one whose tests fail only if you ask", async (t) => {
+  let files: Record<string, string> = {};
+  let version = "2.0.0";
+  let downloads = 0;
+  const bundle = () => JSON.stringify(Object.fromEntries(Object.entries({ "package.json": JSON.stringify({ name: "nightshift-personal", version }), ...files }).map(([name, text]) => [name, Buffer.from(text).toString("base64")])));
+  const server = createServer((req, res) => {
+    if (req.url!.endsWith("/assets/1")) return downloads++, void res.end(bundle());
+    res.end(JSON.stringify({ tag_name: `v${version}`, draft: false, prerelease: false, assets: [{ id: 1, name: ASSET, digest: `sha256:${createHash("sha256").update(bundle()).digest("hex")}` }] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const env = { NIGHTSHIFT_TEST_KEY: "x", NIGHTSHIFT_TEST_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  Object.assign(process.env, env);
+  const { app, db, routines, updater } = setUp();
+  t.after(() => {
+    for (const name of Object.keys(env)) delete process.env[name];
+    updater.close();
+    server.closeAllConnections();
+    server.close();
+    db.close();
+  });
+  db.setSetting("paused", "yes");
+  const keeper = routines.create({ name: "Keeper", updates: "allow" }, "x").id;
+  const settle = () => new Promise((r) => setTimeout(r, 1_500)); // a test looks every half second
+  const notice = async (n: number) => {
+    await until(`notice ${n}`, () => db.inbox().length >= n && !updater.busy);
+    await settle();
+    assert.deepEqual([db.inbox().length, downloads], [n, n], "no more by itself");
+    return db.inbox()[0].body;
+  };
+  const planned = () => JSON.parse(db.setting("releaseTry") || "null");
+  const pass = () => db.setSetting("releaseTry", JSON.stringify({ ...planned(), at: Date.now() - 1 }));
+
+  assert.throws(() => updater.retryRelease(), /Turn on updates/);
+  updater.setReleases(true, "octocat/hello");
+  // This app has no Node of its own to copy, so it can't be made ready.
+  assert.match(await notice(1), /tried again in 30 minutes\. That's try 2 of 3\./);
+  assert.ok(Math.abs(planned().at - Date.now() - 30 * 60_000) < 20_000);
+  assert.match(updater.look().releases.last!.text, /2\.0\.0 couldn't be made ready, so it's tried again later/);
+  assert.equal(updater.look().releases.failed, "2.0.0");
+  pass();
+  assert.match(await notice(2), /tried again in 3 hours\. That's try 3 of 3\./);
+  pass();
+  assert.match(await notice(3), /That was try 3 of 3, so it isn't tried again by itself\. You can try it again under Settings/);
+  assert.match(updater.look().releases.last!.text, /was tried already/);
+  updater.retryRelease();
+  assert.match(await notice(4), /That's try 2 of 3\./, "asking for it starts counting again");
+
+  // Now it can be made ready, and it's the version itself that's wrong.
+  for (const [from, to] of [[process.execPath, "runtime/node/node.exe"], [path.join(APP_ROOT, "src", "preinstall-evidence.mjs"), "src/preinstall-evidence.mjs"]]) {
+    fs.mkdirSync(path.dirname(path.join(app, to)), { recursive: true });
+    fs.copyFileSync(from, path.join(app, to));
+  }
+  fs.mkdirSync(path.join(app, "node_modules"));
+  version = "2.0.1";
+  files = { "scripts/setup.ps1": "exit 0", "test/a.test.ts": 'import { test } from "node:test";\ntest("really broken", () => { throw new Error("no"); });' };
+  const broken = await notice(5);
+  assert.match(broken, /^Its tests failed[\s\S]*\n\nIt isn't tried again by itself\. You can try it again under Settings[\s\S]*fail really broken/);
+  assert.deepEqual([planned(), updater.look().releases.failed], [null, "2.0.1"]);
+  updater.retryRelease();
+  assert.match(await notice(6), /fail really broken/);
+  assert.equal(db.runsOf(keeper, 10).length, 0, "no routine is started to fix a release");
+
+  fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({ name: "nightshift-personal", version: "2.0.1" }));
+  assert.equal(updater.look().releases.failed, null, "not once it's installed");
+  assert.throws(() => updater.retryRelease(), /nothing to try again/);
 });
 
 test("it compares the files that the installer copies", () => {

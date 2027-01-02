@@ -418,6 +418,10 @@ export function createServer(d: ServerDeps): Hono {
     d.updater.setReleases(on === true, String(repo ?? "").trim());
     return ok(c);
   });
+  app.post("/api/update/releases/retry", (c) => {
+    d.updater.retryRelease();
+    return ok(c);
+  });
   app.put("/api/update/development-handoff", async (c) => {
     const { on } = await body(c);
     if (typeof on !== "boolean") throw new ValidationError(["Choose whether to remove the handoff limit."]);

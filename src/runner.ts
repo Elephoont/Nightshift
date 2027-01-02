@@ -5,10 +5,11 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { Account } from "./account.ts";
 import { AGY_MISSING, type AgyAccount, AgyUnsafe, agyCliKey, canResumeAgy, findAgy, runAgy } from "./agy.ts";
+import { Browser, browserTools, loggable, sweepProfiles, tidyPictures } from "./browser.ts";
 import { isWrappingUp, runningLow, timeCounts, wrapUp, wrapUpSubagent } from "./budget.ts";
 import { type AgentEvents, type AgentProcess, type AgentRequest, canResume, ClaudeTrouble, findClaude, MISSING, runClaude, signInFiles, SUBAGENTS_AT_ONCE, type Tokens } from "./claude.ts";
 import { inApp } from "./chat.ts";
-import { hasGemini, runGemini } from "./gemini.ts";
+import { hasGemini, runGemini, showsPictures } from "./gemini.ts";
 import { canResumeCodex, CODEX_MISSING, type CodexAccount, codexSignIn, findCodex, runCodex } from "./codex.ts";
 import { PROGRAM, type Paths, readFile } from "./config.ts";
 import { CONNECTIONS } from "./connections.ts";
@@ -19,10 +20,11 @@ import { Copies } from "./copies.ts";
 import type { ServerAccess } from "./guild.ts";
 import { checkRating, guess, inFull, inShort, ITSELF, levelOf, raise, readRating } from "./difficulty.ts";
 import { decideIdea, ideaToStart, raiseIdea } from "./ideas.ts";
-import { abilities, AGENT_TOOL, alwaysAllow, decide, type Decision, everySite, FilePolicy, isInside, meaning, type Meaning, moveRules, type PolicyContext, realPath } from "./policy.ts";
+import { abilities, AGENT_TOOL, alwaysAllow, BROWSER_OPEN, decide, decideBrowse, type Decision, everySite, FilePolicy, isInside, meaning, type Meaning, moveRules, type PolicyContext, realPath } from "./policy.ts";
 import { agyApproval, claudeApproval, cliKey, codexApproval, probe, probeAgy, probeAgySearch, probeAgySubagents, probeCodex, probeCodexSubagents, probeSubagents } from "./probe.ts";
 import { buildCarryOn, buildPrompt, buildReply, buildSubagent, SUBAGENTS_PER_RUN } from "./prompt.ts";
 import { agyShown, agyStanding, claudeGoesFirst, goToOther, modelFor, NAMES, providerSettings, roomLeft, type Route, routeProvider, type ShownLimits, type Standing, suitsAntigravity, taskOf } from "./providers.ts";
+import { LAN_PORT } from "./network.ts";
 import { search } from "./search.ts";
 import { claudeSettings, currentPlan, markBlocked, savePlan } from "./settings.ts";
 import { spareNow, tight } from "./spare.ts";
@@ -78,8 +80,11 @@ export interface RunnerDeps {
   geminiKey?: () => string | null;
   githubToken?: () => string | null;
   runGemini?: typeof runGemini;
-  /** Only for the tests. */
+  /** These two are only for the tests. */
+  runClaude?: typeof runClaude;
   checkSubagents?: typeof probeSubagents;
+  /** The port for other devices, if it's open. No browser of a run gets to that one or the one below. */
+  outsidePort?(): number | null;
   /** Where agents reach this app. Known once the server is listening. */
   url(): string;
 }
@@ -96,7 +101,12 @@ interface Active {
   /** Set when we end the run ourselves, and why. */
   ending: { status: RunStatus; reason: string | null } | null;
   tools: RunTools;
+  /** Only if the routine may use one. It starts with the first page. */
+  browser?: Browser;
 }
+
+/** The ones it has unless you've set others. A copy for testing may run next to the one that's installed. */
+const USUAL_PORTS = [4848, 4849];
 
 const ASKS: Record<Meaning["does"], string> = { command: "run a command", read: "read a file", change: "change a file", site: "read a web page", search: "search the web" };
 
@@ -173,6 +183,11 @@ export class Runner extends EventEmitter<{ change: [] }> {
   /** Tidies up after a crash or reboot, then carries on with whatever was queued. */
   start(): void {
     const { db } = this.#d;
+    try {
+      sweepProfiles(this.#d.paths.browsers);
+    } catch (e) {
+      console.error("Couldn't look for old browser profiles:", e);
+    }
     for (const item of db.pendingApprovals()) db.answer(item.id, "expired");
     const looking: Promise<void>[] = [];
     for (const run of db.activeRuns()) {
@@ -195,6 +210,11 @@ export class Runner extends EventEmitter<{ change: [] }> {
       this.#undo.tidy(this.#d.db.activeRuns().map((r) => r.id));
     } catch (e) {
       console.error("Couldn't delete old versions of files:", e);
+    }
+    try {
+      tidyPictures(this.#d.paths.screenshots);
+    } catch (e) {
+      console.error("Couldn't delete old pictures of web pages:", e);
     }
     try {
       await this.#lookAgain();
@@ -1089,7 +1109,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (active.ending) return;
     active.ending = { status, reason };
     this.#closeWaits(active, status === "stopped");
-    await active.process?.stop();
+    // Together, because a call that waits for a page would otherwise hold up the end of the run.
+    await Promise.all([active.process?.stop(), active.browser?.close()]);
   }
 
   #closeWaits(active: Active, expireQuestions = false): void {
@@ -1314,6 +1335,10 @@ export class Runner extends EventEmitter<{ change: [] }> {
       rules.oneByOne = provider === "antigravity";
       if (provider === "claude") rules.cliTools = routine.cliTools;
       else if (routine.cliTools) rules.ownSearch = await this.#canSearch(provider, routine, exe, cli, log);
+      if (routine.browser) {
+        if (abilities(routine.permissions).site) rules.browser = { closed: () => [...USUAL_PORTS, Number(new URL(this.#d.url()).port), LAN_PORT, this.#d.outsidePort?.() ?? 0] };
+        else log("note", "This routine may use a browser, but its rules refuse every website, so it doesn't get one");
+      }
       if (active.ending) throw new Error("Stopped.");
       const { folder } = rules;
       policy = rules;
@@ -1449,7 +1474,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         const detail = JSON.stringify(input, null, 2);
         const offer = alwaysAllow({ tool, input }, rules);
         const does = meaning({ tool, input })?.does;
-        const id = db.addInbox(run, "approval", `${run.routineName} wants to ${wants ?? (does ? ASKS[does] : `use ${tool}`)}`, `${reason}${by === undefined ? "" : ` (for its subagent "${by}")`}\n\n${readable(input)}`, { answer: "pending", always: offer?.label.replaceAll(folder, real.folder) });
+        const id = db.addInbox(run, "approval", `${run.routineName} wants to ${wants ?? (tool === BROWSER_OPEN ? "open a page in its browser" : does ? ASKS[does] : `use ${tool}`)}`, `${reason}${by === undefined ? "" : ` (for its subagent "${by}")`}\n\n${readable(input)}`, { answer: "pending", always: offer?.label.replaceAll(folder, real.folder) });
         const answered = new Promise<boolean>((resolve) =>
           this.#answers.set(id, (allowed, always) => {
             if (allowed && always) addRule({ tool, input });
@@ -1479,6 +1504,20 @@ export class Runner extends EventEmitter<{ change: [] }> {
         }
         return allowed;
       };
+
+      if (rules.browser) {
+        active.browser = new Browser({
+          profiles: paths.browsers, pictures: path.join(paths.screenshots, run.id), decide: (address) => decideBrowse(address, rules),
+          ask: async (url, reason) => !active.waitsClosed && askUser(BROWSER_OPEN, { url }, reason),
+          note: (text, counts) => {
+            if (counts) db.updateRun(run.id, { blocked: ++blocked });
+            log("blocked", text);
+          },
+          // Google's own models only take pictures from a tool since Gemini 3, and nobody has seen Antigravity pass one on.
+          sees: provider === "claude" || provider === "codex" || (provider === "gemini" && showsPictures(model)),
+        });
+        active.tools.browser = browserTools(active.browser);
+      }
 
       let messages = 0;
       active.tools.message = (title, text) => {
@@ -1512,7 +1551,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const launch = (request: AgentRequest, events: AgentEvents) => {
         if (provider === "gemini") return (this.#d.runGemini ?? runGemini)(request, events, active.tools, paths.homes, this.#d.geminiKey?.() ?? null, !!cutOff);
         const subagents = rules.subagents ? buildSubagent(rules) : null;
-        if (provider === "claude") return runClaude({ ...request, subagents, cliTools: rules.cliTools }, events);
+        if (provider === "claude") return (this.#d.runClaude ?? runClaude)({ ...request, subagents, cliTools: rules.cliTools }, events);
         const letIn = (hands: Hands) => {
           const token = randomBytes(24).toString("hex");
           this.#parts.set(token, { active, hands });
@@ -1579,13 +1618,16 @@ export class Runner extends EventEmitter<{ change: [] }> {
             }
             db.updateRun(run.id, { toolCalls });
             let decision: Decision = already ? { action: rules.ownSearch ? "allow" : "refuse", reason: `${NAMES[provider]} did this by itself` } : ownOutput ? { action: "allow", reason: "Its own output" } : decide({ tool, input }, rules, by !== undefined);
+            // Your yes to a website counts for the browser until the run is over. What your rules refuse stays refused.
+            if (tool === BROWSER_OPEN && decision.action === "ask" && active.browser?.granted(String((input as { url?: unknown }).url))) decision = { action: "allow", reason: "You said yes to this website" };
             // One that's turned away because others are still at work isn't one of the ten.
             if (tool === AGENT_TOOL && decision.action === "allow" && delegated >= SUBAGENTS_AT_ONCE) decision = { action: "refuse", reason: `${SUBAGENTS_AT_ONCE} subagents are at work already, which is the most at once. Start this one when one of them is done` };
             else if (tool === AGENT_TOOL && decision.action === "allow" && ++subagents > SUBAGENTS_PER_RUN) decision = { action: "refuse", reason: `This run has started ${SUBAGENTS_PER_RUN} subagents, which is the most it can` };
             const allowed = decision.action === "ask" ? await askUser(tool, input, decision.reason, undefined, by) : decision.action === "allow";
-            const detail = JSON.stringify(input, null, 2);
+            const detail = JSON.stringify(loggable(tool, input), null, 2);
             if (allowed) {
               log("tool", tool, detail, by);
+              if (tool === BROWSER_OPEN && decision.action === "ask") active.browser?.grant(String((input as { url?: unknown }).url));
               if (tool === AGENT_TOOL) delegated++; // until its result is there, see toolFinished
               const what = meaning({ tool, input });
               for (const target of what?.does === "change" ? (what.targets ?? []) : []) {
@@ -1604,8 +1646,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
             if (!allowed && tool === AGENT_TOOL) return no(`Not allowed. ${decision.reason}.`); // no rule of yours is about these
             return allowed ? { allowed, reason: "" } : no(decision.action === "ask" ? "The user didn't approve this." : `Not allowed by the user's rules. ${decision.reason}.`);
           },
-          toolFinished: (tool, ok, output, by) => {
-            if (tool === AGENT_TOOL && by === undefined) delegated = Math.max(0, delegated - 1);
+          toolFinished: (tool, ok, output, by, asked = true) => {
+            if (tool === AGENT_TOOL && by === undefined && asked) delegated = Math.max(0, delegated - 1);
             if (!ok) log("note", `${tool} didn't work`, output, by);
           },
         },
@@ -1620,6 +1662,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     }
 
     clearInterval(clock);
+    await active.browser?.close();
     this.#tokens.delete(token);
     this.#closeWaits(active);
     // A tool can arrive before the first model event. Never replay it on a fresh provider.

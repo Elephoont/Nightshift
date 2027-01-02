@@ -168,6 +168,23 @@ test("cliTools defaults off, is omitted from routine.yaml when false, and surviv
   assert.match(problems(() => parseRoutine("r", { name: "R", cliTools: "yes" }, "x", paths.data)), /true or false/);
 });
 
+test("a browser is off by default, only in routine.yaml when it's on, and never goes to a routine that one creates", () => {
+  const paths = tempPaths();
+  const store = new Routines(paths);
+  const yaml = (id: string) => fs.readFileSync(path.join(paths.routines, id, "routine.yaml"), "utf8");
+  const off = store.create({ name: "Off" }, "x"), on = store.create({ name: "On", browser: true }, "x");
+  assert.deepEqual([off.browser, on.browser], [false, true]);
+  assert.doesNotMatch(yaml(off.id), /browser/);
+  assert.match(yaml(on.id), /browser: true/);
+  const reloaded = new Routines(paths);
+  assert.deepEqual([off.id, on.id].map((id) => (reloaded.load(id) as any).routine.browser), [false, true]);
+  reloaded.change(on.id, { browser: false });
+  assert.doesNotMatch(yaml(on.id), /browser/);
+  assert.match(problems(() => parseRoutine("r", { name: "R", browser: "yes" }, "x", paths.data)), /true or false/);
+  const creator = parseRoutine("maker", { name: "Maker", createRoutines: "allow", browser: true }, "x", paths.data);
+  assert.equal(childOf(creator, { name: "Child", instructions: "y", why: "z", schedule: null, readOnly: false, model: null }).browser, false);
+});
+
 test("morning brief: when it's due", () => {
   const at = (s: string) => new Date(s).getTime();
   const s = { enabled: true, time: "08:00", days: "weekdays" as const };

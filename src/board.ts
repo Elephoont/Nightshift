@@ -61,12 +61,20 @@ export function limitsText(db: Db, agy: ShownLimits | null): string {
   return all.length ? all.join("\n\n") : "Nobody has said lately how much of your limits is used. They do during a run.";
 }
 
+/** At most two limits, in their own order. The one that's used most is always one of them. */
+function twoOf(windows: ShownLimits["windows"]): ShownLimits["windows"] {
+  if (windows.length < 3) return windows;
+  const tightest = windows.reduce((a, b) => (b.used > a.used ? b : a));
+  const other = windows.find((w) => w !== tightest);
+  return windows.filter((w) => w === tightest || w === other);
+}
+
 function planLines(db: Db, agy: ShownLimits | null): string[] {
   return plans(db, agy).flatMap(([provider, p]) => {
     const who = NAMES[provider];
-    const known = p.windows.filter((w) => LIMITS[w.name] || provider === "antigravity").slice(0, 2);
+    const known = twoOf(p.windows.filter((w) => LIMITS[w.name] || provider === "antigravity"));
     return [
-      ...known.map((w) => `${bar(w.used)} ${who}, ${LIMITS[w.name] ?? w.name}: ${usedLine(w)}${p.old ? `, as of ${at(p.at!)}` : ""}`),
+      ...known.map((w) => `${bar(w.used)} ${who}, ${LIMITS[w.name] ?? cut(w.name, 60)}: ${usedLine(w)}${p.old ? `, as of ${at(p.at!)}` : ""}`),
       ...(p.blockedUntil && !known.length ? [`${who}: used up until ${at(p.blockedUntil)}`] : []),
       ...(p.note ? [`${who}: ${cut(p.note, 110)}`] : []),
     ];

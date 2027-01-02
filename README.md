@@ -35,7 +35,12 @@ Nightshift checks the latest stable release a minute after startup and every six
 
 From a clean release checkout, run `node scripts/build-release.ts` with Node 22.21 or newer and Git on your PATH. This creates `nightshift-source.json` in your current directory and prints its SHA-256. Supply a different output path as the first argument to build a second copy for comparison. The builder reads the installer inputs that Git tracks in the checkout, and new ones it doesn't ignore, and includes a smoke test that checks routine loading, package versions and UI syntax. Run the full test suite on the release checkout before publishing.
 
-Nightshift stages the release separately and uses the regular installer once routines are idle. The installer keeps your settings and restores the previous version if the new one fails to start. A failed install from a release is reported in the inbox and won't keep retrying the same asset. If Nightshift closes before the installation itself begins, the next check can offer that asset again. The local source folder is preserved.
+Nightshift stages the release separately and uses the regular installer once routines are idle. The installer keeps your settings and restores the previous version if the new one fails to start. A failed install from a release is reported in the inbox. What happens next depends on the cause:
+
+- **It couldn't be made ready,** for example because its packages couldn't be downloaded: Nightshift tries it again after 30 minutes and then after 3 hours, so 3 times in all.
+- **Its tests failed, or it didn't start:** that release isn't tried again by itself, and no routine is started to fix it.
+
+You can always try it again with **Try version X again** under **Settings**, **Updates**, **From GitHub**. A newer release is installed as usual. If Nightshift closes before the installation itself begins, the next check can offer that asset again. The local source folder is preserved.
 
 ### What the installer does
 
@@ -106,7 +111,7 @@ Routines can also run with Google's Antigravity CLI, on your own Google plan and
 - **The same rules go for it.** Its own tools are refused by its permission rules and by a hook that runs before each call, and it gets Nightshift's tools, which ask first. The one exception is its web search, which a routine only gets [if you turn it on and allow every website](#permissions). It can use [subagents](#subagents), one at a time. Before a new version of it does any work, Nightshift runs it against a pretend Google on this PC to see whether that holds. If it doesn't, nothing is started with it. The same goes once a run was stopped because it got around the rules, until Antigravity is updated.
 - **Your plan only.** AI credits are switched off for these runs, and keys and cloud projects in your environment are left out. When your quota is used up, a run waits until the time that Antigravity gives, or else tries again every hour.
 - **Models.** Leave the model empty for Antigravity's own default. If your account doesn't offer the one you picked, a run uses that default too and says so in its log.
-- **Automatic** can choose it once you're signed in, mostly when Claude has used 80% or more of a limit, and for routines with a Gemini model also before that. See [how it chooses](#codex-next-to-claude). It goes by the CLI's own quota report, counts only the limits of the model that would run, and asks for a new report if the last one is more than 10 minutes old. If the report can't be read or is more than 30 minutes old, it counts as not known how much is left. For a report that can't be read, the details of the log line about the choice show how it starts. They do that too if the report gives only one of the 5-hour and weekly limits, and say which one is missing. If Antigravity was used here before but a check couldn't tell whether it's signed in, for example because it took too long, **Automatic** leaves it out for now. Nightshift asks it again after at least 2 minutes, when a run on **Automatic** starts or while one waits for a usage limit. Antigravity doesn't need the permission for the paid Gemini API. It's passed over if the CLI isn't on this PC, if that copy once got around the rules, or if it failed the check since Nightshift last started. An updated copy gets its own check. If you picked **Antigravity** yourself, the run fails with the reason instead.
+- **Automatic** can choose it once you're signed in, mostly when Claude has used 80% or more of a limit. Routines with a Gemini model can go to it before that, and so can work that's rated as [small](#ideas), if Antigravity is known to have more than 30% left. See [how it chooses](#codex-next-to-claude). It goes by the CLI's own quota report, counts only the limits of the model that would run, and asks for a new report if the last one is more than 10 minutes old. If the report can't be read or is more than 30 minutes old, it counts as not known how much is left. For a report that can't be read, the details of the log line about the choice show how it starts. They do that too if the report gives only one of the 5-hour and weekly limits, and say which one is missing. If Antigravity was used here before but a check couldn't tell whether it's signed in, for example because it took too long, **Automatic** leaves it out for now. Nightshift asks it again after at least 2 minutes, when a run on **Automatic** starts or while one waits for a usage limit. Antigravity doesn't need the permission for the paid Gemini API. It's passed over if the CLI isn't on this PC, if that copy once got around the rules, or if it failed the check since Nightshift last started. An updated copy gets its own check. If you picked **Antigravity** yourself, the run fails with the reason instead.
 - **Plan left over** doesn't use it, because Google doesn't document how its CLI says what's left.
 - **What's left of your plan** is under **Settings** and **Usage**, with a bar for each limit, when it starts again and when Nightshift last checked. It's the same reading that **Automatic** goes by, for the model from **Settings**. Press **Look again** under **Settings** for a new one. If a limit or its reset time is missing, or the report can't be read, it says so. A report that's more than 30 minutes old is still shown with its age, but without limits that may have started again since. **What it said** has the report in the CLI's own words.
 - Your own Antigravity settings, hooks and tool servers don't count here and aren't changed.
@@ -400,12 +405,25 @@ With this, a review can send a routine back to work. So that two routines don't 
 - While an update of Nightshift is being tested or installed, the next round waits for it.
 - Routines that are turned off, paused or not approved can't be started. A routine that an agent creates can't start any until you allow it.
 
+## A browser for a routine
+
+With **Let runs open web pages in a browser and use them** in a routine's settings, its runs can open a page, click, type, pick from lists, scroll, read the page's errors and take screenshots. That works the same on Claude, Codex, Antigravity and Gemini. It's off until you turn it on. It uses the Chrome or Edge that's on this PC, without showing a window. If there's neither, the run is told so.
+
+- **Clicking and typing can change things on a website,** such as sending a form. Nightshift asks about opening a website, not about each click. So only allow websites where that's fine.
+- **Your website rules decide.** If a website needs your approval, the request is in your inbox, and your yes counts for that website until the run is over. Everything a page loads is held to the same rules: other addresses it sends the browser to, frames, pop-ups, scripts, images and connections it keeps open. What isn't allowed is blocked, and the run is told what was. So a page can look incomplete until you also allow the websites it gets its parts from.
+- **Pages on this PC** need a rule that says exactly `localhost` or `127.0.0.1`. **Any other website** doesn't cover them. Other addresses in your own network are refused, also if a name on the internet leads to one. So are Nightshift's own pages.
+- **It starts empty.** Each run has a browser of its own that isn't signed in anywhere. When the run ends, it's closed and everything in it is deleted.
+- **It can't** open files on this PC, download, upload, or run code of its own on a page.
+- **In the run's log** is each step. For typing, it has how much was typed and not what. Screenshots are kept for 30 days in `screenshots\`, at most 40 per run.
+- **Who sees a screenshot:** Claude, Codex and Gemini models from version 3 on get the picture. On Antigravity and older Gemini models the run only gets the text of the page and the picture's path, and is told that it can't see it.
+- [Subagents](#subagents) and routines that a routine creates don't get the browser.
+
 ## Subagents
 
 A run on Claude, Codex or Antigravity can hand separate pieces of its work to subagents, such as looking through several parts of a project at the same time. It waits for them and gets their results back in the same run. The agent decides when that's worth it, and there's nothing to set up. Runs on the Gemini API don't have this.
 
 - **The same rules go for them.** Each file, command and web page a subagent asks for is decided by the routine's rules. A request in your inbox says which subagent it's for. If several wait for you at once, you can answer them in any order.
-- **They only do their piece.** A subagent can't report, save to memory, ask you something, send you a message, use the routine's connections, or start routines or other subagents.
+- **They only do their piece.** A subagent can't report, save to memory, ask you something, send you a message, use the routine's connections or its browser, or start routines or other subagents.
 - **Limits:** up to 3 work at once, and a run can start 10. Their tool calls and tokens count towards the run's limits and your **Tokens per day**. A run hears that its tokens are running low earlier while subagents are at work, because they all take from the same ones. If the run reaches a limit or you press **Stop**, they end too. The run's time stands still only while all subagents at work wait for your answer, or the run itself does.
 - **On the run's page** each step of a subagent is under its name, and the line at the top says how many were started.
 - **On Codex and Antigravity** each subagent is another copy of that program, started by Nightshift, so it's always clear who asks for something. Their built-in subagents stay off.
@@ -432,7 +450,7 @@ If the source folder is a Git checkout, Nightshift can also build a release file
 
 If an update fails, Nightshift starts a routine to find the cause, fix it and send it again: the one that sent the update, or if you pressed Install, one that may update Nightshift. It tries at most 3 times in a row. You can turn this off under **Settings**.
 
-If tests failed, the inbox message and the routine's instructions give the name, file and error of up to 5 of them, and the line if it's known. If a run that should fix the update fails before its agent did anything, for example because its provider didn't answer, Nightshift starts it again: after 2 minutes for the second try and after 5 for the third. These starts count towards the 3 tries, but such a failure doesn't count towards pausing the routine. If the third try fails that way too, the inbox says so once. If another update begins while such a run still waits to start, that run ends, because what it would fix is out of date. If the new update fails, it gets its own.
+If tests failed, the inbox message and the routine's instructions give the name, file and error of up to 5 of them, and the line if it's known. If a run that should fix the update fails before its agent did anything, for example because its provider didn't answer, Nightshift starts it again: after 2 minutes for the second try and after 5 for the third. These starts count towards the 3 tries, but such a failure doesn't count towards pausing the routine. If the third try fails that way too, the inbox says so once. If another update from the source folder begins while such a run still waits to start, that run ends, because what it would fix is out of date. If the new update fails, it gets its own. A release from GitHub only ends such a run once it's installed, and only if it's the version that failed or a newer one.
 
 Under **Can it update Nightshift itself?** you choose whether a routine may do this too: no, only once you've looked at the changes and approved them, or without asking you. It also needs a rule that lets it change the source folder. To let it find problems by itself, turn on **Nightshift's own run history** and **Nightshift's complete logs**.
 
@@ -462,6 +480,8 @@ Everything of Nightshift's is in its data folder: `%LOCALAPPDATA%\Nightshift`, o
 | `antigravity\` | Antigravity's sign-in for Nightshift, and the conversations of every routine that ran on it. |
 | `copies\` | Copies of your folders that runs work in, until you've decided about the changes |
 | `undo\` | Files as they were before a run changed them directly, for 30 days |
+| `browsers\` | What a run's [browser](#a-browser-for-a-routine) keeps while it's open. It's deleted when the run ends. |
+| `screenshots\` | Screenshots that runs took with it, for 30 days |
 | `trash\` | Deleted routines, and the versions of files that applying or undoing a run's changes replaced |
 | `secrets\` | Your Discord and GitHub tokens and your Gemini key, which Windows encrypts for your account on this PC, and the SSH key for your servers. After moving to another PC you enter the tokens and the Gemini key again. |
 | `backups\` | The database from before each update |
@@ -497,6 +517,7 @@ A few things are fixed:
 - Changing files in `.git`, `.vscode`, `.claude` and similar folders needs a rule that names that folder, because those files can make other programs run code.
 - The same goes for `.npmrc`, because it decides where npm connects.
 - Network shares need a rule that names them.
+- In a routine's [browser](#a-browser-for-a-routine), a page on this PC needs a rule that names `localhost` or `127.0.0.1`. Nightshift's own pages and other addresses in your network can't be opened.
 - Claude's own search (`Grep`, `Glob`) and web search (`WebSearch`) are off by default. Routines get Nightshift's own file list and search that follow your rules instead. If you turn on **Let runs use the search tools of Claude, Codex and Antigravity** under a routine's settings, Claude runs and their subagents get those too, still checked by your rules and logged. Searches are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let the routine read (including file name rules), or a link to one. They're also refused for folders with more than 25,000 files and folders in them, or that take longer than half a second to check, such as many projects with `node_modules`. Nightshift's own search works there. `WebSearch` sends search words to Anthropic, counts toward your Claude plan, and follows your website rules (`allowed_domains` or **Any other website**).
 - With that same setting, runs on Codex and Antigravity and their subagents get the web search of that program, but only if your rules allow every website without exceptions. Neither asks before it searches, so Nightshift can only log each search and count it as a tool call. Your search words go to OpenAI or Google. If the rules don't allow every website, the search stays off and the log says so. On Antigravity, each version first has to pass a check that only the search gets through. Their own tools for commands, files and pages always stay off. On Gemini the setting changes nothing, and the log says so.
 
@@ -509,7 +530,7 @@ A few things are fixed:
 
 ## Settings by hand
 
-Environment variables: `NIGHTSHIFT_PORT` (4848), `NIGHTSHIFT_LAN_PORT` (4849), `NIGHTSHIFT_DATA` (`data`), `NIGHTSHIFT_CLAUDE` and `NIGHTSHIFT_GIT` (path to another `claude.exe` or `git.exe`), `NIGHTSHIFT_CODEX` (path to another `codex.exe`), `NIGHTSHIFT_AGY` (path to another `agy.exe`), `NIGHTSHIFT_NPM` (path to another `npm-cli.js`) and `NIGHTSHIFT_TRAY` (`off` leaves out the icon).
+Environment variables: `NIGHTSHIFT_PORT` (4848), `NIGHTSHIFT_LAN_PORT` (4849), `NIGHTSHIFT_DATA` (`data`), `NIGHTSHIFT_CLAUDE` and `NIGHTSHIFT_GIT` (path to another `claude.exe` or `git.exe`), `NIGHTSHIFT_CODEX` (path to another `codex.exe`), `NIGHTSHIFT_AGY` (path to another `agy.exe`), `NIGHTSHIFT_NPM` (path to another `npm-cli.js`), `NIGHTSHIFT_BROWSER` (path to another `chrome.exe` or `msedge.exe`) and `NIGHTSHIFT_TRAY` (`off` leaves out the icon).
 
 ## Develop
 

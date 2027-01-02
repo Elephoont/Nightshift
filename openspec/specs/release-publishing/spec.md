@@ -53,6 +53,17 @@ The user SHALL be able to turn updates from a repository's releases on and off u
 - **WHEN** updates from releases are off
 - **THEN** no request for releases is made
 
+#### Scenario: A release can't be made ready
+
+- **WHEN** a release fails before its tests begin, such as when its packages can't be downloaded
+- **THEN** it is tried again after 30 minutes and after 3 hours, at most three times in all, also across restarts
+
+#### Scenario: A release fails its tests or doesn't start
+
+- **WHEN** the tests of a release fail or its installation is undone
+- **THEN** it is not tried again by itself and no repair run starts
+- **AND** the user can try it again under Settings
+
 #### Scenario: Nightshift restarts or updates
 
 - **WHEN** Nightshift restarts or installs a release

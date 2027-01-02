@@ -21,7 +21,7 @@ import { AGENT_TOOL, MCP_SERVER, SUBAGENT_TOOLS } from "./policy.ts";
 import { Refusal } from "./providers.ts";
 import { ValidationError } from "./store/validate.ts";
 import { Crew, type LetIn, NO_TOKENS } from "./subagents.ts";
-import type { Hands } from "./tools.ts";
+import type { Hands, Output, WithImage } from "./tools.ts";
 import type { Plan } from "./types.ts";
 
 export const CODEX_MISSING = "Codex isn't on this PC. Install the Codex CLI or OpenAI's extension for VS Code, then sign in under Settings. If it's somewhere unusual, set NIGHTSHIFT_CODEX to the full path of codex.exe.";
@@ -413,16 +413,17 @@ export function approvedHands(request: AgentRequest, events: AgentEvents, signal
     return crew.delegate(args);
   }
   /** Every call of a tool comes by here, and none runs before the answer. */
-  async function call(name: string, args: unknown, own: () => Promise<string>): Promise<{ ok: boolean; text: string }> {
+  async function call(name: string, args: unknown, own: () => Promise<Output>): Promise<{ ok: boolean } & WithImage> {
     const agent = name === AGENT_TOOL;
     const hand = agent || HANDS.includes(name);
     const tool = hand ? name : `${MCP_SERVER}__${name}`;
     if (signal.aborted) return { ok: false, text: "The run is ending." };
     const verdict = await events.approve({ tool, input: args ?? {} });
     if (!verdict.allowed || signal.aborted) return { ok: false, text: verdict.reason || "The run is ending." };
-    let answer: { ok: boolean; text: string };
+    let answer: { ok: boolean } & WithImage;
     try {
-      answer = { ok: true, text: await (agent ? start(args) : hand ? useHand(name, args, { folder: request.cwd, signal }) : own()) };
+      const output = await (agent ? start(args) : hand ? useHand(name, args, { folder: request.cwd, signal }) : own());
+      answer = { ok: true, ...(typeof output === "string" ? { text: output } : output) };
     } catch (e) {
       if (!(e instanceof ValidationError)) console.error(`The tool ${tool} failed:`, e);
       answer = { ok: false, text: (e as Error).message };

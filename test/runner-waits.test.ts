@@ -8,6 +8,7 @@ import { ClaudeTrouble, type AgentEvents } from "../src/claude.ts";
 import { CodexAccount } from "../src/codex.ts";
 import { Controls } from "../src/control.ts";
 import { pastRuns } from "../src/history.ts";
+import { BROWSER_OPEN } from "../src/policy.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { markBlocked } from "../src/settings.ts";
 import { startCause, waitText } from "../src/start.ts";
@@ -18,7 +19,7 @@ import type { Trigger } from "../src/types.ts";
 import { Updater } from "../src/updates.ts";
 import { permissions, tempDir, tempPaths } from "./helpers.ts";
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, more: object = {}) {
   const paths = tempPaths();
   const db = new Db(paths.db);
   const routines = new Routines(paths);
@@ -43,7 +44,7 @@ async function fixture(t: TestContext) {
   });
   const { id: routineId } = routines.create({
     name: "Pending waits", provider: "gemini", changes: "direct", notify: "always",
-    permissions: permissions({ otherCommands: "ask" }),
+    permissions: permissions({ otherCommands: "ask" }), ...more,
   }, "Test pending waits.");
   const runId = runner.queue(routineId, "manual")!.id;
   const { events, tools, finished } = await launched.promise;
@@ -72,6 +73,42 @@ test("a finished run expires its open approval and rejects a late yes", async (t
   assert.equal(f.db.inboxItem(id)!.answer, "expired");
   assert.equal((await decision).allowed, false);
   assert.deepEqual(f.db.run(f.runId), done);
+});
+
+test("your yes to a website counts for the browser until the run is over, and for nothing else", async (t) => {
+  const f = await fixture(t, {
+    browser: true,
+    permissions: permissions({ sites: [{ match: "localhost", answer: "ask" }, { match: "www.split.test", answer: "refuse" }], otherSites: "ask" }),
+  });
+  /** Makes a call, answers if it asks, and says what came of it. */
+  const attempt = async (input: object, yes: boolean, tool: string = BROWSER_OPEN, by?: string) => {
+    const { runId } = f.db.runsOf(f.routineId, 1).map((r) => ({ runId: r.id }))[0];
+    const verdict = f.attempts.at(-1)!.events.approve({ tool, input, by });
+    const [item] = f.db.pendingApprovals(runId);
+    if (item) await f.runner.answer(item.id, yes);
+    return [item ? "asked" : "not asked", (await verdict).allowed];
+  };
+  const open = (url: string, yes = false) => attempt({ url }, yes);
+
+  assert.deepEqual(await open("https://example.com/"), ["asked", false]);
+  assert.deepEqual(await open("https://example.com/", true), ["asked", true], "a no gives nothing");
+  for (const url of ["https://example.com/", "https://example.com/other?x=1", "https://www.example.com/"]) assert.deepEqual(await open(url), ["not asked", true], url);
+  for (const url of ["https://other.test/", "https://sub.example.com/", "https://example.com.other.test/"]) assert.deepEqual(await open(url), ["asked", false], url);
+  assert.deepEqual(await attempt({ url: "https://example.com/", prompt: "x" }, false, "WebFetch"), ["asked", false]);
+  assert.deepEqual(await attempt({ url: "https://example.com/" }, true, BROWSER_OPEN, "Helper"), ["not asked", false], "subagents have no browser");
+
+  // What's refused stays that way, also on a website that you've said yes to.
+  assert.deepEqual(await open("https://split.test/", true), ["asked", true]);
+  assert.deepEqual(await open("https://www.split.test/", true), ["not asked", false]);
+  assert.deepEqual(await open("http://localhost:3000/", true), ["asked", true]);
+  assert.deepEqual(await open("http://localhost:3000/more"), ["not asked", true]);
+  for (const url of ["http://localhost:4848/", "http://192.168.1.1/", "https://me:secret@example.com/"]) assert.deepEqual(await open(url, true), ["not asked", false], url);
+
+  await f.complete();
+  f.runner.queue(f.routineId, "manual");
+  await setImmediate();
+  assert.equal(f.attempts.length, 2);
+  assert.deepEqual(await open("https://example.com/"), ["asked", false], "the next run asks again");
 });
 
 test("the original approval deadline cannot revive a finished run or interrupt it at restart", async (t) => {
@@ -447,11 +484,11 @@ test("the fix of an update isn't repeated once it has begun, or if fixing is off
 
 test("a fix that still waits ends when another update begins, and one that has begun doesn't", async (t) => {
   /** Starts an update that fails at once, and looks at what it does to the fix before that. */
-  const update = async (f: Awaited<ReturnType<typeof fixFixture>>, by: { runId: string; routineId: string } | null, look: () => void) => {
+  const update = async (f: Awaited<ReturnType<typeof fixFixture>>, by: { runId: string; routineId: string } | null, look: () => void, release?: string) => {
     const folder = path.join(f.deps.paths.data, "updates", "next");
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(folder, "package.json"), JSON.stringify({ name: "nightshift-personal", version: "2.0.0" }));
-    f.updater.start("next", by);
+    f.updater.start("next", by, release);
     look();
     while (f.updater.busy) await setImmediate();
     await setImmediate();
@@ -476,8 +513,36 @@ test("a fix that still waits ends when another update begins, and one that has b
     const [own] = f.fixes();
     assert.deepEqual([f.fixes().length, own.status], [3, "running"], "the new one failed, so it gets a fix of its own");
     assert.match(own.cause!, /Nightshift 2\.0\.0 didn't get installed[\s\S]*This is try 1 of 3\./);
-    assert.equal(JSON.parse(f.db.setting("fixingUpdate")!).runId, own.id);
+    assert.deepEqual(JSON.parse(f.db.setting("fixingUpdate")!), { runId: own.id, n: 1, version: "2.0.0" });
   });
+  const release = "octocat/hello@2.0.0:sha256:x";
+  await t.test("but not for a release from GitHub, which may fail and gets no fix", async (t) => {
+    const { f, run } = await waiting(t);
+    const before = f.db.setting("fixingUpdate");
+    await update(f, null, () => assert.equal(f.db.run(run.id)!.status, "queued"), release);
+    assert.match(f.db.inbox()[0].title, /2\.0\.0 wasn't installed/);
+    assert.deepEqual([f.db.run(run.id)!.status, f.db.setting("fixingUpdate"), f.fixes().length], ["queued", before, 2]);
+  });
+  await t.test("nor if it can't start yet because its routine is busy", async (t) => {
+    const f = await fixFixture(t);
+    await update(f, null, () => {});
+    await update(f, null, () => {}, release);
+    assert.equal(f.fixes().length, 1);
+    f.attempts.at(-1)!.finished.resolve("Done");
+    await setImmediate();
+    assert.deepEqual([f.fixes().length, /Nightshift 2\.0\.0 didn't get installed/.test(f.fixes()[0].cause!)], [2, true]);
+  });
+  for (const [failed, status] of [["1.9.9", "stopped"], ["2.0.0", "stopped"], ["2.0.1", "queued"]]) {
+    await t.test(`release 2.0.0 is installed and ${failed} had failed`, async (t) => {
+      const { f, run } = await waiting(t);
+      f.db.setSetting("fixingUpdate", JSON.stringify({ runId: run.id, n: 2, version: failed }));
+      f.db.setSetting("updating", JSON.stringify({ id: "x", version: "2.0.0", stage: "installing", by: null, app: "the-one-before", release }));
+      f.updater.started();
+      assert.equal(f.db.inbox()[0].title, "Nightshift 2.0.0 is installed");
+      assert.deepEqual([f.db.run(run.id)!.status, f.db.setting("fixingUpdate") === ""], [status, status === "stopped"]);
+      if (status === "stopped") assert.match(f.db.run(run.id)!.error!, /2\.0\.0 was installed from GitHub/);
+    });
+  }
   await t.test("cut off halfway", async (t) => {
     const { f, run } = await waiting(t);
     f.db.updateRun(run.id, { carryOn: true });

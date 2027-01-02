@@ -25,6 +25,10 @@ export interface Paths {
   codex: string;
   /** Antigravity's sign-in and conversations for Nightshift. Made when it's first used. */
   antigravity: string;
+  /** The profiles of browsers that runs use right now. Each is deleted when its run is over. */
+  browsers: string;
+  /** Pictures that runs took of web pages, in a folder for each run. */
+  screenshots: string;
   db: string;
   aboutMe: string;
   uiToken: string;
@@ -43,6 +47,8 @@ export function makePaths(data = process.env.NIGHTSHIFT_DATA ?? installed?.data 
     undo: at("undo"),
     codex: at("codex"),
     antigravity: at("antigravity"),
+    browsers: at("browsers"),
+    screenshots: at("screenshots"),
     db: at("nightshift.db"),
     aboutMe: at("about-me.md"),
     uiToken: at("ui-token"),

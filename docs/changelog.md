@@ -2,6 +2,35 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.54
+
+It includes the changes listed under 1.18.53 and 1.18.52, which were never installed.
+
+- If you say yes to a website for the browser, opening another page there in the same run no longer asks again. Before, each `browser_open` did. Other websites still ask, and what your rules refuse stays refused. The tool `WebFetch` still asks separately. See [A browser for a routine](../README.md#a-browser-for-a-routine), [`src/runner.ts`](../src/runner.ts), [`src/browser.ts`](../src/browser.ts) and [the tests](../test/runner-waits.test.ts).
+- If a version from a GitHub release couldn't be made ready, for example because npm couldn't be reached, Nightshift tries it again after 30 minutes and then after 3 hours, so 3 times in all. If its tests fail or it doesn't start, it isn't tried again by itself. For both, **Try version X again** is under **Settings**, **Updates**, **From GitHub**. Before, neither was tried again. See [GitHub release updates](../README.md#github-release-updates), [`src/updates.ts`](../src/updates.ts), [the tests](../test/updates.test.ts) and [the release publishing spec](../openspec/specs/release-publishing/spec.md).
+- If an update from a GitHub release begins while a run that should fix a failed update still waits to start, that run stays. It only ends once the release is installed, if that's the version it was for or a newer one. See [`src/updates.ts`](../src/updates.ts) and [the update validation spec](../openspec/specs/update-validation/spec.md).
+- The pinned overview on Discord shows at most two limits of a plan, and the one that's used most is now always one of them. Before, it could be left out if Antigravity reported more than two. See [`src/board.ts`](../src/board.ts) and [the tests](../test/plans.test.ts).
+- If the Claude CLI turns down the start of a subagent by itself, the subagents at work are still counted correctly. Before, the count went down by one, so the run's time could stand still and the notice to wrap up could come late. See [`src/claude.ts`](../src/claude.ts) and [the tests](../test/limits.test.ts).
+- A browser test that stopped 1.18.53 because it took too long has a helper that no longer blocks the other tests in its file. That's the likely cause, but it isn't proven. The time limit is the same. See [the test](../test/browser-ends.test.ts).
+
+## 1.18.53
+
+Source only. This version failed preinstall testing and was not installed. Its changes are part of 1.18.54, and it includes those listed under 1.18.52.
+
+- If you remove Nightshift and choose to delete your data too, that now includes what the browser for routines keeps: the folders `browsers` and `screenshots`. In 1.18.52 the uninstaller would have left them behind, and a test stopped that version because of it. If you keep your data, they stay. See [`scripts/uninstall.ps1`](../scripts/uninstall.ps1) and [the update tests](../test/updates.test.ts).
+
+## 1.18.52
+
+Source only. This version failed preinstall testing and was not installed. Its changes are part of 1.18.54.
+
+- A routine's runs can open web pages in a browser, click, type, choose from lists, scroll, read the page's errors and take screenshots, on Claude, Codex, Antigravity and Gemini. Turn on **Let runs open web pages in a browser and use them** in the routine's settings. It's off by default, also for routines you already have. It uses the Chrome or Edge on this PC without showing a window, or the one that the environment variable `NIGHTSHIFT_BROWSER` names. The tests use a real browser, but only pretend models, and no real run has used it yet. See [A browser for a routine](../README.md#a-browser-for-a-routine), [`src/browser.ts`](../src/browser.ts), [the tests](../test/browser.test.ts) and [the browser tools spec](../openspec/specs/browser-tools/spec.md).
+- The routine's website rules decide about each page and everything it loads, such as redirects, frames, pop-ups and scripts. If a website needs your approval, your yes counts for it until the run is over. Nightshift doesn't ask about each click, and clicking and typing can change things on a website. What's blocked is listed for the run. Frames from another website are listed too, but a run can't read or click in them. See [`src/policy.ts`](../src/policy.ts) and [the network tests](../test/browser-network.test.ts).
+- A page on this PC needs a rule that says exactly `localhost` or `127.0.0.1`. Other private addresses and Nightshift's own ports are always refused. The browser can't open files, download, upload or run an agent's own code on a page.
+- Each run has an empty browser of its own, which is closed and deleted when the run ends. What a crash leaves behind is deleted when Nightshift starts again. See [the tests for that](../test/browser-ends.test.ts).
+- Each step is logged and counts as a tool call. For typing, the log has how much was typed and not what. Screenshots are kept for 30 days, at most 40 per run. Claude, Codex and Gemini models from version 3 on get the picture. Antigravity and older Gemini models get its path and are told that they can't see it. See [`src/runner.ts`](../src/runner.ts).
+- If an agent wants to turn the browser on for a routine, that counts as more access. Subagents and routines that a routine creates don't get it. See [`src/widen.ts`](../src/widen.ts) and [`src/create.ts`](../src/create.ts).
+- A dot at the end of a website's name, as in `example.com.`, no longer changes which website rule counts. See [`src/policy.ts`](../src/policy.ts).
+
 ## 1.18.51
 
 - **Settings** and **Usage** show Antigravity's limits with a bar for each, like those of Claude and Codex, and when Nightshift last checked them. It's the same reading that **Automatic** goes by, for the model from **Settings**. If a limit or its reset time is missing, or the report can't be read, the page says so. A report that's more than 30 minutes old is shown with its age, but without limits that may have started again since. **What it said** has the report in the CLI's own words. Before, only **Settings** had that text. The tests use made-up reports, and nobody has looked at the new card with a signed-in account yet. See [Antigravity](../README.md#antigravity-on-your-google-plan), [`src/providers.ts`](../src/providers.ts), [`ui/app.js`](../ui/app.js), [the tests](../test/plans.test.ts) and [the Antigravity quota spec](../openspec/specs/antigravity-quota/spec.md).

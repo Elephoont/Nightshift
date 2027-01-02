@@ -44,7 +44,7 @@ const codex = new CodexAccount(paths.codex, () => runner.emit("change"), (plan) 
 const antigravity = new AgyAccount(paths.antigravity, () => runner.emit("change"));
 const runner: Runner = new Runner({
   paths, db, routines, account, codex, antigravity, geminiKey: () => secrets.get("gemini"), githubToken: () => secrets.get("github"),
-  url: () => `http://127.0.0.1:${port}`,
+  url: () => `http://127.0.0.1:${port}`, outsidePort: () => outside.port,
 });
 const updater = (runner.updater = new Updater({ paths, db, runner, routines }));
 const secrets = new Secrets(paths);

@@ -14,7 +14,22 @@ export interface Tool {
   run(args: any): Promise<string> | string;
 }
 
+/** What a tool gives back if that's more than words. */
+export interface WithImage {
+  text: string;
+  /** In base64. */
+  image?: { data: string; mimeType: string };
+}
+export type Output = string | WithImage;
+
+/** A tool that can also show something. */
+export interface ShowingTool extends Omit<Tool, "run"> {
+  run(args: any): Promise<Output>;
+}
+
 export interface RunTools {
+  /** The browser's (see browser.ts). Missing unless it's turned on for this routine. */
+  browser?: ShowingTool[];
   addMemory(note: string): void;
   replaceMemory(content: string): void;
   /** Lists files, or searches them when there's text to look for. */
@@ -56,8 +71,14 @@ export interface Hands {
   /** The only ones of the tools below that are on offer. All of them if it's left out. */
   only?: string[];
   /** Asks, and only then does it. "own" runs one of the tools below. */
-  call(name: string, args: unknown, own: () => Promise<string>): Promise<{ ok: boolean; text: string }>;
+  call(name: string, args: unknown, own: () => Promise<Output>): Promise<{ ok: boolean } & WithImage>;
 }
+
+/** An answer the way MCP wants it. */
+const contentOf = (output: Output): object[] => {
+  const { text, image }: WithImage = typeof output === "string" ? { text: output } : output;
+  return [{ type: "text", text }, ...(image ? [{ type: "image", ...image }] : [])];
+};
 
 export const text = (description: string) => ({ type: "string", description });
 
@@ -215,7 +236,9 @@ export function whole(args: any, key: string, fallback: number | null, max: numb
 
 export const optional = (args: any, key: string) => (args?.[key] === undefined || args[key] === null || args[key] === "" ? null : required(args, key));
 
-async function callTool(name: string, args: any, run: RunTools): Promise<string> {
+async function callTool(name: string, args: any, run: RunTools): Promise<Output> {
+  const browsing = run.browser?.find((t) => t.name === name);
+  if (browsing) return browsing.run(args);
   if (name === "list_files" || name === "search_files") {
     return run.search({ folder: optional(args, "folder"), pattern: optional(args, "pattern"), text: name === "search_files" ? required(args, "text") : null });
   }
@@ -268,7 +291,7 @@ export async function handleMcp(message: any, run: RunTools, gate?: Gate, hands?
         tools: [
           ...(hands?.tools ?? []),
           ...[
-            ...TOOLS, ...run.connected.map(({ run: _, ...tool }) => tool),
+            ...TOOLS, ...run.connected.map(({ run: _, ...tool }) => tool), ...(run.browser ?? []).map(({ run: _, ...tool }) => tool),
             ...(run.create ? CREATE_TOOLS : []), ...(run.ask ? [ASK] : []), ...(run.message ? [MESSAGE] : []), ...(run.update ? [UPDATE] : []), ...(run.start ? START_TOOLS : []), ...(run.raise ? [RAISE] : []),...(gate ? [APPROVE] : []),
           ].filter((tool) => !hands?.only || hands.only.includes(tool.name)),
         ],
@@ -278,11 +301,11 @@ export async function handleMcp(message: any, run: RunTools, gate?: Gate, hands?
       if (hands) {
         const name = String(message.params?.name);
         const args = message.params?.arguments;
-        const { ok, text } = await hands.call(name, args, () => callTool(name, args, run));
-        return reply({ isError: !ok, content: [{ type: "text", text }] });
+        const { ok, ...output } = await hands.call(name, args, () => callTool(name, args, run));
+        return reply({ isError: !ok, content: contentOf(output) });
       }
       try {
-        return reply({ content: [{ type: "text", text: await callTool(message.params?.name, message.params?.arguments, run) }] });
+        return reply({ content: contentOf(await callTool(message.params?.name, message.params?.arguments, run)) });
       } catch (e) {
         if (!(e instanceof ValidationError)) throw e;
         return reply({ isError: true, content: [{ type: "text", text: e.message }] });

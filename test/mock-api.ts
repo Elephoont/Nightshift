@@ -22,6 +22,8 @@ export interface MockRequest {
   system: string;
   userText: string;
   lastText: string;
+  /** The pictures that tools gave back so far, in base64. */
+  pictures: string[];
 }
 
 export interface MockApi {
@@ -146,6 +148,7 @@ export async function startMockApi(port = 0): Promise<MockApi> {
         system: textOf(body.system) + messages.filter((m) => m.role === "system").map((m) => textOf(m.content)).join("\n"),
         userText: messages.filter((m) => m.role === "user" && !isToolResult(m)).map((m) => textOf(m.content)).join("\n---\n"),
         lastText: textOf(messages.at(-1)?.content),
+        pictures: messages.filter(isToolResult).flatMap((m) => (m.content as any[]).flatMap((p) => (Array.isArray(p?.content) ? p.content : []))).filter((p) => p?.type === "image").map((p) => p.source.data),
       });
 
       const json = (status: number, value: unknown) => {

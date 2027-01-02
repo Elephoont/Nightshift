@@ -21,6 +21,7 @@ See [README.md](README.md) to use it.
 | Discord | Its own small client, and only one account, in direct messages and one channel you pick: the bot's owner, or the user ID you enter. A thread there is a chain of ordinary runs (`thread` in `Run`) | No extra package, no public address, and no list of users to get wrong. An ID is enough, so it never takes your account's token. |
 | Watching servers | PCs at home report to Nightshift. Servers on the internet are asked over SSH. | A server on the internet can't reach your PC, and opening your router for it isn't worth it. |
 | Text from GitHub | Only from people who work on the repository, unless you say otherwise | An issue from a stranger can hold instructions meant for the agent. |
+| A browser for runs | The Chrome or Edge on the PC, controlled over a pipe, with a proxy of its own per run (`src/browser.ts`) | No extra package, and no port that another program could use to control it. The proxy sees every connection a page makes, looks the name up itself and connects only to an address it checked. |
 | Port | 4848 | The default. `NIGHTSHIFT_PORT` changes it. |
 
 ## Where to add things

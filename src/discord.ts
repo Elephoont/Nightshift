@@ -1333,7 +1333,7 @@ export class Discord implements ServerAccess {
       const loaded = item.about ? routines.load(item.about) : null;
       const r = loaded?.ok ? loaded.routine : null;
       if (!r) return { text: `${title}\n${item.body}` };
-      const rules = describe({ permissions: r.permissions, folder: routines.workingFolder(r), cliTools: r.cliTools });
+      const rules = describe({ permissions: r.permissions, folder: routines.workingFolder(r), cliTools: r.cliTools, browser: r.browser ? { closed: () => [] } : undefined });
       return this.#long(`${title}\n${item.body}\n\nWhen: ${r.schedule ? `\`${r.schedule}\` (cron)` : "only when you start it"}`, "routine.txt", `${r.name}\n\nWhat it's told to do:\n\n${r.instructions}\n\nWhat it may do:\n\n${rules}`, true);
     }
     if (item.kind === "changes") {

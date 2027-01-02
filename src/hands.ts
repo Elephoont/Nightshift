@@ -7,7 +7,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { killTree } from "./claude.ts";
-import { type Abilities, AGENT_TOOL, SUBAGENT } from "./policy.ts";
+import { type Abilities, AGENT_TOOL, isLocalName, SUBAGENT } from "./policy.ts";
 import { ValidationError } from "./store/validate.ts";
 
 export const HANDS = ["Read", "Edit", "Write", "PowerShell", "WebFetch"];
@@ -233,13 +233,15 @@ export function isPrivate(ip: string): boolean {
   return !/^[23]/.test(ip); // what's public in IPv6 starts with 2 or 3
 }
 
-async function checkHost(host: string): Promise<void> {
+/** Gives the addresses of a public website, so that whoever connects can be sure to get to one of those. */
+export async function checkHost(host: string): Promise<string[]> {
   const no = wrong(`${host} isn't a public website, and only those can be read.`);
-  if (!host.includes(".") || net.isIP(host) || host.startsWith("[") || /\.(local|internal|localhost)$/i.test(host)) throw no;
+  if (isLocalName(host) || net.isIP(host)) throw no;
   const found = await dns.lookup(host, { all: true }).catch(() => {
     throw wrong(`There's no website at ${host}, or this PC is offline.`);
   });
-  if (found.some((a) => isPrivate(a.address))) throw no;
+  if (!found.length || found.some((a) => isPrivate(a.address))) throw no;
+  return found.map((a) => a.address);
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "-", mdash: "-", hellip: "...", rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"' };

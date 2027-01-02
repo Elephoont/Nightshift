@@ -47,9 +47,15 @@ Nightshift SHALL start a repair run again when it fails before its agent did any
 
 #### Scenario: Another update begins while a repair waits
 
-- **WHEN** a repair run is queued and hasn't begun, and another update starts
+- **WHEN** a repair run is queued and hasn't begun, and another update from the source folder starts
 - **THEN** the repair run ends with that reason, and a failure of the new update gets a repair of its own
 - **AND** a repair run that is at work or was cut off halfway stays
+
+#### Scenario: A GitHub release is installed while a repair waits
+
+- **WHEN** an update from a GitHub release starts while a repair run waits
+- **THEN** the repair run stays, also if the release fails
+- **AND** it ends once the release is installed, if that is the version the repair was for or a newer one
 
 ### Requirement: Say why the staged smoke didn't pass
 

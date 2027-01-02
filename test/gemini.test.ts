@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { type AgentEvents, type AgentRequest, ClaudeTrouble } from "../src/claude.ts";
-import { googleModels, runGemini, validModel } from "../src/gemini.ts";
+import { googleModels, runGemini, showsPictures, validModel } from "../src/gemini.ts";
 import { modelFor, pickProvider, goToOther, parseProviderSettings } from "../src/providers.ts";
 import { Reader } from "../src/store/validate.ts";
 import type { RunTools } from "../src/tools.ts";
@@ -53,8 +53,22 @@ function fixture(t: TestContext, allow = true) {
   };
   const tools = { connected: [], addMemory(note: string) { notes.push(note); } } as unknown as RunTools;
   const start = (resume: string | null = null, retry = false) => runGemini({ cwd: home, model: "gemini-test", prompt: "hello", can: {}, resume } as AgentRequest, events, tools, home, key, retry);
-  return { start, requests, answers, notes, state, words, key };
+  return { start, requests, answers, notes, state, words, key, tools };
 }
+
+test("pictures from a tool go along with its answer, only the newest stay, and a browser may do the same again after a wait", async t => {
+  assert.deepEqual(["gemini-3-pro-preview", "gemini-3.1-flash", "gemini-12-pro", "gemini-2.5-pro", "gemini-flash-latest", null].map(showsPictures), [true, true, true, false, false, false]);
+  const f = fixture(t);
+  let n = 0;
+  f.tools.browser = [{ name: "browser_screenshot", description: "", inputSchema: {}, run: async () => ({ text: "Saved", image: { data: `picture-${++n}`, mimeType: "image/png" } }) }];
+  const shoot = () => stream([{ functionCall: { name: "browser_screenshot", args: {} } }]);
+  f.answers.push(shoot(), shoot(), shoot(), new Response("", { status: 429 }), shoot(), stream([{ text: "Done" }]));
+  await assert.rejects(f.start().finished, /quota/);
+  const shown = (request: any) => request.contents.flatMap((c: any) => c.parts).filter((p: any) => p.functionResponse).map((p: any) => p.functionResponse.parts?.[0].inlineData.data ?? null);
+  assert.deepEqual(f.requests[1].contents.at(-1).parts[0].functionResponse, { name: "browser_screenshot", response: { output: "Saved" }, parts: [{ inlineData: { mimeType: "image/png", data: "picture-1" } }] });
+  assert.equal(await f.start(f.state.session, true).finished, "Done");
+  assert.deepEqual(shown(f.requests.at(-1)), [null, "picture-2", "picture-3", "picture-4"]);
+});
 
 test("Google discovery, tool results, signatures, usage and resume", async t => {
   const f = fixture(t);

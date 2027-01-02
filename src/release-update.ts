@@ -76,7 +76,8 @@ export interface ReleaseCheck {
 
 const nothing = (text: string): ReleaseCheck => ({ text, update: null });
 
-export async function releaseUpdate(repo: string, current: string, attempted: string, signal: AbortSignal, testBase?: string): Promise<ReleaseCheck> {
+/** "holdsBack" says why a release isn't tried now, or null if it may be. */
+export async function releaseUpdate(repo: string, current: string, holdsBack: (key: string, version: string) => string | null, signal: AbortSignal, testBase?: string): Promise<ReleaseCheck> {
   if (!/^[\w-]+\/[\w.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) throw new Error("Use owner/repository for Nightshift releases.");
   const base = `${testBase ?? "https://api.github.com"}/repos/${repo}/releases`;
   const get = (url: string, accept: string) => fetch(url, {
@@ -98,7 +99,8 @@ export async function releaseUpdate(repo: string, current: string, attempted: st
     throw new Error(`The GitHub release needs one ${ASSET} asset with a SHA-256 digest.`);
   }
   const key = `${repo}@${version}:${asset.digest}`;
-  if (key === attempted) return nothing(`Version ${version} was tried already, so it isn't installed again by itself.`);
+  const why = holdsBack(key, version);
+  if (why) return nothing(why);
   const data = await bytes(await get(`${base}/assets/${asset.id}`, "application/octet-stream"), MAX_BYTES);
   if (`sha256:${createHash("sha256").update(data).digest("hex")}` !== asset.digest) {
     throw new Error("The GitHub release download did not match its SHA-256 digest.");

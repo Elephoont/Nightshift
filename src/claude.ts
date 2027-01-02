@@ -53,7 +53,8 @@ export interface AgentEvents {
    * search that Codex or Antigravity has done by itself: it can't be held back, so it's only counted, logged and checked.
    */
   approve(call: { tool: string; input: unknown; ownOutput?: boolean; already?: boolean; by?: string }): Promise<{ allowed: boolean; reason: string }>;
-  toolFinished(tool: string, ok: boolean, output: string, by?: string): void;
+  /** "asked" is false for a call that the CLI turned down by itself, before `approve` heard of it. */
+  toolFinished(tool: string, ok: boolean, output: string, by?: string, asked?: boolean): void;
 }
 
 export interface AgentProcess {
@@ -361,7 +362,7 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
     if (allowed) return events.toolFinished(tool, !block.is_error, text, by);
     if (allowed === false) return; // already logged as refused
     // It turns some calls down before asking, such as a tool that doesn't exist or an edit that doesn't fit.
-    if (block.is_error && /^\s*<tool_use_error>/.test(text)) return events.toolFinished(tool, false, text.replace(/<\/?tool_use_error>/g, "").trim(), by);
+    if (block.is_error && /^\s*<tool_use_error>/.test(text)) return events.toolFinished(tool, false, text.replace(/<\/?tool_use_error>/g, "").trim(), by, false);
     // The permission gate is the only thing enforcing the rules. If a tool ever runs without asking, stop.
     tripped = new Error(`Claude ran "${tool}" without asking for permission first, so the run was stopped. This version of the Claude CLI may not be safe to use with Nightshift.`);
     void stop();
