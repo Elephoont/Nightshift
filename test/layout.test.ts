@@ -14,7 +14,8 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   t.after(() => void app.child.kill());
   const db = new DatabaseSync(path.join(data, "nightshift.db"));
   db.exec("PRAGMA busy_timeout=5000");
-  for (let i = 0; i < 120; i++) db.prepare("INSERT INTO runs (id, routineId, routineName, trigger, status, createdAt, provider, headline) VALUES (?, ?, ?, 'manual', ?, ?, 'claude', ?)").run(`run-${i}`, i % 2 ? "odd" : "even", i % 2 ? "Odd" : "Even", i % 3 ? "succeeded" : "failed", 1_000_000 + i, `Result ${i}`);
+  for (let i = 0; i < 120; i++) db.prepare("INSERT INTO runs (id, routineId, routineName, trigger, status, model, createdAt, provider, headline) VALUES (?, ?, ?, 'manual', ?, '', ?, 'claude', ?)").run(`run-${i}`, i % 2 ? "odd" : "even", i % 2 ? "Odd" : "Even", i % 3 ? "succeeded" : "failed", 1_000_000 + i, `Result ${i}`);
+  db.prepare("INSERT INTO inbox (kind, title, body, at, runId, routineId, routineName) VALUES ('report', 'A report', '## Start\n\nSome **words**.', ?, 'run-5', 'odd', 'Odd')").run(Date.now());
   db.close();
 
   const first = await app.api("GET", "/runs");
@@ -40,6 +41,17 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   await press("Save changes");
   await until("it to be saved", async () => (await app.api("GET", "/state")).claude.dailyTokens === 500_000);
   await has("the bar to go", `!document.querySelector(".savebar")`);
+
+  // The newest message is there to read, but only counts as read once you pick it.
+  const read = async () => (await app.api("GET", "/state")).inbox.find((i: any) => i.title === "A report").readAt;
+  await page.size(2_560, 900);
+  await page.look(`location.hash = "#/inbox"`);
+  await has("the message", `document.querySelector(".detail h2.title")?.textContent === "A report" && document.querySelector(".beside")?.textContent.includes("The run")`);
+  assert.equal(await page.look(`document.querySelector(".line .preview").textContent`), "Start Some words.");
+  assert.ok(await page.look(`(({ right }) => innerWidth - right < 80)(document.querySelector(".beside").getBoundingClientRect())`), "it goes up to the edge");
+  assert.ok(!(await read()), "not read yet");
+  await page.look(`document.querySelector(".line").click()`);
+  await until("it to be read", read);
 
   for (const width of [2_560, 1_280, 390]) {
     await page.size(width, 900);

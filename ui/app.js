@@ -220,8 +220,8 @@ function UpdateFiles({ id }) {
 
 const KINDS = { message: ["Message", ""], question: ["Question", ""], update: ["Update", ""], report: ["Report", ""], brief: ["Brief", ""], problem: ["Problem", "failed"], approval: ["Permission", ""], proposal: ["New routine", ""], changes: ["Changes to review", ""], server: ["Another PC", ""], idea: ["Idea", ""] };
 
-/** With "full" it's what you picked from the list, so it's open and counts as read. */
-function InboxItem({ item, exists, full, provider = item.provider }) {
+/** With "full" it's open beside the list, and with "picked" you chose it there, so it counts as read. */
+function InboxItem({ item, exists, full, picked, provider = item.provider }) {
   const [open, setOpen] = useState(full || item.answer === "pending");
   const [busy, setBusy] = useState(false);
   const pending = item.answer === "pending";
@@ -229,7 +229,7 @@ function InboxItem({ item, exists, full, provider = item.provider }) {
     setOpen(!open);
     if (!open && !item.readAt && !pending) act("POST", `/inbox/${item.id}/read`);
   };
-  useEffect(() => void (full && !item.readAt && !pending && act("POST", `/inbox/${item.id}/read`)), [pending]);
+  useEffect(() => void (picked && !item.readAt && !pending && act("POST", `/inbox/${item.id}/read`)), [pending]);
   const answer = async (allow, always = false) => {
     setBusy(true);
     await act("POST", `/inbox/${item.id}/answer`, { allow, always });
@@ -274,7 +274,7 @@ function InboxItem({ item, exists, full, provider = item.provider }) {
         <div class="row"><button class="main" disabled=${busy} onClick=${() => answer(true)}>Approve</button><button disabled=${busy} onClick=${() => answer(false)}>Turn down</button></div>`}
       ${pending && item.kind === "approval" && html`<div class="row"><button class="main" disabled=${busy} onClick=${() => answer(true)}>Allow once</button>${item.always && html`<button disabled=${busy} onClick=${() => answer(true, true)}>Always allow</button>`}<button disabled=${busy} onClick=${() => answer(false)}>Refuse</button></div>
         ${item.always && html`<small class="hint">Always allow adds a rule to this routine for: <code>${item.always}</code></small>`}`}
-      ${item.runId && html`<p class="small"><a href="#/runs/${item.runId}">See the full run</a></p>`}
+      ${item.runId && !full && html`<p class="small"><a href="#/runs/${item.runId}">See the full run</a></p>`}
       ${exists && ["report", "problem", "changes", "message"].includes(item.kind) && html`<${ReplyBox} routineId=${item.routineId} runId=${item.runId} about=${item.title} />`}
     </div>`}
   </article>`;
@@ -301,25 +301,53 @@ const INBOX_TABS = [
   ["problems", "Problems", (i) => i.kind === "problem"],
 ];
 
-/** A list beside what you picked from it. On a narrow page it's one or the other, by the address. */
+/** The start of a message as plain words, to go under its title in the list. */
+const preview = (body) => body.slice(0, 400).replace(/```|[#*`>|]|^\s*[-+] /gm, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ").trim().slice(0, 200);
+
+/** What goes with a message: a reply, the run it came from and its routine. Beside it if there's room, and under it otherwise. */
+function InboxSide({ item, state }) {
+  const [run] = useData(item.runId ? `/runs/${item.runId}` : "/runs?offset=0");
+  const [edits] = useData(item.runId ? `/runs/${item.runId}/edits` : "/runs?offset=0");
+  const r = item.runId ? run : null;
+  const files = item.runId ? (edits?.files ?? []) : [];
+  const routine = state.routines.find((x) => x.id === item.routineId);
+  const earlier = state.inbox.filter((i) => i.routineId && i.routineId === item.routineId && i !== item).slice(0, 6);
+  return html`<aside class="beside" aria-label="About this message">
+    ${routine && ["report", "problem", "changes", "message"].includes(item.kind) && html`<section class="card"><h3>Reply</h3><${ReplyBox} routineId=${item.routineId} runId=${item.runId} about=${item.title} /></section>`}
+    ${r && html`<section class="card"><div class="head"><h3>The run</h3><${Status} run=${r} /></div><dl>
+      <dt>Why it ran</dt><dd>${TRIGGER[r.trigger]}</dd>
+      <dt>Started</dt><dd>${when(r.createdAt)}</dd>
+      <dt>Took</dt><dd>${took(r)}</dd>
+      <dt>Tokens</dt><dd>${spent(r)}</dd>
+      <dt>Tool calls</dt><dd>${r.toolCalls}${r.blocked ? `, ${r.blocked} refused` : ""}</dd></dl>
+      ${files.length > 0 && html`<h3>Files it changed</h3>${files.slice(0, 8).map((f) => html`<div class="small" key=${f.path}><code>${f.path}</code> <span class="soft">${MADE[f.kind]}</span></div>`)}${files.length > 8 && html`<p class="small soft">And ${files.length - 8} more.</p>`}`}
+      <p class="small"><a href="#/runs/${r.id}">See the full run</a></p></section>`}
+    ${routine && html`<section class="card"><div class="head"><h3><a href="#/routines/${routine.id}">${routine.name}</a></h3>${routine.approved && !routine.problems.length && !(routine.lastRun && active(routine.lastRun)) && html`<button onClick=${() => startRun(routine.id)}>Run now</button>`}</div>
+      <p class="small soft">${routine.problems.length ? "Its settings need fixing." : html`${describeStart(routine)}${routine.nextRun && !routine.paused ? `. Next: ${when(routine.nextRun)}` : ""}`}</p>
+      ${earlier.length > 0 && html`<h3>More from this routine</h3>${earlier.map((i) => html`<a key=${i.id} class="line ${i.readAt || i.answer === "pending" ? "" : "new"}" href="#/inbox/${i.id}"><span class="title">${i.title}</span><span class="small soft">${when(i.at)}</span></a>`)}`}</section>`}
+  </aside>`;
+}
+
+/** A list, what you picked from it, and what goes with that. On a narrow page it's the list or the rest, by the address. */
 function Inbox({ state, id }) {
   const [tab, setTab] = useState("all");
   const [find, setFind] = useState("");
   const [by, setBy] = useKept("inbox by", "date");
   const shown = state.inbox.filter((i) => INBOX_TABS.find(([t]) => t === tab)[2](i) && matches(find, i.title, i.routineName, i.body));
   const [page, pager] = usePages(shown, 25, `${tab} ${find}`);
-  const item = id ? state.inbox.find((i) => String(i.id) === id) : state.inbox.find((i) => i.answer === "pending");
+  const item = id ? state.inbox.find((i) => String(i.id) === id) : shown.find((i) => i.answer === "pending") ?? shown[0]; // the newest one is there to read, but only counts as read once you pick it
   const row = (i) => {
     const pending = i.answer === "pending";
     return html`<a key=${i.id} class="line ${pending ? "pending" : i.readAt ? "" : "new"}" href="#/inbox/${i.id}" aria-current=${i === item ? "true" : undefined}>
       <span class="title">${i.title}</span><span class="status ${pending ? "waiting" : KINDS[i.kind][1]}">${pending ? "Needs you" : KINDS[i.kind][0]}</span>
-      <span class="small soft">${i.routineName ? `${i.routineName}, ` : ""}${when(i.at)}</span></a>`;
+      <span class="small soft">${i.routineName ? `${i.routineName}, ` : ""}${when(i.at)}</span>
+      <span class="small soft preview">${preview(i.body)}</span></a>`;
   };
   const unread = state.inbox.some(INBOX_TABS[2][2]);
   if (!state.inbox.length) return html`<div class="head"><h1>Inbox</h1></div>
     <div class="empty"><p>Nothing here yet. Reports, problems and permission requests from your routines show up here.</p></div>
     ${!state.runs.length && html`<${FirstSteps} state=${state} />`}`;
-  return html`<div class="split ${id ? "picked" : ""}">
+  return html`<div class="split mail ${id ? "picked" : ""}">
     <div class="list">
       <div class="head"><h1>Inbox</h1>${unread && html`<button onClick=${() => act("POST", "/inbox/read-all")}>Mark all as read</button>`}</div>
       <${Tabs} label="Show" now=${tab} set=${setTab} tabs=${INBOX_TABS.map(([t, name, is]) => [t, name, t === "needs" || t === "unread" ? state.inbox.filter(is).length : 0])} />
@@ -330,9 +358,10 @@ function Inbox({ state, id }) {
     </div>
     <div class="detail">
       <a class="back narrow" href="#/inbox">Inbox</a>
-      ${item ? html`<${InboxItem} key=${item.id} item=${item} full exists=${state.routines.some((r) => r.id === item.routineId)} />` : html`<div class="empty"><p>${id ? "This isn't in your inbox any more." : "Pick something from the list to read it here."}</p></div>`}
+      ${item ? html`<${InboxItem} key=${item.id} item=${item} full picked=${!!id} exists=${false} />` : html`<div class="empty"><p>${id ? "This isn't in your inbox any more." : "Pick something from the list to read it here."}</p></div>`}
       ${!state.runs.length && html`<${FirstSteps} state=${state} />`}
     </div>
+    ${item && html`<${InboxSide} key=${`beside ${item.id}`} item=${item} state=${state} />`}
   </div>`;
 }
 

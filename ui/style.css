@@ -321,7 +321,27 @@ legend + * { clear: both; }
 .line.new .title, .line.pending .title { font-weight: 600; }
 .line:hover { background: var(--sunk); }
 .line[aria-current] { background: var(--accent-tint); }
-.detail > .card { max-width: 1100px; padding: 20px 24px; }
+.detail > .card { padding: 20px 24px; }
+.preview { display: none; }
+.beside { min-width: 0; grid-column: 2; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; align-items: start; }
+.beside .card { margin: 0; }
+.beside h3 { margin: 14px 0 6px; }
+.beside .card > h3:first-child, .beside .head h3 { margin: 0; flex: 1; }
+.beside .head { margin-bottom: 8px; }
+.beside .reply { margin: 0; padding: 8px 0 0; border: 0; }
+.beside .line { margin: 0 -10px; }
+/* The list is as high as both, so what goes with a message comes right under it */
+.split.mail { grid-template-rows: auto 1fr; row-gap: 12px; }
+.split.mail > .list { grid-row: 1 / span 2; }
+/* With room for three, each grows with the window, and the list shows how every message starts */
+@media (min-width: 1500px) {
+  .split.mail { grid-template-columns: minmax(340px, 1fr) minmax(0, 2fr) minmax(320px, 0.85fr); gap: 24px; }
+  .split.mail > .beside { grid-column: 3; grid-row: 1 / span 2; grid-template-columns: minmax(0, 1fr); position: sticky; top: 28px; max-height: calc(100vh - 56px); overflow-y: auto; }
+  .mail .line > .preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; margin-top: 2px; }
+  .mail .detail > .card { min-height: calc(100vh - 56px); padding: 28px 36px; }
+  .mail .detail .md { max-width: 100ch; font-size: 16px; line-height: 1.6; }
+  .mail .detail h2.title { font-size: 22px; }
+}
 h2.title { margin: 0; font-size: 18px; }
 .back.narrow { display: none; }
 
@@ -383,6 +403,7 @@ h2.section { margin: 2px 0 16px; font-size: 18px; }
 .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px; align-items: start; }
 .panels[hidden] { display: none; }
 .panel { min-width: 0; max-width: 860px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+#set-work { grid-column: 1 / -1; max-width: none; }
 .panel > h2:first-child { margin-top: 0; }
 .panel .card { background: var(--bg); }
 .panel .card.item { flex-wrap: wrap; }
@@ -428,7 +449,9 @@ h2.section { margin: 2px 0 16px; font-size: 18px; }
 @media (max-width: 960px) {
   .split, .split.chats, .with-nav { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .split > .list { position: static; max-height: none; padding: 0; }
-  .split.picked > .list, .split:not(.chats, .picked) > .detail { display: none; }
+  .split.picked > .list, .split:not(.chats, .picked) > .detail, .split:not(.picked) > .beside { display: none; }
+  .beside { grid-column: 1; }
+  .split.mail > .list { grid-row: auto; }
   .chats:not(.picked) > .detail { order: -1; }
   .back.narrow { display: inline-block; }
   .jump { position: static; }

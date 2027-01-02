@@ -9,7 +9,7 @@ The automated tests use pretend providers, so they don't show whether your own s
 ## Set up
 
 1. Double-click `install.cmd`. It installs Nightshift for your Windows account, opens the page in your browser and puts a moon icon next to the clock. It needs no admin rights.
-2. Under **Settings**, press **Sign in**. The CLI's own sign-in opens in a window. The Claude desktop app has a separate sign-in, so being signed in there isn't enough.
+2. Under **Settings**, **AI providers**, press **Sign in**. The CLI's own sign-in opens in a window. The Claude desktop app has a separate sign-in, so being signed in there isn't enough.
 3. Under **Routines**, create one and press **Run now**.
 
 Nightshift uses the `claude.exe` you installed. If there isn't one, it uses the copy inside the Claude desktop app. To install your own:
@@ -18,7 +18,7 @@ Nightshift uses the `claude.exe` you installed. If there isn't one, it uses the 
 irm https://claude.ai/install.ps1 | iex
 ```
 
-Routines only run while Nightshift is running. Once installed, it starts when you sign in to Windows, which you can turn off under **Settings**. If it crashes, it starts itself again, up to five times an hour. The icon shows how many things wait in your inbox. Right-click it to pause everything or quit. You can close the page at any time.
+Routines only run while Nightshift is running. Once installed, it starts when you sign in to Windows, which you can turn off under **Settings**. If it crashes, it starts itself again, up to five times an hour. The icon shows how many things wait in your inbox. Right-click it to pause everything or quit. You can close the page at any time. On the page, **Ctrl+K** finds any page, setting, routine, chat or recent run.
 
 From a command prompt, `nightshift.cmd --quit` stops it and `nightshift.cmd --console` runs it in that window, so you can see what it's doing.
 
@@ -184,7 +184,7 @@ What a routine can use besides files, commands and websites. Each is off until y
 A routine with **Control of Nightshift itself** sees every routine with all its settings, memory and logs, and can create, change, pause and start them. **Ask Claude** has this from the start, so you can say things like *move the git summary to 7 in the morning* on Discord. You can turn it off like any connection.
 
 - **What you ask for just happens.** Three things wait for your yes: deleting a routine, giving one more access than it has, which includes the one that asks, and rewriting the instructions of a routine that may do more than the one that asks. You see the new instructions in full. A new routine may have as much access as the one that makes it, and more needs your yes. Managing a GitHub repository always does.
-- **Everything can be undone.** The **Routines** page lists what Claude changed, with **Undo**. You can also ask Claude to undo it. If a routine was changed again since, undo the later change first.
+- **Everything can be undone.** **What agents changed** on the **Routines** page lists it, with **Undo**. You can also ask Claude to undo it. If a routine was changed again since, undo the later change first.
 - **It can hand any routine a task without asking,** also one that may do more than it can itself. So give this only to a routine you'd trust with that.
 - **A routine you haven't approved yet can't be changed this way,** so what you approve is what you were shown.
 - It can look at the app's own settings but not change them, and it can't add a folder on another computer.
