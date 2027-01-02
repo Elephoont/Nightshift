@@ -8,6 +8,7 @@ import { pastRuns, runLog } from "../src/history.ts";
 import { buildPrompt } from "../src/prompt.ts";
 import { due } from "../src/scheduler.ts";
 import { claudeSettings, currentPlan, savePlan } from "../src/settings.ts";
+import { DatabaseSync } from "node:sqlite";
 import { Db } from "../src/store/db.ts";
 import { MEMORY_LIMIT, parseRoutine, Routines } from "../src/store/routines.ts";
 import { ValidationError } from "../src/store/validate.ts";
@@ -265,5 +266,33 @@ test("Claude's settings and plan: safe defaults, and what's over doesn't count",
   // A limit for one model says nothing about the others.
   savePlan(db, { at: 1_000, status: "rejected", type: "seven_day_opus", resetsAt: 1_000 + hour, windows });
   assert.equal(currentPlan(db, 2_000)!.blockedUntil, null);
+  db.close();
+});
+
+test("runsToday counts all runs since local midnight by outcome, not just the newest 100", () => {
+  const file = path.join(tempDir(), "t.db");
+  const db = new Db(file);
+  const raw = new DatabaseSync(file);
+  const now = new Date(2027, 0, 2, 12, 0, 0).getTime();
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const add = (status: RunStatus, createdAt: number) => {
+    const run = db.addRun({ routineId: "r", routineName: "R", trigger: "manual", model: "m" });
+    db.updateRun(run.id, { status });
+    raw.prepare("UPDATE runs SET createdAt = ? WHERE id = ?").run(createdAt, run.id);
+  };
+  assert.deepEqual(db.runsToday(now), { finished: 0, trouble: 0 });
+  // Yesterday's runs right before local midnight must not count.
+  add("succeeded", midnight - 1);
+  add("failed", midnight - 1);
+  const today: RunStatus[] = [
+    ...Array<RunStatus>(70).fill("succeeded"),
+    ...Array<RunStatus>(35).fill("failed"),
+    ...Array<RunStatus>(6).fill("limit"),
+    ...Array<RunStatus>(4).fill("interrupted"),
+    "stopped", "running", "queued", "waiting",
+  ];
+  today.forEach((status, i) => add(status, midnight + i));
+  assert.deepEqual(db.runsToday(now), { finished: 70, trouble: 45 });
+  raw.close();
   db.close();
 });

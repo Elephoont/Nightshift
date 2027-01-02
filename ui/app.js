@@ -527,10 +527,22 @@ function Difficulty({ rating }) {
     ${harder && html`<div class="small">Counts as <b>${raised.level}</b> from now on. ${raised.why}${by === null ? " To change that, edit your rating." : ""}</div>`}`;
 }
 
-/** For a new idea, or to change the words or the rating of one that's there. */
-function IdeaForm({ idea, routines, close }) {
+/** The ideas that one needs first, as they are now. */
+const neededBy = (idea, ideas) => JSON.parse(idea?.needs ?? "[]").flatMap((id) => ideas.find((i) => i.id === id) ?? []);
+
+/** What an idea needs first, and what needs it. */
+function Needs({ idea, ideas }) {
+  const needs = neededBy(idea, ideas);
+  const later = ideas.filter((i) => ["suggested", "open", "taken"].includes(i.status) && JSON.parse(i.needs ?? "[]").includes(idea.id));
+  return html`${needs.length > 0 && html`<div class="small needs">Needs first:<ul>${needs.map((i) => html`<li key=${i.id}>${i.id}, ${i.title} <span class="soft">(${IDEA[i.status][0].toLowerCase()})</span></li>`)}</ul></div>`}
+    ${later.length > 0 && html`<div class="small">${later.length > 1 ? "Ideas" : "Idea"} ${later.map((i) => i.id).join(", ")} ${later.length > 1 ? "need" : "needs"} this one first.</div>`}`;
+}
+
+/** For a new idea, or to change the words, the rating or the needs of one that's there. */
+function IdeaForm({ idea, ideas = [], routines, close }) {
   const was = idea?.rating ? JSON.parse(idea.rating) : null;
-  const blank = { title: idea?.title ?? "", about: idea?.about ?? "", routineId: idea?.routineId ?? "", level: was?.level ?? "", why: was?.why ?? "" };
+  const before = JSON.parse(idea?.needs ?? "[]");
+  const blank = { title: idea?.title ?? "", about: idea?.about ?? "", routineId: idea?.routineId ?? "", level: was?.level ?? "", why: was?.why ?? "", needs: before };
   const [f, setF] = useState(blank);
   const [picked, setPicked] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -539,10 +551,10 @@ function IdeaForm({ idea, routines, close }) {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
-    const { level, why, routineId, ...words } = f;
+    const { level, why, routineId, needs, ...words } = f;
     // Left alone, an agent's rating stays the agent's.
     const rating = level === blank.level && why === blank.why && !picked ? undefined : level ? { level, why } : null;
-    const saved = await act(idea ? "PUT" : "POST", idea ? `/ideas/${idea.id}` : "/ideas", { ...words, routineId: routineId || null, rating });
+    const saved = await act(idea ? "PUT" : "POST", idea ? `/ideas/${idea.id}` : "/ideas", { ...words, routineId: routineId || null, rating, needs: needs.join() === before.join() ? undefined : needs });
     setBusy(false);
     if (!saved) return;
     if (idea) return close();
@@ -551,10 +563,13 @@ function IdeaForm({ idea, routines, close }) {
     close();
   };
   const choices = routines.filter((r) => r.approved);
+  const others = ideas.filter((i) => ["suggested", "open", "taken"].includes(i.status) && i.id !== idea?.id && !f.needs.includes(i.id));
   return html`<form onSubmit=${save}>
     <${Field} label="Idea"><input value=${f.title} maxlength="200" placeholder="What should be done some day" onInput=${typed("title")} /><//>
     <${Field} label="Description"><textarea rows="3" maxlength="5000" value=${f.about} placeholder="What a routine needs to know to do it" onInput=${typed("about")}></textarea><//>
     <${Field} label="For"><select value=${f.routineId} onChange=${typed("routineId")}><option value="">Any routine it fits</option>${f.routineId && !choices.some((r) => r.id === f.routineId) && html`<option value=${f.routineId}>A routine that's gone</option>`}${choices.map((r) => html`<option key=${r.id} value=${r.id}>${r.name}</option>`)}</select><//>
+    ${(others.length > 0 || f.needs.length > 0) && html`<${Field} label="Needs these ideas first" hint="Until they're done, no routine can take this one, and it waits if it's queued."><select value="" disabled=${!others.length} onChange=${(e) => e.target.value && setF({ ...f, needs: [...f.needs, Number(e.target.value)] })}><option value="">Add an idea</option>${others.map((i) => html`<option key=${i.id} value=${i.id}>${i.id}, ${i.title}</option>`)}</select><//>`}
+    ${f.needs.length > 0 && html`<ul class="small needs">${neededBy({ needs: JSON.stringify(f.needs) }, ideas).map((i) => html`<li key=${i.id}>${i.id}, ${i.title} <button type="button" class="link" aria-label=${`Remove idea ${i.id}`} onClick=${() => setF({ ...f, needs: f.needs.filter((n) => n !== i.id) })}>Remove</button></li>`)}</ul>`}
     <${Field} label="Difficulty for an agent" hint="Automatic goes by this when a routine is started for the idea. Small tasks can go to Antigravity first, and large ones stay with Claude or Codex while those can work. Your rating goes before an agent's."><select value=${f.level} onChange=${typed("level")}><option value="">Not rated</option>${Object.entries(DIFFICULTIES).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}</select><//>
     ${f.level && html`<${Field} label="Why (optional)"><input value=${f.why} maxlength="300" onInput=${typed("why")} /><//>`}
     ${was?.raised && html`<${Check} checked=${picked} set=${setPicked} label="Use this rating as it is" hint=${`A run found it harder since, so it counts as ${was.raised.level} until you say otherwise.`} />`}
@@ -584,11 +599,11 @@ function IdeaWork({ idea: { status, queuedAt, work }, blind }) {
   const because = !blind && why ? ` ${why}` : "";
   if (run && active(run)) return status === "open" && html`<div class="small">${run.wait ? html`The run for it by ${name} ${waitWords(run.wait)}.` : html`${name} has started on it.`} ${link}</div>`;
   if (status === "taken") return run && html`<div class="small">That run is over, and it didn't hand this in. To start it again, press Take it back first.</div>`;
-  return html`<div class="small">${queuedAt ? html`Queued for ${name}, ${place === 1 ? "next in line" : `number ${place} in line`}.${because || " It starts in a moment."}` : html`Goes to ${name}.${because}`}</div>
+  return html`<div class="small">${queuedAt ? html`Queued for ${name}${!place ? "" : place === 1 ? ", next in line" : `, number ${place} in line`}.${because || " It starts in a moment."}` : html`Goes to ${name}.${because}`}</div>
     ${run && html`<div class="small">Its last run ended without finishing it (${STATUS[run.status].toLowerCase()}). ${link}</div>`}`;
 }
 
-function IdeaCard({ idea, routines, first, last }) {
+function IdeaCard({ idea, ideas, routines, first, last }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const { work } = idea;
@@ -615,12 +630,13 @@ function IdeaCard({ idea, routines, first, last }) {
   const blind = !!doer && !doer.problems.length && !seesBoard(doer);
   const [label, tone] = open && active(work.run ?? {}) ? [STATUS[work.run.status], work.run.status === "running" ? "running" : "waiting"] : open && idea.queuedAt ? ["Queued", "waiting"] : IDEA[idea.status];
   const past = idea.status === "done" || idea.status === "dropped";
-  if (editing) return html`<div class="card"><${IdeaForm} idea=${idea} routines=${routines} close=${() => setEditing(false)} /></div>`;
+  if (editing) return html`<div class="card"><${IdeaForm} idea=${idea} ideas=${ideas} routines=${routines} close=${() => setEditing(false)} /></div>`;
   return html`<div class="card ${idea.status === "suggested" ? "approval" : ""}">
     <div class="item"><div>
       <div class="title">${idea.title}</div>
-      <div class="small soft">${idea.byName ? html`Suggested by <a href="#/runs/${idea.byRun}">${idea.byName}</a>` : "Added by you"}, ${when(idea.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}${idea.routineId ? `. Only for ${target?.name ?? "a routine that's gone"}` : ""}</div>
+      <div class="small soft">Idea ${idea.id}. ${idea.byName ? html`Suggested by <a href="#/runs/${idea.byRun}">${idea.byName}</a>` : "Added by you"}, ${when(idea.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}${idea.routineId ? `. Only for ${target?.name ?? "a routine that's gone"}` : ""}</div>
       ${idea.runId && (idea.status === "taken" || idea.status === "done") && html`<div class="small">${idea.status === "done" ? "Done by" : "Taken by"} ${idea.takenName}. <a href="#/runs/${idea.runId}">See the run</a></div>`}
+      ${!past && html`<${Needs} idea=${idea} ideas=${ideas} />`}
       ${work && html`<${IdeaWork} idea=${idea} blind=${blind} />`}
       <${Difficulty} rating=${idea.rating} />
     </div><span class="status ${tone}">${label}</span></div>
@@ -678,9 +694,9 @@ function Ideas({ state: { routines } }) {
   const gone = (b?.ideas ?? []).filter((i) => i.status === "dropped").length;
   return html`<${Head} title="Ideas"><button class="main" onClick=${() => setAdding(true)}>New idea</button><//>
     <p class="soft">Things that a routine could do some day. A routine that sees this board can take an idea that fits its task, and no two can take the same one. What routines suggest waits for your approval first.</p>
-    <p class="soft"><b>Start</b> has an idea done now. <b>Queue</b> has it start by itself once its routine is free. Open ideas are in your order, and queued ones start in that order too.</p>
+    <p class="soft"><b>Start</b> has an idea done now. <b>Queue</b> has it start by itself once its routine is free. Open ideas are in your order, and queued ones start in that order too. If one needs another idea first, set that under <b>Edit</b>, and it waits.</p>
     ${!routines.some(seesBoard) && html`<div class="note">No routine sees this board yet. Edit a routine and turn on <b>Ideas board</b> to let it take ideas.</div>`}
-    ${adding && html`<${Modal} title="New idea" close=${() => setAdding(false)}><${IdeaForm} routines=${routines} close=${() => setAdding(false)} /><//>`}
+    ${adding && html`<${Modal} title="New idea" close=${() => setAdding(false)}><${IdeaForm} ideas=${b?.ideas} routines=${routines} close=${() => setAdding(false)} /><//>`}
     ${b?.others && html`<${OthersWork} others=${b.others} />`}
     ${!b ? html`<${Missing} error=${error} />` : html`<div class="find">
       <input type="search" aria-label="Find an idea" placeholder="Find an idea" value=${find} onInput=${(e) => setFind(e.target.value)} />
@@ -692,7 +708,7 @@ function Ideas({ state: { routines } }) {
       const some = all[status] ? ideas : ideas.slice(0, 10);
       const part = !!(find || routine || level); // moving past ideas that aren't shown would look as if nothing happened
       return html`<section class="column" key=${status}><h2>${title} <span class="n">${ideas.length}</span></h2>
-        ${some.map((i) => html`<${IdeaCard} key=${i.id} idea=${i} routines=${routines} first=${part || i === ideas[0]} last=${part || i === ideas.at(-1)} />`)}
+        ${some.map((i) => html`<${IdeaCard} key=${i.id} idea=${i} ideas=${b.ideas} routines=${routines} first=${part || i === ideas[0]} last=${part || i === ideas.at(-1)} />`)}
         ${!ideas.length && html`<p class="small soft">Nothing here.</p>`}
         ${some.length < ideas.length && html`<button onClick=${() => setAll({ ...all, [status]: true })}>Show all ${ideas.length}</button>`}</section>`;
     })}</div>`}`;
@@ -1033,7 +1049,7 @@ function RoutineForm({ id, initial, state, draft, before }) {
         <${Check} checked=${f.onGitHub} set=${(onGitHub) => set({ onGitHub })} label="When something new happens on GitHub" hint=${state.github.hasToken ? "Nightshift looks every 5 minutes. The routine gets the issue, the changes in the pull request or the end of the build's log." : "Without a token it only sees public repositories, every 20 minutes, and no build logs. You can enter one under Settings."} />
         ${f.onGitHub && html`<div class="cols">
           <${Field} label="Repository"><input class="mono" value=${f.github.repo} placeholder="owner/name" onInput=${(e) => github({ repo: e.target.value })} /><//>
-          <${Field} label="From whom" hint="What strangers write can try to mislead a routine."><select value=${f.github.from} onChange=${(e) => github({ from: e.target.value })}><option value="members">Only people who work on it</option><option value="named">Also people I name</option><option value="anyone">Anyone</option></select><//>
+          <${Field} label="From whom" hint=${state.github.trust ? "Of these, only people you trust under Settings, GitHub, and yourself." : "What strangers write can try to mislead a routine."}><select value=${f.github.from} onChange=${(e) => github({ from: e.target.value })}><option value="members">Only people who work on it</option><option value="named">Also people I name</option><option value="anyone">Anyone</option></select><//>
           ${f.github.from === "named" && html`<${Field} label="GitHub accounts" hint="Their usernames, with commas between them. If someone gives up their name, another person can take it."><input class="mono" value=${f.people} placeholder="octocat, hubot" onInput=${(e) => set({ people: e.target.value })} /><//>`}
         </div>
         <div class="row small" style=${{ margin: "0 0 14px 24px" }}>${[["issues", "New issues"], ["pulls", "New pull requests"], ["updates", "New commits, comments and reviews on open pull requests"], ["failures", "Failed builds"]].map(([key, label]) => html`<label><input type="checkbox" checked=${f.github.events.includes(key)} onChange=${(e) => github({ events: e.target.checked ? [...f.github.events, key] : f.github.events.filter((x) => x !== key) })} /> ${label}</label>`)}</div>
@@ -1165,14 +1181,13 @@ function Runs({ state, day, routineId }) {
   if (fresh) last.current = fresh;
   const found = last.current; // keeps the old rows until the new ones are there
   const names = [...new Map([...state.runs.map((r) => [r.routineId, r.routineName]), ...state.routines.map((r) => [r.id, r.name])])].sort((a, b) => a[1].localeCompare(b[1]));
-  const today = state.runs.filter((r) => r.createdAt >= midnight);
   const tile = (n, label, tone, change) => html`<button class="card tile" onClick=${() => set({ kind: "", since: "", ...change })}><b class=${n ? `status ${tone}` : "soft"}>${n}</b><span class="small soft">${label}</span></button>`;
   return html`<${Head} title="Runs" />
     <div class="tiles">
       ${tile(state.runs.filter((r) => r.status === "running").length, "Running now", "running", { kind: "working" })}
       ${tile(state.waits.length, "Waiting", "waiting", { kind: "working" })}
-      ${tile(today.filter((r) => r.status === "succeeded").length, "Finished today", "succeeded", { kind: "finished", since: "today" })}
-      ${tile(today.filter((r) => ["failed", "limit", "interrupted"].includes(r.status)).length, "Didn't finish today", "failed", { kind: "trouble", since: "today" })}
+      ${tile(state.runsToday.finished, "Finished today", "succeeded", { kind: "finished", since: "today" })}
+      ${tile(state.runsToday.trouble, "Didn't finish today", "failed", { kind: "trouble", since: "today" })}
     </div>
     <${Waits} waits=${state.waits} />
     <div class="find">
@@ -1625,7 +1640,51 @@ function GitHubSettings({ github }) {
   return html`<h2>GitHub</h2>
     <p class="small">Nightshift uses your token for GitHub triggers and, if enabled, repository management. Make a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">fine-grained token</a> for the repositories you need. Give it read access for triggers and the permissions needed for any management operations you want. Routines never get to see it.${github.login ? ` Now used: the token of ${github.login}.` : ""}</p>
     <${Token} label="GitHub token" path="/github/token" has=${github.hasToken} />
-    <${Check} checked=${github.management} set=${(on) => act("PUT", "/github/management", { on })} label="Allow routines to manage GitHub repositories" hint="Each routine needs its own repository grant." />`;
+    <${Check} checked=${github.management} set=${(on) => act("PUT", "/github/management", { on })} label="Allow routines to manage GitHub repositories" hint="Each routine needs its own repository grant." />
+    <${GitHubPeople} on=${github.trust} hasToken=${github.hasToken} />`;
+}
+
+/** Whose words on GitHub an AI may read, for each repository. */
+function GitHubPeople({ on, hasToken }) {
+  const [repos, setRepos] = useState(null);
+  const [names, setNames] = useState({});
+  const [extra, setExtra] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    const r = await act("GET", "/github/people");
+    if (r) setRepos(r.repos);
+  };
+  useEffect(() => void load(), []);
+  const change = async (repo, person, to) => {
+    const r = await act("PUT", "/github/people", { repo, ...person, to });
+    await load();
+    return r;
+  };
+  const trust = async (repo, name) => {
+    setBusy(true);
+    const a = await act("GET", `/github/account/${encodeURIComponent(name.trim().replace(/^@/, ""))}`);
+    if (a && confirm(`Trust ${a.login}${a.bot ? ", which isn't a person's account" : ""}${a.since ? `, on GitHub since ${new Date(a.since).toLocaleDateString()}` : ""}? Your routines can then read what they write in ${repo}. It allows nothing else.`) && (await change(repo, { login: a.login, id: a.id }, "trust"))) {
+      setNames((n) => ({ ...n, [repo]: "" }));
+      toast(`${a.login} is trusted in ${repo}.`);
+    }
+    setBusy(false);
+  };
+  const turn = async (to) => (to || confirm("Let routines read what anyone writes on GitHub? Strangers can use that to try to mislead them.")) && act("PUT", "/github/trust", { on: to });
+  const link = (login) => html`<a href="https://github.com/${login.replace(/\[bot\]$/, "")}" target="_blank" rel="noreferrer">${login}</a>`;
+  const all = repos && [...repos, ...(/^[\w-]+\/[\w.-]+$/.test(extra.trim()) && !repos.some((r) => r.repo.toLowerCase() === extra.trim().toLowerCase()) ? [{ repo: extra.trim(), people: [], suggested: [] }] : [])];
+  return html`<h3>People your routines may read</h3>
+    <p class="small">What people write on GitHub can try to mislead an AI. With this on, Nightshift leaves out everything from people you haven't trusted before a routine sees it: issues, pull requests, comments, reviews, file names, commits and build logs. Your own account always counts.</p>
+    ${on === null && html`<div class="note">This isn't on yet, because your routines read GitHub already. Trust the people you work with first, then turn it on.</div>`}
+    <${Check} checked=${on === true} set=${turn} label="Only let routines read people I trust" hint="A trusted person can still pass on something harmful, so give these routines few permissions." />
+    <p class="small"><b>What this doesn't cover:</b> a routine that may open github.com, use the browser or run <code>git</code> or <code>gh</code> can still read everyone there.</p>
+    ${on && !hasToken && html`<div class="note bad">Without a token Nightshift can't check who edited a text, so routines don't start on GitHub news. Save one above.</div>`}
+    ${all?.map(({ repo, people, suggested }) => html`<div class="card" key=${repo}><b>${repo}</b>
+      ${!people.length && html`<p class="small soft">Nobody is trusted here yet.</p>`}
+      ${people.map((p) => html`<div class="item" key=${p.id}><div>${link(p.login)}</div><button aria-label="Remove ${p.login}" onClick=${() => change(repo, { login: p.login, id: p.id }, "remove")}>Remove</button></div>`)}
+      ${suggested.length > 0 && html`<p class="small" style=${{ margin: "12px 0 4px" }}><b>Suggested people</b><br /><span class="soft">They aren't trusted until you say so.</span></p>
+        ${suggested.map((p) => html`<div class="item" key=${p.login}><div>${link(p.login)}<div class="small soft">${p.did}</div></div><div class="row"><button disabled=${busy} aria-label="Trust ${p.login}" onClick=${() => trust(repo, p.login)}>Trust</button><button aria-label="Ignore ${p.login}" onClick=${() => change(repo, { login: p.login }, "ignore")}>Ignore</button></div></div>`)}`}
+      <div class="row" style=${{ marginTop: "12px" }}><input class="mono" style=${{ flex: "1 1 160px", width: "auto", minWidth: 0 }} aria-label="GitHub name to trust in ${repo}" placeholder="GitHub name" autocomplete="off" value=${names[repo] ?? ""} onInput=${(e) => setNames({ ...names, [repo]: e.target.value })} /><button disabled=${busy || !names[repo]?.trim()} onClick=${() => trust(repo, names[repo])}>Add</button></div></div>`)}
+    ${repos && html`<${Field} label="Another repository" hint="Repositories that your routines use are listed by themselves."><input class="mono" value=${extra} placeholder="owner/repository" autocomplete="off" onInput=${(e) => setExtra(e.target.value)} /><//>`}`;
 }
 
 function DeviceSettings({ network }) {
@@ -1689,7 +1748,7 @@ function GeminiAccount({ g }) {
 const SETTINGS = [
   ["general", "General", [["about", "About you", "what every routine should know role projects"], ["brief", "Morning brief", "inbox time days weekdays"], ["pc", "On this PC", "startup start windows start menu notification check quit version"]]],
   ["providers", "AI providers", [["work", "Who does the work", "provider automatic default"], ["claude", "Claude", "anthropic sign in model runs at the same time tokens per day limit plan"], ["codex", "Codex", "openai chatgpt sign in model plan"], ["antigravity", "Antigravity", "google sign in model plan agy"], ["gemini", "Gemini", "google api key paid model"]]],
-  ["connections", "Connections", [["discord", "Discord", "bot token server channel chat log overview board away phone"], ["github", "GitHub", "token repositories management pull requests issues"], ["apps", "Claude apps on this PC", "desktop claude code extension skill control"]]],
+  ["connections", "Connections", [["discord", "Discord", "bot token server channel chat log overview board away phone"], ["github", "GitHub", "token repositories management pull requests issues trusted people comments trust"], ["apps", "Claude apps on this PC", "desktop claude code extension skill control"]]],
   ["devices", "Devices", [["devices", "Other devices", "network address port linux server ssh pm2 watch windows pc firewall"]]],
   ["updates", "Updates", [["updates", "Updates", "source folder install version github releases repository fix check for updates now"]]],
 ];

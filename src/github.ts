@@ -1,6 +1,7 @@
 // Starts routines when something new happens in a GitHub repository. GitHub can't reach this PC, so
 // Nightshift asks it every few minutes. It only reads.
 import { GitHubPosts, marked } from "./github-posts.ts";
+import { Reader, trustIsOn } from "./github-trust.ts";
 import type { Secrets } from "./secrets.ts";
 import type { Db } from "./store/db.ts";
 import type { GitHubTrigger } from "./types.ts";
@@ -65,6 +66,14 @@ interface Me {
 
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n[cut short]` : text);
 
+/** Only what trusted people wrote, if the user wants that. Without a list, everything stays as it came. */
+interface Filter {
+  reader: Reader | null;
+  /** Leaves out what someone else may have changed last. */
+  clean(all: any[]): Promise<any[]>;
+}
+const NOT_SHOWN = "(left out, because someone who isn't trusted may have changed it)";
+
 export class GitHub {
   readonly #db: Db;
   readonly #secrets: Secrets;
@@ -88,11 +97,11 @@ export class GitHub {
   }
 
   /** Only reads. Throws with what to tell the user. */
-  async ask(path: string, accept = "application/vnd.github+json"): Promise<Response> {
+  async ask(path: string, accept = "application/vnd.github+json", query?: object): Promise<Response> {
     const token = this.#secrets.get("github");
     let response: Response;
     try {
-      response = await fetch(`${this.#base}${path}`, { headers: { accept, "user-agent": "personal-automation", "x-github-api-version": "2022-11-28", ...(token && { authorization: `Bearer ${token}` }) }, signal: AbortSignal.timeout(30_000) });
+      response = await fetch(`${this.#base}${path}`, { ...(query && { method: "POST", body: JSON.stringify(query) }), headers: { accept, "user-agent": "personal-automation", "x-github-api-version": "2022-11-28", ...(token && { authorization: `Bearer ${token}` }) }, signal: AbortSignal.timeout(30_000) });
     } catch {
       throw new Error("GitHub can't be reached right now.");
     }
@@ -125,6 +134,16 @@ export class GitHub {
     return this.#me.id;
   }
 
+  /** An account by its name, for the user to trust. */
+  async account(login: string): Promise<{ id: number; login: string; since: number; bot: boolean }> {
+    const response = await this.ask(`/users/${encodeURIComponent(login)}`).catch((e: Error) => {
+      throw /doesn't know/.test(e.message) ? new Error(`GitHub has no account called ${login}.`) : e;
+    });
+    const found = (await response.json()) as { id?: unknown; login?: unknown; created_at?: unknown; type?: unknown };
+    if (typeof found.id !== "number" || typeof found.login !== "string") throw new Error("GitHub didn't say whose account this is.");
+    return { id: found.id, login: found.login, since: Date.parse(String(found.created_at)) || 0, bot: found.type !== "User" };
+  }
+
   /** The newest of a list that GitHub only gives oldest first: its first page, and the last two if there are more. */
   async newest(path: string): Promise<any[]> {
     const first = await this.ask(`${path}&per_page=100`);
@@ -134,13 +153,28 @@ export class GitHub {
     return pages.flat();
   }
 
-  #diff = async (repo: string, pull: number) => clip(await (await this.ask(`${repo}/pulls/${pull}`, "application/vnd.github.diff")).text(), 12_000);
+  /** What sorts out who wrote what in a repository, or null if the user lets routines read everyone. */
+  async reader(repo: string): Promise<Reader | null> {
+    if (!trustIsOn(this.#db)) return null;
+    if (!this.hasToken) throw new Error("Only what trusted people write may reach a routine, and without a token Nightshift can't check who edited it. Enter one under Settings, GitHub.");
+    const reader = new Reader(this.#db, repo, {
+      get: async (path) => (await this.ask(path)).json(), query: async (body) => (await this.ask("/graphql", undefined, body)).json(), me: () => this.whose(),
+    });
+    await reader.start();
+    return reader;
+  }
+
+  async #diff(repo: string, pull: number, { reader }: Filter): Promise<string> {
+    const read = async () => clip(await (await this.ask(`${repo}/pulls/${pull}`, "application/vnd.github.diff")).text(), 12_000);
+    const found = reader ? await reader.changes(pull, read) : await read();
+    return typeof found === "string" ? found : found.leftOut;
+  }
 
   /**
    * What's new on open pull requests. A pull request's own time changes with every commit, comment and review, so
    * the list that it has to ask for anyway says which ones to look at.
    */
-  async #follow(t: GitHubTrigger, open: any[], saved: State | null, now: number, welcome: (x: any) => boolean): Promise<Following> {
+  async #follow(t: GitHubTrigger, open: any[], saved: State | null, now: number, welcome: (x: any) => boolean, filter: Filter): Promise<Following> {
     const repo = `/repos/${t.repo}`;
     const items: Item[] = [];
     const pulls: Record<string, Followed> = {};
@@ -173,11 +207,14 @@ export class GitHub {
       const was = pulls[p.number];
       const head = String(p.head?.sha ?? "");
       const since = new Date(was.at).toISOString();
-      const [comments, inline, reviews] = await Promise.all([
+      const found = await Promise.all([
         this.newest(`${repo}/issues/${p.number}/comments?since=${since}`), this.newest(`${repo}/pulls/${p.number}/comments?since=${since}`), this.newest(`${repo}/pulls/${p.number}/reviews?`),
       ]);
+      const [comments, inline, reviews] = await Promise.all(found.map((all) => filter.clean(all.filter((x) => welcome({ ...x, number: p.number })))));
+      // A file's name is part of the change, and others may have had a hand in that.
+      const named = !filter.reader || !inline.length || (await filter.reader.changes(p.number, async () => null)) === null;
       for (const c of comments) written(p, `c${c.id}`, c, c.created_at, "New comment");
-      for (const c of inline) written(p, `l${c.id}`, c, c.created_at, `New comment in ${c.path}${c.line ? `, line ${c.line},` : ""}`);
+      for (const c of inline) written(p, `l${c.id}`, c, c.created_at, `New comment in ${named ? c.path : "a file"}${c.line ? `, line ${c.line},` : ""}`);
       for (const r of reviews) {
         // Comments in the code come with a review that says nothing itself. One that isn't sent yet has no time.
         if (!r.submitted_at || (r.state === "COMMENTED" && !r.body)) continue;
@@ -186,7 +223,7 @@ export class GitHub {
       if (was.head !== head) {
         items.push({
           key: `h${p.number}:${head}`, at: Date.parse(p.updated_at), pull: p.number, line: `New commits on pull request #${p.number} by ${p.user?.login}, now at ${head}: ${p.title} (${p.html_url})`,
-          detail: async () => `All its changes as they are now:\n\n${await this.#diff(repo, p.number)}`,
+          detail: async () => `All its changes as they are now:\n\n${await this.#diff(repo, p.number, filter)}`,
         });
       }
       pulls[p.number] = { ...was, updated: p.updated_at, head, at: Math.max(was.at, Date.parse(p.updated_at) - OVERLAP) };
@@ -206,11 +243,19 @@ export class GitHub {
     };
     const named = (t.people ?? []).map((p) => p.toLowerCase());
     const isNamed = (user: any) => named.includes(String(user?.login ?? "").toLowerCase());
-    const welcome = (x: any) => t.from === "anyone" || MEMBERS.includes(x.author_association) || isNamed(x.user);
+    const reader = await this.reader(t.repo);
+    const filter: Filter = { reader, clean: async (all) => (reader && all.length ? reader.untouched(all) : all) };
+    const did = (x: any) => (x.pull_request_url || x.issue_url || x.submitted_at ? `wrote on #${x.number}` : `opened ${x.head || x.pull_request ? "pull request" : "issue"} #${x.number}`);
+    const welcome = (x: any) => (!reader || reader.welcomes(x.user, did(x))) && (t.from === "anyone" || MEMBERS.includes(x.author_association) || isNamed(x.user) || !!reader?.isNamed(x.user, named));
+    /** What it hasn't seen yet. Only that is worth a question about who edited it. */
+    const isNew = (key: string, time: string) => !!saved && !saved.seen.includes(key) && Date.parse(time) >= saved.since;
     let following: Following | undefined;
     if (t.events.includes("issues")) {
-      for (const i of await list(`${repo}/issues?state=open&sort=created&direction=desc&per_page=50`)) {
-        if (i.pull_request || !welcome(i)) continue;
+      const open = (await list(`${repo}/issues?state=open&sort=created&direction=desc&per_page=50`) as any[]).filter((i) => !i.pull_request && welcome(i));
+      const fresh = open.filter((i) => isNew(`i${i.number}`, i.created_at));
+      const clean = await filter.clean(fresh);
+      for (const i of open) {
+        if (fresh.includes(i) && !clean.includes(i)) continue;
         items.push({ key: `i${i.number}`, at: Date.parse(i.created_at), line: `New issue #${i.number} by ${i.user?.login}: ${i.title} (${i.html_url})`, detail: async () => clip(i.body ?? "It has no text.", 6_000) });
       }
     }
@@ -220,18 +265,35 @@ export class GitHub {
       const all: any[] = await list(`${repo}/pulls?state=open&sort=${follows ? "updated" : "created"}&direction=desc&per_page=${follows ? 100 : 50}`);
       const me = t.skipOwn ? await this.whose() : null;
       const open = all.filter((p) => welcome(p) && (me === null || p.user?.id !== me));
+      if (reader) {
+        const fresh = open.filter((p) => isNew(`p${p.number}`, p.created_at) || (follows && !!saved && saved.pulls?.[p.number]?.updated !== p.updated_at));
+        const clean = await filter.clean(fresh);
+        for (const p of fresh) if (!clean.includes(p)) p.title = p.body = NOT_SHOWN;
+        for (const p of open) if (!reader.trusts(p.head?.user)) p.head = { sha: p.head?.sha, label: "a branch that isn't named here" };
+      }
       for (const p of t.events.includes("pulls") ? open : []) {
         items.push({
           key: `p${p.number}`, at: Date.parse(p.created_at), line: `New pull request #${p.number} by ${p.user?.login}, from ${p.head?.label} into ${p.base?.ref}: ${p.title} (${p.html_url})`,
-          detail: async () => `${clip(p.body ?? "It has no text.", 3_000)}\n\nIts changes:\n\n${await this.#diff(repo, p.number)}`,
+          detail: async () => `${clip(p.body ?? "It has no text.", 3_000)}\n\nIts changes:\n\n${await this.#diff(repo, p.number, filter)}`,
         });
       }
-      if (follows) following = await this.#follow(t, open, saved, now, welcome);
+      if (follows) following = await this.#follow(t, open, saved, now, welcome, filter);
     }
     if (t.events.includes("failures")) {
       for (const r of (await list(`${repo}/actions/runs?status=failure&per_page=30`)).workflow_runs ?? []) {
         // A run for someone's fork builds what a stranger wrote.
-        if (t.from !== "anyone" && !isNamed(r.head_repository?.owner) && r.head_repository?.full_name?.toLowerCase() !== r.repository?.full_name?.toLowerCase()) continue;
+        const own = r.head_repository?.full_name?.toLowerCase() === r.repository?.full_name?.toLowerCase();
+        const { owner } = r.head_repository ?? {};
+        if (t.from !== "anyone" && !isNamed(owner) && !reader?.isNamed(owner, named) && !own) continue;
+        if (reader && !own && !reader.trusts(owner)) continue;
+        if (reader && isNew(`r${r.id}:${r.run_attempt}`, r.updated_at)) {
+          // Its name, branch, commit and log come from whoever pushed it and started it.
+          const fine = reader.trusts(r.actor) && reader.trusts(r.triggering_actor) && reader.byTrusted(await (await this.ask(`${repo}/commits/${r.head_sha}`)).json());
+          if (!fine) {
+            items.push({ key: `r${r.id}:${r.run_attempt}`, at: Date.parse(r.updated_at), line: `A build failed (run ${Number(r.id)})`, detail: async () => "Its name, commit and log are left out, because someone who isn't trusted had a hand in it, or that can't be checked." });
+            continue;
+          }
+        }
         items.push({ key: `r${r.id}:${r.run_attempt}`, at: Date.parse(r.updated_at), line: `The build "${r.name}" failed on ${r.head_branch}, at the commit "${String(r.head_commit?.message ?? "").split("\n")[0]}" (${r.html_url})`, detail: () => this.#log(repo, r.id) });
       }
     }

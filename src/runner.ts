@@ -14,6 +14,7 @@ import { canResumeCodex, CODEX_MISSING, type CodexAccount, codexSignIn, findCode
 import { PROGRAM, type Paths, readFile } from "./config.ts";
 import { CONNECTIONS } from "./connections.ts";
 import { githubManagementAccess } from "./github-management.ts";
+import { GITHUB_QUESTION } from "./history.ts";
 import { aboutRole, standing } from "./role.ts";
 import { GitHubPosts } from "./github-posts.ts";
 import { CONTROL, type Controls } from "./control.ts";
@@ -22,7 +23,7 @@ import { Copies } from "./copies.ts";
 import type { ServerAccess } from "./guild.ts";
 import { checkRating, guess, inFull, inShort, ITSELF, levelOf, raise, readRating } from "./difficulty.ts";
 import { askRoutine } from "./ask.ts";
-import { decideIdea, type IdeaHands, IDEAS, ideaTask, ideaToStart, raiseIdea, runFor } from "./ideas.ts";
+import { decideIdea, type IdeaHands, IDEAS, ideaTask, ideaToStart, raiseIdea, runFor, waitsFor } from "./ideas.ts";
 import { aboutPictures, MOST_SHOWN, type Picture, type PictureData, Pictures } from "./pictures.ts";
 import { abilities, AGENT_TOOL, alwaysAllow, ATTACH_TOOL, BROWSER_OPEN, decide, decideBrowse, type Decision, everySite, FilePolicy, isInside, meaning, type Meaning, moveRules, ownTool, type PolicyContext, realPath } from "./policy.ts";
 import { agyApproval, claudeApproval, cliKey, codexApproval, probe, probeAgy, probeAgySearch, probeAgySubagents, probeCodex, probeCodexSubagents, probeSubagents } from "./probe.ts";
@@ -355,9 +356,14 @@ export class Runner extends EventEmitter<{ change: [] }> {
     return this.#d.db.ideas().filter((i) => i.status === "open" && i.queuedAt !== null);
   }
 
+  /** What's queued for a routine and doesn't wait for another idea, in your order. */
+  #ready(routineId: string | null): Idea[] {
+    return this.#queuedIdeas().filter((i) => this.#workerOf(i) === routineId && !waitsFor(this.#d.db, i));
+  }
+
   /** The idea that a routine does next, if it can do any. */
   #nextIdea(routineId: string): Idea | null {
-    const next = this.#queuedIdeas().find((i) => this.#workerOf(i) === routineId);
+    const [next] = this.#ready(routineId);
     return next && !this.#ideaTrouble(routineId) ? next : null;
   }
 
@@ -374,15 +380,15 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const trouble = unmade && idea.queuedAt === null ? null : this.#ideaTrouble(id);
     const busy = id ? this.#inProgress(id) : null;
     const wait = busy && this.waitOf(busy);
-    const why = trouble?.why ?? this.#ideasHeld() ?? (busy ? `${worker.name} is busy with another run${wait ? `, which ${wait.reason}` : ""}.` : idea.queuedAt !== null && this.updater?.busy ? "An update of Nightshift is being tested and installed." : null);
+    const why = trouble?.why ?? waitsFor(db, idea) ?? this.#ideasHeld() ?? (busy ? `${worker.name} is busy with another run${wait ? `, which ${wait.reason}` : ""}.` : idea.queuedAt !== null && this.updater?.busy ? "An update of Nightshift is being tested and installed." : null);
     const can = idea.status !== "open" || idea.queuedAt !== null || (last && !last.endedAt) || trouble?.never ? null : why ? "queue" : "start";
-    const place = idea.queuedAt === null ? null : this.#queuedIdeas().filter((i) => this.#workerOf(i) === id).findIndex((i) => i.id === idea.id) + 1;
+    const place = idea.queuedAt === null ? null : this.#ready(id).findIndex((i) => i.id === idea.id) + 1 || null;
     return { worker, can, why, place, run };
   }
 
   /**
-   * You start an idea from the board, or queue it for when its routine is free. If that one turns out to be busy, it's
-   * queued as well. Pressing it twice doesn't start it twice. Returns its run, or null if it's in the queue.
+   * You start an idea from the board, or queue it for when its routine is free. If that one turns out to be busy, or the
+   * idea needs another one first, it's queued as well. Pressing it twice doesn't start it twice. Returns its run, or null if it's in the queue.
    */
   startIdea(ideaId: number, now: boolean): Run | null {
     const { db } = this.#d;
@@ -393,7 +399,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const id = this.#workerOf(idea, true)!;
     const trouble = this.#ideaTrouble(id);
     if (trouble?.never) throw new ValidationError([trouble.why]);
-    if (now && !trouble && !this.#ideasHeld() && !this.#inProgress(id)) return this.#beginIdea(idea, id, "manual");
+    if (now && !trouble && !waitsFor(db, idea) && !this.#ideasHeld() && !this.#inProgress(id)) return this.#beginIdea(idea, id, "manual");
     db.queueIdea(idea.id, true);
     this.#pump();
     return runFor(db, db.idea(idea.id)!);
@@ -440,7 +446,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       for (const queued of this.#queuedIdeas()) {
         const idea = this.#d.db.idea(queued.id);
         const id = this.#workerOf(queued);
-        if (!idea || idea.queuedAt === null || !id || this.#inProgress(id) || this.#ideaTrouble(id) || runFor(this.#d.db, idea)) continue;
+        if (!idea || idea.queuedAt === null || !id || this.#inProgress(id) || this.#ideaTrouble(id) || waitsFor(this.#d.db, idea) || runFor(this.#d.db, idea)) continue;
         try {
           this.#beginIdea(idea, id, "idea");
         } catch (e) {
@@ -1166,6 +1172,9 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const given = difficulty === null && why === null ? null : checkRating(difficulty, why, run.routineName);
     if (idea !== null) {
       const about = ideaToStart(db, idea);
+      // Its run couldn't take the idea, so it would be for nothing.
+      const wait = about.status === "open" ? waitsFor(db, about) : null;
+      if (wait) throw new ValidationError([`Nothing can be started for idea ${idea} yet. ${wait}`]);
       const its = readRating(about.rating);
       if (!given || its?.by === null) return this.#ratingOfIdea(about);
       return { ...given, ...(its?.raised && { raised: its.raised }), idea };
@@ -1563,7 +1572,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       db.updateRun(run.id, { folder, model: model ?? "default" });
       const { connections } = routine;
-      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), confirm: (wants, reason, input) => confirm(reason, input, wants, "your GitHub repository"), standing: () => standing(db), takeIn: this.updater?.pulls?.hands({ runId: run.id, routineId: run.routineId }) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change"), hands: this.#ideaHands(run) } })).map((tool) => ({
+      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), trust: db, confirm: (wants, reason, input) => confirm(reason, input, wants, GITHUB_QUESTION), standing: () => standing(db), takeIn: this.updater?.pulls?.hands({ runId: run.id, routineId: run.routineId }) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change"), hands: this.#ideaHands(run) } })).map((tool) => ({
         ...tool,
         // They look at your own folder, so a path in the copy means the same one there.
         run: (args) => tool.run(copy && tool.name !== "github_request" ? Object.fromEntries(Object.entries(args ?? {}).map(([k, v]) => [k, typeof v === "string" && path.isAbsolute(v) && isInside(v, folder) ? path.join(real.folder, path.relative(folder, path.resolve(v))) : v])) : args),
@@ -1681,7 +1690,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         const allowed = await askUser(about, input, reason, wants);
         if (!allowed) {
           db.updateRun(run.id, { blocked: ++blocked });
-          log("blocked", `${reason.replace(/\.$/, "")}, and that wasn't approved`, JSON.stringify(input, null, 2));
+          log("blocked", `${reason.replace(/\.$/, "")}, and that wasn't approved`, about === GITHUB_QUESTION ? "" : JSON.stringify(input, null, 2)); // it's with the question
         }
         return allowed;
       };

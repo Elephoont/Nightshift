@@ -49,9 +49,30 @@ Nightshift SHALL save queued ideas and start them once their routine is free, on
 
 Nightshift SHALL save an order of open ideas that only the user changes, on the page or by asking an agent in a conversation. New, approved and reopened ideas go to the end. Editing and rating don't move an idea, and one that's given back keeps its place. Agents and Discord SHALL see open ideas in that order.
 
+### Requirement: Ideas that need others first
+
+An idea SHALL be able to need up to 10 other ideas. Until all of them are done, no routine can take it, no run starts for it, and its card and the agents' list name what it needs. Only the user sets this, on the page or by asking an agent in a conversation. A routine can include it in an idea that it suggests, which the user approves.
+
+#### Scenario: Started too early
+
+- **WHEN** the user starts or queues an idea that needs one that isn't done
+- **THEN** it stays in the queue, ideas and agents' starts behind it go first, and it starts by itself once the last one it needs is done
+
+#### Scenario: One it needs is dropped or deleted
+
+- **WHEN** an idea that another one needs is dropped
+- **THEN** the other one keeps waiting and says so
+- **WHEN** it's deleted
+- **THEN** it doesn't count any more
+
+#### Scenario: Going round in a circle
+
+- **WHEN** an idea would need itself, directly or through others
+- **THEN** Nightshift refuses that, and nothing changes
+
 ### Requirement: Plan the board in a conversation
 
-An agent with the ideas board SHALL be able to order, start, queue and unqueue open ideas, but only in a run that answers a message of the user in a conversation in the app or on Discord. Each change SHALL be noted in the run's log with the order or queue before and after.
+An agent with the ideas board SHALL be able to order, start, queue and unqueue open ideas and to set what an idea needs, but only in a run that answers a message of the user in a conversation in the app or on Discord. Each change SHALL be noted in the run's log with the order, queue or needs before and after.
 
 #### Scenario: A new order
 

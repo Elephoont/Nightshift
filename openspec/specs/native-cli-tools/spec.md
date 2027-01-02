@@ -43,7 +43,7 @@ When `cliTools` is `true` on a Claude run, `Grep`, `Glob`, and (when website rul
 
 ### Requirement: WebSearch follows website rules
 
-`WebSearch` SHALL only be offered when website rules do not refuse every site. An unfiltered search SHALL follow `otherSites`; a search with `allowed_domains` SHALL check each domain against the website rules; combining `allowed_domains` and `blocked_domains` SHALL be refused. The routine form SHALL state on its own line that search words go to Anthropic and that `WebSearch` follows website rules.
+`WebSearch` SHALL only be offered when website rules do not refuse every site. An unfiltered search SHALL follow `otherSites` and any stricter (`ask` or `refuse`) website rule not covered by plain domains in `blocked_domains` (upgrading `otherSites: "ask"` to refusal when a refused site is uncovered); a search with `allowed_domains` SHALL check each domain against the website rules and any overlapping stricter rule; open-ended wildcard rules such as `admin.*` SHALL NOT be treated as excluded by `blocked_domains`; combining `allowed_domains` and `blocked_domains` SHALL be refused. The routine form SHALL state on its own line that search words go to Anthropic and that `WebSearch` follows website rules.
 
 ### Requirement: Codex's web search only where every website is allowed
 

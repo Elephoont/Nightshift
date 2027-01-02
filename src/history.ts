@@ -53,13 +53,15 @@ export function pastRuns(history: History, days: number, now = Date.now(), activ
 }
 
 const PAGE = 30_000;
+/** What a question about a merge is about. It shows the user titles, names and files that strangers chose, and agents read these logs. */
+export const GITHUB_QUESTION = "your GitHub repository";
 
 /** Everything that was logged about a run, a page at a time. */
 export function fullRunLog(history: History, id: string, page: number): string {
   const run = history.run(id);
   if (!run) throw new ValidationError([`There's no run "${id}". Take the id from past_runs.`]);
   const facts = [`${run.routineName}, ${when(run.createdAt)}, ${run.status}, started by: ${run.trigger}, model ${run.model}`, run.error && `Error: ${run.error}`, run.summary && `Report:\n${run.summary}`];
-  const events = history.events(id).map((e) => `${new Date(e.at).toLocaleTimeString("en-GB")} ${e.kind}${e.agent ? ` by the subagent "${e.agent}"` : ""}: ${e.text}${e.detail ? `\n${e.detail}` : ""}`);
+  const events = history.events(id).map((e) => `${new Date(e.at).toLocaleTimeString("en-GB")} ${e.kind}${e.agent ? ` by the subagent "${e.agent}"` : ""}: ${e.text}${!e.detail ? "" : e.kind === "asked" && e.text.startsWith(`Asked you about ${GITHUB_QUESTION}:`) ? "\n(Only the user sees what this was about, because other people wrote some of it.)" : `\n${e.detail}`}`);
   const all = [...facts.filter(Boolean), ...(events.length ? events : ["The log itself is gone. Logs are deleted after 90 days."])].join("\n\n");
   const pages = Math.ceil(all.length / PAGE);
   if (page > pages) throw new ValidationError([`It only has ${pages} page${pages === 1 ? "" : "s"}.`]);

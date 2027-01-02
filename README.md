@@ -289,7 +289,11 @@ The **Ideas** page is a board of things that a routine could do some day. Add on
   - **The card shows how far it is:** its place in the queue, what it waits for, the run that's at work, or how that run ended. If a run ends without finishing the idea, it isn't started again by itself. If the routine had taken the idea, press **Take it back** first to start it again.
   - **An idea never gets two runs at once,** also if you press twice or have two pages open. What you queued goes before what another agent wants to start that routine for. A routine that doesn't see the board can't be started for an idea.
 - **The order is yours.** Move open ideas with **↑**, **↓** and **To the top**. New ones go to the end. Routines and `ideas` on Discord show them in that order too.
-- **You can also just say it,** in a [chat](#chat) or a conversation on Discord: *do 13 first, then 10, and queue 22*. The agent can order, start and queue ideas and take them out of the queue, and the board shows it at once. The run's log has the order before and after.
+- **An idea can need others first.** Press **Edit** and pick them under **Needs these ideas first**. Its card then lists them, with how far each one is, and theirs say which ideas wait for them.
+  - **Until they're all done,** no routine can take it. If you press **Start** or **Queue**, it waits in the queue, others go past it, and it starts by itself once the last one is done.
+  - **If you drop one it needs,** it keeps waiting and says so. Open that one again, or change what this one needs. An idea that you delete doesn't count any more, so a queued idea that only waited for that one can start.
+  - **Ideas can't wait for each other.** Nightshift refuses that, also through a third one. An idea can need up to 10 others.
+- **You can also just say it,** in a [chat](#chat) or a conversation on Discord: *do 13 first, then 10, and queue 22*, or *6 needs 5*. The number is on each card. The agent can order, start and queue ideas, take them out of the queue and set what they need, and the board shows it at once. The run's log has what it was before and after.
   - **Only in a conversation with you.** Scheduled runs, runs that another agent started, subagents and replies to a routine's report can't do it.
   - **Starting and queueing** needs a routine that may start the one that gets the idea, or that controls Nightshift, as **Ask Claude** does from the start. Suggested ideas still need your approval first.
 - **Routines with the connection Ideas board** see it, and can take an open idea that fits their task when a run has room for it. They still only do what their rules allow. **Ask Claude** has the connection from the start. For other routines you turn it on.
@@ -307,7 +311,7 @@ On [the main Nightshift](#what-this-nightshift-is-for), with **Allow routines to
 
 - **Nightshift reads it itself** every 15 minutes, so no routine needs access to GitHub for it. If GitHub can't be reached, the last list stays, with the time it's from.
 - **Routines get the list with the board,** and again when they take an idea. They're told not to start the same thing. They judge that themselves, so nothing is blocked.
-- **Titles are written by strangers.** Each one is cut to a single short line and marked as information for the routine. Nothing else they wrote is passed on. The list has at most 20 pull requests and 20 issues, and 5 of each from one account.
+- **Titles are written by strangers.** Each one is cut to a single short line and marked as information for the routine. Nothing else they wrote is passed on. If you [only let routines read people you trust](#choose-whose-words-routines-may-read), routines just get the numbers of what others have open. You still see all of it. The list has at most 20 pull requests and 20 issues, and 5 of each from one account.
 - **Waits for you** is on a pull request that has waited for an answer for over 24 hours. Your inbox says so too, once for each commit.
   - **It waits** from the first commit or comment of its author that came after the last comment or review from your GitHub account. If you've never answered, it waits from when it was opened.
   - **These don't count as waiting:** a draft, one that waits for its author, and one that's in line or in the source already.
@@ -371,7 +375,7 @@ Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/s
 **Pictures, both ways.** Attach up to 5 PNG, JPEG or WebP pictures to what you write, also without words. This works in the channel for chatting, in its threads and in direct messages: with a question, a reply to a report, an answer, or a note after `run`.
 
 - Each can have 3.7 MB, because Discord's pictures aren't made smaller first. If one can't go along, your words still do. The bot says which one and why, and the agent only gets a link to it. Other files are always links.
-- Pictures that an agent attaches come right after its answer or report, each with its description and without a sound. They only go where the report goes. The log and the overview just say how many there are.
+- Pictures that an agent attaches come right after its answer, report or failure message, each with its description and without a sound. They only go where the report goes. The log and the overview just say how many there are.
 - If Discord doesn't take one, the bot says so, and you find it in Nightshift.
 - In a server, the bot has to be allowed to attach files. An administrator is.
 
@@ -393,7 +397,28 @@ Without a token, Nightshift looks at public repositories every 20 minutes. With 
 
 Nightshift uses this token to look for news and, if you turn that on, to [let routines manage a repository](#let-a-routine-manage-a-repository). It isn't passed on to Git or GitHub CLI, so a routine that pushes commits needs Git to be signed in on this PC.
 
-A routine that starts on news only gets what people who work on the repository write. Under **From whom** you can also choose **Also people I name**, for friends who send pull requests from a fork, or **Anyone**. What others write can try to mislead a routine, so give such a routine few permissions.
+A routine that starts on news only gets what people who work on the repository write. Under **From whom** you can also choose **Also people I name**, for friends who send pull requests from a fork, or **Anyone**. What others write can try to mislead a routine, so give such a routine few permissions. [Your list of trusted people](#choose-whose-words-routines-may-read) narrows this further.
+
+### Choose whose words routines may read
+
+What people write on GitHub can try to mislead an AI. With **Only let routines read people I trust** turned on, under **Settings**, **Connections**, **GitHub**, Nightshift leaves out everything from others before a routine sees it.
+
+A new installation starts with this on. If your routines read GitHub already, nothing changes until you turn it on, and your inbox asks you once. Trust the people you work with first. It needs a token, because without one Nightshift can't check who edited a text. Until you save one, routines don't start on GitHub news.
+
+- **There's one list for each repository.** Your own account always counts. Add someone by name, or press **Trust** under **Suggested people**. Those are people you named in a routine, have something open there, or whose text was left out. They aren't trusted until you say so, and **Ignore** hides them. Bots aren't suggested, but you can add one by name, such as `dependabot[bot]`.
+- **The account counts, not its name.** If someone gives up their name and another person takes it, that person isn't trusted.
+- **Only you can change the list,** on this page. No routine has a tool for it. Taking someone off counts from the next request on, also for runs at work. What a run has read already stays in its conversation and its log.
+- **What's left out:** titles, descriptions, comments, reviews, branch and file names, changes, and the names and logs of builds. The routine only learns how many there are, the numbers of issues and pull requests, and facts such as whether one is open.
+- **Each text is checked by itself.** A stranger's comment on a friend's pull request is left out. So is a friend's text that someone who isn't trusted edited last, or if GitHub doesn't say who did.
+- **The changes of a pull request** are only shown if its author, the owner of its branch and the author of every commit are trusted. If GitHub doesn't know the email address in a commit, nobody is its author, so the changes are left out. The friend can add that address to their GitHub account.
+- **Checks** show their result, but only names that the default branch has too, and never their output.
+- **From whom** in a routine still counts as well. **Anyone** then means everyone on your list.
+
+It doesn't cover everything:
+
+- **Other ways to GitHub.** A routine that may open github.com, use the browser or run `git` or `gh` can read everyone there.
+- **Names of branches, labels and releases in the repository itself.** Branches and labels aren't checked, because only people who may write to the repository can make them. A release is only checked for who made it.
+- **Trusted people.** They can quote someone else, or their own AI can be misled. So their words are still marked as information, and trusting someone allows no merge.
 
 ### Review pull requests from friends
 
@@ -405,7 +430,7 @@ A routine can review a friend's pull request on GitHub, discuss it there with th
 
 It starts on pull requests that are opened after that, and on news on the ones that are open. It has no commands, no websites and no files of yours, and it's told never to run a friend's code. Whether the code works has to come from GitHub's own checks.
 
-- **Who counts** goes for both the pull request's author and the author of each comment or review. A stranger's comment on a friend's pull request doesn't start it. The routine can still read that comment once it runs.
+- **Who counts** goes for both the pull request's author and the author of each comment or review. A stranger's comment on a friend's pull request doesn't start it. The routine can still read that comment once it runs, unless you [only let routines read people you trust](#choose-whose-words-routines-may-read). Then your friends have to be on that list too.
 - **Everything a routine writes on a pull request is marked.** Nightshift adds a line that says an AI wrote it, because you and your routines share one GitHub account. Marked comments from your account never start a routine. A mark that someone else copied doesn't count. Descriptions of pull requests aren't marked.
 - **Two AIs can't go on forever.** After 3 comments or reviews in a row on one pull request, Nightshift asks you before the next. It also goes on once you write there yourself. If you say no or don't answer, it doesn't ask about that pull request again for a day. There are never more than 10 in 24 hours. These numbers are for all routines together. News on one pull request starts a routine 12 times in 24 hours at most, and later news waits.
 - **Merging waits for your yes** if the pull request comes from a fork or from another account, or if it isn't clear where it comes from. You see its title, author, files and commit. Your yes only counts for that commit. Without an answer, nothing is merged. Reply to the report to have it ask again.
@@ -749,7 +774,7 @@ A few things are fixed:
 - The same goes for `.npmrc`, because it decides where npm connects.
 - Network shares need a rule that names them.
 - In a routine's [browser](#a-browser-for-a-routine), a page on this PC needs a rule that names `localhost` or `127.0.0.1`. Nightshift's own pages and other addresses in your network can't be opened.
-- Claude's own search (`Grep`, `Glob`) and web search (`WebSearch`) are off by default. Routines get Nightshift's own file list and search that follow your rules instead. If you turn on **Let runs use the search tools of Claude, Codex and Antigravity** under a routine's settings, Claude runs and their subagents get those too, still checked by your rules and logged. Searches are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let the routine read (including file name rules), or a link to one. They're also refused for folders with more than 25,000 files and folders in them, or that take longer than half a second to check, such as many projects with `node_modules`. Nightshift's own search works there. `WebSearch` sends search words to Anthropic, counts toward your Claude plan, and follows your website rules (`allowed_domains` or **Any other website**).
+- Claude's own search (`Grep`, `Glob`) and web search (`WebSearch`) are off by default. Routines get Nightshift's own file list and search that follow your rules instead. If you turn on **Let runs use the search tools of Claude, Codex and Antigravity** under a routine's settings, Claude runs and their subagents get those too, still checked by your rules and logged. Searches are refused for folders that contain Nightshift's data, saved sign-ins, anything your rules don't let the routine read (including file name rules), or a link to one. They're also refused for folders with more than 25,000 files and folders in them, or that take longer than half a second to check, such as many projects with `node_modules`. Nightshift's own search works there. `WebSearch` sends search words to Anthropic, counts toward your Claude plan, and follows your website rules (`allowed_domains`, `blocked_domains` when stricter site rules apply, or **Any other website**).
 - With that same setting, runs on Codex and Antigravity and their subagents get the web search of that program, but only if your rules allow every website without exceptions. Neither asks before it searches, so Nightshift can only log each search and count it as a tool call. Your search words go to OpenAI or Google. If the rules don't allow every website, the search stays off and the log says so. On Antigravity, each version first has to pass a check that only the search gets through. Their own tools for commands, files and pages always stay off. On Gemini the setting changes nothing, and the log says so.
 
 ### What they don't cover
