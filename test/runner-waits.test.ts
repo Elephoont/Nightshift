@@ -111,6 +111,50 @@ test("your yes to a website counts for the browser until the run is over, and fo
   assert.deepEqual(await open("https://example.com/"), ["asked", false], "the next run asks again");
 });
 
+test("active runs use saved file and command rules, including changes while approval is pending", async (t) => {
+  const f = await fixture(t);
+  const { routines } = f.deps;
+  const save = (rules: Parameters<typeof permissions>[0], approved = true) =>
+    routines.change(f.routineId, { permissions: permissions(rules), approved });
+  const { events } = f.attempts[0];
+  const read = () => events.approve({ tool: "Read", input: { file_path: "visible.txt" } });
+  const { folder } = f.db.run(f.runId)!;
+  fs.writeFileSync(path.join(folder!, "visible.txt"), "test");
+  const list = () => f.tools.search({ folder: null, pattern: null, text: null });
+
+  assert.equal((await read()).allowed, true);
+  assert.match(await list(), /visible\.txt/);
+  const pending = f.askApproval();
+  const { id } = f.approval();
+  save({ files: [{ path: "visible.txt", read: "refuse", change: "refuse" }] });
+  assert.equal(await f.runner.answer(id, true, true), true);
+  assert.equal((await pending).allowed, false);
+  assert.equal((await read()).allowed, false);
+  assert.doesNotMatch(await list(), /visible\.txt/);
+
+  save({ otherCommands: "allow" }, false);
+  assert.equal((await f.askApproval()).allowed, false);
+  save({ otherCommands: "ask" });
+  const next = f.askApproval();
+  await f.runner.answer(f.approval().id, true, true);
+  assert.equal((await next).allowed, true);
+  const saved = routines.load(f.routineId);
+  assert.ok(saved?.ok);
+  assert.deepEqual(saved.routine.permissions.commands, [{ match: "Get-Date", answer: "allow" }]);
+  assert.equal((await f.askApproval()).allowed, true);
+  assert.equal(f.approval(), undefined);
+  assert.equal((await read()).allowed, true);
+});
+
+test("new permissions cannot turn a run that needs a copy into a direct writer", async (t) => {
+  const f = await fixture(t, { folder: tempDir(), changes: "ask", permissions: permissions() });
+  f.deps.routines.change(f.routineId, { permissions: permissions({ ownFolder: { read: "allow", change: "allow" }, otherCommands: "allow" }) });
+  const decision = await f.attempts[0].events.approve({ tool: "Write", input: { file_path: "new.txt", content: "test" } });
+  assert.equal(decision.allowed, false);
+  assert.match(decision.reason, /working copy/);
+  assert.equal((await f.askApproval()).allowed, false);
+});
+
 test("the original approval deadline cannot revive a finished run or interrupt it at restart", async (t) => {
   const f = await fixture(t);
   const decision = f.askApproval();

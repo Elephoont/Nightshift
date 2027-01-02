@@ -1483,8 +1483,19 @@ export class Runner extends EventEmitter<{ change: [] }> {
         throw new Error("limit");
       }
 
+      const configuredFolder = routine.folder;
+      const currentPermissions = () => {
+        const saved = routines.load(run.routineId);
+        // Relative rules and ownFolder belong to the folder this run was started for.
+        return saved?.ok && saved.routine.approved && saved.routine.folder === configuredFolder ? saved.routine.permissions : null;
+      };
+      const refuseFiles = { read: "refuse", change: "refuse" } as const;
+      const closed: PolicyContext["permissions"] = { ownFolder: refuseFiles, elsewhere: refuseFiles, files: [], commands: [], otherCommands: "refuse", sites: [], otherSites: "refuse" };
       /** Its rules for your own folder, which is also what its connections look at. */
-      const real: PolicyContext = { permissions: routine.permissions, folder: realPath(routines.workingFolder(routine)), forbidden: [paths.data, ...signInFiles(), ...codexSignIn(), path.join(homedir(), ".gemini")], locked: [PROGRAM] };
+      const real: PolicyContext = {
+        get permissions() { return currentPermissions() ?? closed; },
+        folder: realPath(routines.workingFolder(routine)), forbidden: [paths.data, ...signInFiles(), ...codexSignIn(), path.join(homedir(), ".gemini")], locked: [PROGRAM],
+      };
       /** What was said in this conversation before, newest first. */
       const earlier = run.thread ? db.runsInThread(run.thread).filter((r) => r.id !== run.id && r.endedAt) : [];
       // Only now is it known which run was the last one there.
@@ -1492,6 +1503,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (run.thread && from) db.updateRun(run.id, { continues: from.id });
       let rules = real;
       let goesOnWithChanges = from?.changes === "pending";
+      const needsCopy = routine.changes !== "direct" && configuredFolder !== "sandbox";
       if (usesCopy(routine)) {
         const project = real.folder;
         if (run.carryOn && run.copy && run.project !== project) throw new Error("It was cut off halfway, and the routine works in another folder now, so it can't carry on. Run it again to start over.");
@@ -1503,7 +1515,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         if (active.ending) throw new Error("Stopped.");
         if (kept || !run.carryOn) copy = key;
         const folder = this.#copies.folder(key, project);
-        rules = { ...real, permissions: moveRules(real.permissions, project, folder), folder, original: project };
+        rules = { ...real, get permissions() { return moveRules(real.permissions, project, folder); }, folder, original: project };
       }
       if (provider !== "gemini") rules.subagents = await this.#canDelegate(provider, exe, cli, log);
       rules.oneByOne = provider === "antigravity";
@@ -1597,14 +1609,12 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const addRule = (call: { tool: string; input: unknown }) => {
         try {
           // Start from what's saved now, in case you edited the rules while it waited.
-          const now = routines.load(run.routineId);
-          const added = now?.ok ? alwaysAllow(call, { ...rules, permissions: moveRules(now.routine.permissions, real.folder, folder) }) : null;
-          if (!added) return log("note", "Couldn't add a rule for that, so it was allowed once");
+          const added = alwaysAllow(call, rules);
+          if (!added) return log("note", "Couldn't add a rule for that under the current permissions");
           routines.change(run.routineId, { permissions: moveRules(added.permissions, folder, real.folder) });
-          rules.permissions = added.permissions;
           log("note", `Added a rule: always allow ${added.label.replaceAll(folder, real.folder)}`);
         } catch (e) {
-          log("note", `Couldn't save the rule, so it was allowed once: ${(e as Error).message}`);
+          log("note", `Couldn't save the rule: ${(e as Error).message}`);
         }
       };
 
@@ -1689,7 +1699,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (rules.browser) {
         active.browser = new Browser({
           profiles: paths.browsers, pictures: path.join(paths.screenshots, run.id), decide: (address) => decideBrowse(address, rules),
-          ask: async (url, reason) => !active.waitsClosed && askUser(BROWSER_OPEN, { url }, reason),
+          ask: async (url, reason) => !active.waitsClosed && await askUser(BROWSER_OPEN, { url }, reason) && decideBrowse(url, rules).action !== "refuse",
           note: (text, counts) => {
             if (counts) db.updateRun(run.id, { blocked: ++blocked });
             log("blocked", text);
@@ -1750,7 +1760,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
           this.#parts.set(token, { active, hands });
           return { token, leave: () => void this.#parts.delete(token) };
         };
-        const more = { subagents, letIn, webSearch: !!rules.ownSearch };
+        const more = { subagents, letIn, webSearch: !!rules.ownSearch && everySite(rules.permissions) };
         if (provider === "codex") return runCodex({ ...request, ...more, codexHome: paths.codex }, events);
         return runAgy({
           ...request, ...more, profile: paths.antigravity, before: this.#d.antigravity?.before,
@@ -1810,7 +1820,15 @@ export class Runner extends EventEmitter<{ change: [] }> {
               return no("The run has used up its tool calls.");
             }
             db.updateRun(run.id, { toolCalls });
-            let decision: Decision = already ? { action: rules.ownSearch ? "allow" : "refuse", reason: `${NAMES[provider]} did this by itself` } : ownOutput ? { action: "allow", reason: "Its own output" } : decide({ tool, input }, rules, by !== undefined);
+            const call = { tool, input };
+            const what = meaning(call);
+            let decision: Decision = already
+              ? { action: rules.ownSearch && everySite(rules.permissions) ? "allow" : "refuse", reason: `${NAMES[provider]} did this by itself` }
+              : ownOutput ? { action: "allow", reason: "Its own output" } : decide(call, rules, by !== undefined);
+            // A run started with read-only rules may have skipped making the copy.
+            if (needsCopy && !rules.original && decision.action !== "refuse" && (what?.does === "change" || what?.does === "command")) {
+              decision = { action: "refuse", reason: "This run needs a working copy before it can change files or run commands. Start a new run" };
+            }
             // Only if it isn't refused, because even looking at a path can be too much (see precheck in policy.ts).
             if (tool === ATTACH_TOOL && decision.action !== "refuse") {
               const { path: file } = input as { path: string };
@@ -1821,13 +1839,18 @@ export class Runner extends EventEmitter<{ change: [] }> {
             // One that's turned away because others are still at work isn't one of the ten.
             if (tool === AGENT_TOOL && decision.action === "allow" && delegated >= SUBAGENTS_AT_ONCE) decision = { action: "refuse", reason: `${SUBAGENTS_AT_ONCE} subagents are at work already, which is the most at once. Start this one when one of them is done` };
             else if (tool === AGENT_TOOL && decision.action === "allow" && ++subagents > SUBAGENTS_PER_RUN) decision = { action: "refuse", reason: `This run has started ${SUBAGENTS_PER_RUN} subagents, which is the most it can` };
-            const allowed = decision.action === "ask" ? await askUser(tool, input, decision.reason, undefined, by) : decision.action === "allow";
+            if (decision.action === "ask") {
+              const approved = await askUser(tool, input, decision.reason, undefined, by);
+              const latest = decide({ tool, input }, rules, by !== undefined);
+              if (latest.action === "refuse") decision = latest;
+              else if (approved) decision = { action: "allow", reason: "You approved this action" };
+              if (approved && decision.action === "allow" && tool === BROWSER_OPEN) active.browser?.grant(String((input as { url?: unknown }).url));
+            }
+            const allowed = decision.action === "allow";
             const detail = JSON.stringify(loggable(tool, input), null, 2);
             if (allowed) {
               log("tool", tool, detail, by);
-              if (tool === BROWSER_OPEN && decision.action === "ask") active.browser?.grant(String((input as { url?: unknown }).url));
               if (tool === AGENT_TOOL) delegated++; // until its result is there, see toolFinished
-              const what = meaning({ tool, input });
               for (const target of what?.does === "change" ? (what.targets ?? []) : []) {
                 const file = path.resolve(folder, target);
                 if (copy && isInside(file, folder)) continue; // you decide about those before they reach your folder

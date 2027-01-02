@@ -510,6 +510,11 @@ export class Db {
     return this.#db.prepare(`UPDATE ideas SET ${[...[...keys, "changedAt"].map((k) => `${k} = ?`), ...more].join(", ")} WHERE id = ? AND status = ?`).run(...keys.map((k) => change[k] as SQLInputValue), Date.now(), id, from).changes === 1;
   }
 
+  /** Changes the words without affecting the board's ordering. */
+  editIdeaWords(id: number, title: string, about: string): boolean {
+    return this.#db.prepare("UPDATE ideas SET title = ?, about = ? WHERE id = ?").run(title, about, id).changes === 1;
+  }
+
   /** Gives an open idea another place, without counting that as a change to it. */
   rankIdea(id: number, rank: number): void {
     this.#run("UPDATE ideas SET rank = ? WHERE id = ?", rank, id);
