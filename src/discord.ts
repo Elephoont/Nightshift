@@ -10,6 +10,7 @@ import { boardOn, boardText, limitsText, waitLine } from "./board.ts";
 import { type ChatChannel, chatChannel, chatText, inApp, splitAnswer, threadName } from "./chat.ts";
 import { accessOf, checkCall, isAdministrator, type SentFile, type ServerAccess, type ServerCall } from "./guild.ts";
 import { IDEAS, readIdea, saveIdea } from "./ideas.ts";
+import { type Presence, presenceOf, type Seen } from "./pc.ts";
 import { inWords, reach } from "./reach.ts";
 import type { Runner } from "./runner.ts";
 import type { Secrets } from "./secrets.ts";
@@ -40,6 +41,8 @@ const NO_PREVIEWS = 1 << 2;
 const LONGEST = 1_900;
 /** After a long time offline, only what still needs an answer is sent one by one. */
 const AT_ONCE = 8;
+/** Of how many runs it remembers that you asked for them there. */
+const ASKED_KEPT = 50;
 /** They have to fit in one message. */
 const IDEAS_SHOWN = 10;
 const WAITS = [1, 2, 5, 15, 60, 300];
@@ -63,6 +66,10 @@ export interface DiscordSettings {
   when: "needed" | "all";
   /** Whether you can also start, answer and reply there, or only read. */
   control: boolean;
+  /** Whether your inbox only comes as direct messages while you're away from this PC. */
+  onlyAway: boolean;
+  /** After how many minutes without keyboard or mouse you count as away. */
+  awayMinutes: number;
 }
 
 export interface DiscordState {
@@ -104,6 +111,8 @@ export interface DiscordDeps {
   secrets: Secrets;
   /** Lets the schedule know about a routine you've just approved. */
   tick(): void;
+  /** The last look at whether you're at this PC. Without it, that isn't known. */
+  seen?(): Seen;
 }
 
 interface Button {
@@ -157,7 +166,14 @@ const unlink = (text: string) => text.replace(/\[([^\]]+)\]\(#[^)]*\)/g, "$1");
 const code = (text: string) => `\`\`\`\n${text}\n\`\`\``;
 const words = (text: string) => text.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((w) => w && !["the", "my", "a", "routine", "please", "now"].includes(w));
 
-export const discordSettings = (db: Db): DiscordSettings => ({ when: "needed", control: true, ...JSON.parse(db.setting("discord") ?? "{}") });
+export const discordSettings = (db: Db): DiscordSettings => ({ when: "needed", control: true, onlyAway: false, awayMinutes: 10, ...JSON.parse(db.setting("discord") ?? "{}") });
+
+/** Inbox items that wait until you leave the PC, or that are about to be sent. Kept, so a restart doesn't lose them. */
+const heldItems = (db: Db): number[] => JSON.parse(db.setting("discordHeld") ?? "[]");
+const saveHeld = (db: Db, ids: number[]) => db.setSetting("discordHeld", JSON.stringify(ids));
+
+/** Runs that you replied to or woke from Discord, so you get what comes of them there, also at the PC. */
+const askedRuns = (db: Db): string[] => JSON.parse(db.setting("discordAsked") ?? "[]");
 
 /** The ID of the one account it listens to, or empty for the account that made the bot. */
 export const discordUser = (db: Db): string => db.setting("discordUser") ?? "";
@@ -241,6 +257,8 @@ export class Discord implements ServerAccess {
   #boarding: Promise<void> | null = null;
   /** Goes up whenever it starts or stops, so what was still under way knows it's too late. */
   #turn = 0;
+  /** Whether you were there when it last looked. */
+  #presence: Presence | null = null;
 
   constructor(deps: DiscordDeps) {
     this.#d = deps;
@@ -268,8 +286,24 @@ export class Discord implements ServerAccess {
     this.#inServer.clear();
     this.#threads.clear();
     this.#refused = false;
+    this.#presence = null;
     this.#tries = 0;
     this.state = OFF;
+  }
+
+  /** Whether you're at the PC, or null if that doesn't matter for what you get. */
+  get presence(): Presence | null {
+    const { onlyAway, awayMinutes } = discordSettings(this.#d.db);
+    return onlyAway ? presenceOf(this.#d.seen?.() ?? null, awayMinutes) : null;
+  }
+
+  /** Sends what waited for you to leave, and has the page show it, once you leave or it can't tell any more. */
+  look(): void {
+    if (this.state.status === "off") return;
+    const now = this.presence;
+    if (now === this.#presence) return;
+    this.#presence = now;
+    this.#d.runner.emit("change");
   }
 
   #set(state: DiscordState): void {
@@ -759,6 +793,7 @@ export class Discord implements ServerAccess {
   }
 
   #tick(): void {
+    this.look(); // the program that watches the PC may have gone quiet
     this.#type();
     // Not at every change, because Discord only lets a message be edited so often.
     void this.#showBoard();
@@ -932,7 +967,8 @@ export class Discord implements ServerAccess {
     if (about?.runId) {
       if (!control) return this.#send(READ_ONLY);
       if (runner.paused) throw new ValidationError(["Everything is paused. Say resume first."]);
-      const { thread } = runner.reply(about.runId, text.slice(0, 10_000));
+      const { id, thread } = runner.reply(about.runId, text.slice(0, 10_000));
+      this.#asked(id);
       return this.#send({ text: inApp(thread) ? "Passed on. The answer will be in that chat, on Nightshift's Chat page on your PC." : "Passed on. You'll hear what it says." });
     }
     if (["run", "start"].includes(command)) {
@@ -1028,6 +1064,11 @@ export class Discord implements ServerAccess {
     else await this.#send(post);
   }
 
+  #asked(runId: string): void {
+    const { db } = this.#d;
+    db.setSetting("discordAsked", JSON.stringify([...new Set([...askedRuns(db), runId])].slice(-ASKED_KEPT)));
+  }
+
   #run(id: string, note: string): Post {
     const { db, runner } = this.#d;
     if (runner.paused) throw new ValidationError(["Everything is paused. Say resume first."]);
@@ -1035,6 +1076,7 @@ export class Discord implements ServerAccess {
     const woken = runner.wake(id);
     const run = woken ?? runner.queue(id, "discord");
     if (!run) throw new ValidationError(["It's already running."]);
+    this.#asked(run.id);
     if (note) db.addReply(id, "this run", note.slice(0, 10_000));
     const wait = runner.waitOf(run);
     if (wait) return { text: `**${run.routineName}** hasn't started yet. It ${waitLine(wait)}.${note ? " It gets your note then." : ""}` };
@@ -1250,6 +1292,7 @@ export class Discord implements ServerAccess {
     // The buttons are in your direct messages, and so is what they're about.
     const thread = item.runId ? this.#d.db.run(item.runId)?.thread : null;
     if (item.answer === "pending" && item.kind === "idea" && !thread) return { text: `💡 **${item.title}**\nIt waits for your yes. Say **ideas** in your direct messages with me to decide.` };
+    if (item.answer === "pending" && !thread && heldItems(this.#d.db).includes(item.id)) return { text: `⏳ **${item.title}**\nThis waits for your answer in Nightshift on your PC. To answer it here, say **inbox** in your direct messages with me.` };
     if (item.answer === "pending") return { text: `⏳ **${item.title}**\nThis waits for your answer ${inApp(thread) ? "on the Chat page on your PC. To answer it here, say **inbox** in your direct messages with me" : `in ${thread ? `<#${thread}>` : "your direct messages"}`}.` };
     const { text, file } = this.#describe(item);
     return { text: `📌 ${text}`, file };
@@ -1286,6 +1329,16 @@ export class Discord implements ServerAccess {
       const needed = !!run?.needsUser || run?.trigger === "reply" || run?.trigger === "discord";
       return i.answer === "pending" || (logged ? needed || ["problem", "server", "message"].includes(i.kind) : worthTelling(i, needed, when));
     });
+    const held = heldItems(db);
+    if (discordSettings(db).onlyAway || held.length) {
+      // From here on, the list has them, so they're neither lost nor sent twice if this is cut off.
+      const list = [...held, ...worth.map((i) => i.id)];
+      db.transaction(() => {
+        saveHeld(db, list);
+        db.setSetting("discordSeen", String(Math.max(Number(last), ...fresh.map((i) => i.id))));
+      });
+      return this.#sendHeld(turn, list);
+    }
     const each = worth.length > AT_ONCE ? worth.filter((i) => i.answer === "pending").slice(-AT_ONCE) : worth;
     if (each.length < worth.length) await this.#send({ text: `While I was offline, ${worth.length} things came in. ${each.length ? "These are the ones that wait for you. " : ""}The rest is in Nightshift's inbox.` });
     for (const item of each) {
@@ -1294,6 +1347,35 @@ export class Discord implements ServerAccess {
       if (each === worth) db.setSetting("discordSeen", String(item.id));
     }
     db.setSetting("discordSeen", String(Math.max(Number(last), ...fresh.map((i) => i.id))));
+  }
+
+  /** Sends what's on the list. While you're at the PC, that's only what you asked for on Discord, and the rest goes on waiting. */
+  async #sendHeld(turn: number, list: number[]): Promise<void> {
+    const { db } = this.#d;
+    const asked = new Set(askedRuns(db));
+    const wanted = (i: InboxItem) => db.run(i.runId)?.trigger === "discord" || asked.has(i.runId);
+    const there = new Set(db.openPosts().map((p) => p.inboxId));
+    let left = list.flatMap((id) => {
+      const i = db.inboxItem(id);
+      // What you've read or answered meanwhile isn't news, and neither is what you already got there by saying "inbox".
+      return i && !there.has(id) && (i.answer === "pending" || (i.answer === null && !i.readAt) || wanted(i)) ? [i] : [];
+    });
+    const keep = (items: InboxItem[]) => saveHeld(db, (left = items).map((i) => i.id));
+    keep(left);
+    const { presence } = this;
+    let due = presence === "here" || presence === "soon" ? left.filter(wanted) : left;
+    if (due.length > AT_ONCE) {
+      const each = due.filter((i) => i.answer === "pending").slice(-AT_ONCE);
+      await this.#send({ text: `${due.length} things came in that you haven't seen yet. ${each.length ? "These are the ones that wait for you. " : ""}The rest is in Nightshift's inbox.` });
+      const rest = new Set(due.filter((i) => !each.includes(i)));
+      keep(left.filter((i) => !rest.has(i)));
+      due = each;
+    }
+    for (const item of due) {
+      if (turn !== this.#turn) return;
+      await this.#deliver(item);
+      keep(left.filter((i) => i !== item));
+    }
   }
 
   #choices(item: InboxItem): Button[] {

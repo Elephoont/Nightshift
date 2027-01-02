@@ -52,8 +52,9 @@ const servers = new Servers(db, uiToken, () => runner.emit("change"));
 const remotes = new Remotes(paths, db, servers);
 const github = new GitHub(db, secrets);
 const outside = new Outside({ db, routines, runner, servers, uiToken });
-const scheduler = new Scheduler(db, routines, runner, { github, servers, remotes });
-const discord = (runner.discord = new Discord({ db, routines, runner, secrets, tick: () => scheduler.tick() }));
+const scheduler = new Scheduler(db, routines, runner, { github, servers, remotes, presence: () => discordSettings(db).onlyAway && !!secrets.get("discord") });
+const discord = (runner.discord = new Discord({ db, routines, runner, secrets, tick: () => scheduler.tick(), seen: () => scheduler.pc.seen }));
+scheduler.pc.onLook = () => discord.look();
 const controls = (runner.controls = new Controls({
   paths, db, routines, runner,
   settings: () => ({

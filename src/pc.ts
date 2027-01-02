@@ -1,4 +1,5 @@
 // Starts routines when something happens on this PC: you leave, you come back, or a program closes or crashes.
+// It also knows whether you're at the PC, for what only has to reach you elsewhere while you're away (see discord.ts).
 import { type ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import readline from "node:readline";
@@ -7,6 +8,10 @@ import type { PcTrigger } from "./types.ts";
 
 const SCRIPT = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", path.join(APP_ROOT, "src", "events.ps1")];
 const RESTART = 60_000;
+/** It looks every few seconds. A look that's older than this says nothing about now. */
+const STALE = 60_000;
+/** How long the first look may take, because starting PowerShell does. */
+const FIRST_LOOK = 30_000;
 
 export interface Snapshot {
   /** Seconds since you last touched the keyboard or mouse. */
@@ -14,6 +19,17 @@ export interface Snapshot {
   locked: boolean;
   running: string[];
   crashes: { program: string; hang: boolean; version: string; module: string | null; at: string }[];
+}
+
+/** The last look at whether you're there. "soon" if the first one is on its way, and null if it can't tell. */
+export type Seen = Pick<Snapshot, "idle" | "locked"> | "soon" | null;
+export type Presence = "here" | "away" | "soon" | "unknown";
+
+/** A locked PC counts as away at once, and one that isn't after this many minutes without keyboard or mouse. */
+export function presenceOf(seen: Seen, minutes: number): Presence {
+  if (seen === "soon") return "soon";
+  if (!seen) return "unknown";
+  return seen.locked || seen.idle >= minutes * 60 ? "away" : "here";
 }
 
 const same = (a: string, b: string) => a.toLowerCase().replace(/\.exe$/, "") === b.toLowerCase().replace(/\.exe$/, "");
@@ -55,18 +71,30 @@ export class PcEvents {
   #child: ChildProcess | null = null;
   #programs = "";
   #retryAt = 0;
+  #look: { at: number; idle: number; locked: boolean } | null = null;
+  /** Until then, the first look may still be on its way. */
+  #soonUntil = Date.now() + FIRST_LOOK;
   /** Why it can't watch right now, if it can't. */
   problem: string | null = null;
+  /** Called after every look, and when it stops. */
+  onLook: () => void = () => {};
 
   constructor(fire: (id: string, what: string, t: PcTrigger) => void, command = SCRIPT) {
     this.#fire = fire;
     this.#command = command;
   }
 
-  /** Watches for exactly these from now on. */
-  sync(wanted: Map<string, PcTrigger>): void {
+  /** Whether you were there at the last look. */
+  get seen(): Seen {
+    const now = Date.now();
+    if (this.#look && now - this.#look.at < STALE) return { idle: this.#look.idle, locked: this.#look.locked };
+    return now < this.#soonUntil ? "soon" : null;
+  }
+
+  /** Watches for exactly these from now on. "presence" keeps it looking without any, to know whether you're there. */
+  sync(wanted: Map<string, PcTrigger>, presence = false): void {
     this.#wanted = wanted;
-    if (!wanted.size) return this.close();
+    if (!wanted.size && !presence) return this.close();
     if (!this.#child && Date.now() >= this.#retryAt) this.#start();
     const programs = JSON.stringify({ programs: [...new Set([...wanted.values()].flatMap((t) => (t.event === "close" ? [t.program!] : [])))] });
     if (this.#child && programs !== this.#programs) this.#child.stdin!.write(`${(this.#programs = programs)}\n`);
@@ -77,6 +105,7 @@ export class PcEvents {
     const child = (this.#child = spawn(exe, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }));
     this.#changes = new PcChanges();
     this.#programs = "";
+    this.#soonUntil = Date.now() + FIRST_LOOK;
     let problem = "";
     child.stderr!.on("data", (d) => (problem = (problem + d).slice(-2_000)));
     child.stdin!.on("error", () => {});
@@ -86,6 +115,9 @@ export class PcEvents {
       this.#child = null;
       this.#retryAt = Date.now() + RESTART;
       this.problem = problem.trim().split("\n")[0] || "The program that watches this PC stopped.";
+      this.#look = null;
+      this.#soonUntil = 0;
+      this.onLook();
     });
     readline.createInterface({ input: child.stdout! }).on("line", (line) => {
       if (this.#child !== child) return;
@@ -96,13 +128,15 @@ export class PcEvents {
         return;
       }
       this.problem = null;
+      this.#look = { at: Date.now(), idle: now.idle, locked: now.locked };
       for (const { id, what } of this.#changes.step(now, this.#wanted)) this.#fire(id, what, this.#wanted.get(id)!);
+      this.onLook();
     });
   }
 
   close(): void {
     const child = this.#child;
-    this.#child = null;
+    this.#child = this.#look = null;
     child?.stdin?.end();
   }
 }

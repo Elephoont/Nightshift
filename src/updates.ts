@@ -115,7 +115,8 @@ export interface UpdaterDeps {
   db: Db;
   runner: Runner;
   routines: Routines;
-  /** These three are only given by tests. */
+  /** These four are only given by tests. The first is how long the tests of an update may take, in ms. */
+  testLimit?: number;
   app?: string;
   source?: string | null;
   installed?: boolean;
@@ -181,6 +182,35 @@ function preinstallTests(folder: string): string[] {
     .filter((entry) => entry.isFile() && entry.name.endsWith(".test.ts"))
     .map((entry) => `test/${entry.name}`)
     .sort();
+}
+
+const span = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1_000)} s` : `${Math.round(ms / 60_000)} min`);
+/** How many of each the notice of stopped tests names. */
+const NAMED = 10;
+
+/** Which test files weren't done when the tests were stopped after "took" ms, from what preinstall-progress.mjs wrote until then. */
+export function stoppedTests(progress: string, files: readonly string[], took: number, now = Date.now()): string {
+  const begun = new Map<string, number>();
+  const ended = new Set<string>();
+  const failed: string[] = [];
+  for (const row of progress.split("\n")) {
+    try {
+      const { at, what, file, text } = JSON.parse(row) as { at: number; what: string; file?: string; text?: string };
+      if (what === "begin" && file) begun.set(file, at);
+      else if (what === "end" && file) ended.add(file);
+      else if (what === "fail" && text) failed.push(text);
+    } catch {} // the last line may be cut off
+  }
+  const some = (all: string[]) => [...all.slice(0, NAMED), ...(all.length > NAMED ? [`and ${all.length - NAMED} more`] : [])];
+  const open = files.filter((f) => begun.has(f) && !ended.has(f)).sort((a, b) => begun.get(a)! - begun.get(b)!);
+  const waiting = files.filter((f) => !begun.has(f) && !ended.has(f));
+  return [
+    `Preinstall timed out after ${span(took)}: ${files.filter((f) => ended.has(f)).length} of ${files.length} test files were done.`,
+    ...(open.length ? ["Not done yet:", ...some(open.map((f) => `  ${f}, at it for ${span(now - begun.get(f)!)}`))] : []),
+    ...(waiting.length ? ["Not begun yet:", ...some(waiting.map((f) => `  ${f}`))] : []),
+    ...(!open.length && !waiting.length ? ["All files were done, so something kept the test program itself from ending."] : []),
+    ...(failed.length ? ["Failed before that:", ...some(failed)] : []),
+  ].join("\n");
 }
 
 /** What would change in "app" if it became "next". */
@@ -435,10 +465,18 @@ export class Updater {
     const beforeTests = beforeSetup && files.length ? snapshotDigest(folder) : undefined;
     if (files.length) {
       const evidence = path.join(folder, ".preinstall-evidence");
-      const reporter = pathToFileURL(path.join(this.#app, "src", "preinstall-evidence.mjs")).href;
+      const progress = path.join(folder, ".preinstall-progress");
+      const reporter = (name: string) => pathToFileURL(path.join(this.#app, "src", name)).href;
       const args = [FLAG, "--test", `--test-concurrency=${testsAtOnce()}`, "--test-reporter=tap", "--test-reporter-destination=stdout",
-        `--test-reporter=${reporter}`, `--test-reporter-destination=${evidence}`, ...files];
-      const tests = await this.#run(path.join(folder, "runtime", "node", "node.exe"), args, folder, env);
+        `--test-reporter=${reporter("preinstall-evidence.mjs")}`, `--test-reporter-destination=${evidence}`,
+        `--test-reporter=${reporter("preinstall-progress.mjs")}`, `--test-reporter-destination=${progress}`, ...files];
+      const began = Date.now();
+      const tests = await this.#run(path.join(folder, "runtime", "node", "node.exe"), args, folder, env, this.#d.testLimit);
+      if (tests.timedOut) {
+        // Whatever evidence there is now is only a part, so it isn't kept and can't count as passed.
+        const done = stoppedTests(readFile(progress), files, Date.now() - began);
+        throw new Error(`Its tests weren't done in time and were stopped, so it wasn't installed and nothing has changed. That's a timeout and not a failed test: something hung, or the PC was too busy.\n\n${done}`);
+      }
       // The reporter writes once, with a bounded summary. Evidence is optional
       // and never determines whether a candidate passes the exit-code gate.
       try {

@@ -1232,8 +1232,23 @@ function DiscordChat({ discord: s }) {
     ${id !== null && html`<div class="row"><button disabled=${busy} onClick=${() => use(id)}>${busy ? "Saving..." : "Save channel"}</button><button onClick=${() => setId(null)}>Cancel</button></div>`}`;
 }
 
+/** When it sends: always, or only while you're away from this PC. */
+function DiscordAway({ discord: s, save }) {
+  const [minutes, setMinutes] = useState(null);
+  const now = {
+    here: "Right now you count as at this PC, so messages wait.",
+    away: "Right now you count as away, so messages go out.",
+    soon: "It's finding out whether you're at this PC. That takes a few seconds.",
+    unknown: `It can't tell whether you're at this PC right now, so everything is sent.${s.presenceProblem ? ` ${s.presenceProblem}` : ""}`,
+  }[s.presence];
+  return html`<${Check} checked=${s.onlyAway} set=${(onlyAway) => save({ onlyAway })} label="Only send while I'm away from this PC" hint="At the PC you get the Windows notification, as set under On this PC. If you leave before you've read or answered something, it's sent then. What you ask for on Discord is always answered there." />
+    ${s.onlyAway && html`<div style=${{ maxWidth: "320px", marginTop: "14px" }}><${Field} label="Away after" hint="Minutes without keyboard or mouse, from 1 to 240. A locked PC counts as away at once."><input type="number" min="1" max="240" value=${minutes ?? s.awayMinutes} onInput=${(e) => setMinutes(e.target.value)} /><//></div>
+      ${minutes !== null && html`<div class="row"><button onClick=${async () => (await save({ awayMinutes: Number(minutes) })) && (setMinutes(null), toast("Saved."))}>Save minutes</button><button onClick=${() => setMinutes(null)}>Cancel</button></div>`}
+      ${now && html`<p class="small ${s.presence === "unknown" ? "" : "soft"}" role="status">${now}</p>`}`}`;
+}
+
 function DiscordSettings({ discord: s }) {
-  const save = (change) => act("PUT", "/discord", { when: s.when, control: s.control, ...change });
+  const save = (change) => act("PUT", "/discord", { when: s.when, control: s.control, onlyAway: s.onlyAway, awayMinutes: s.awayMinutes, ...change });
   const test = async () => (await act("POST", "/discord/test")) && toast("Sent. Look at your direct messages.");
   const [word, tone] = DISCORD[s.status];
   return html`<h2>Discord</h2>
@@ -1243,6 +1258,7 @@ function DiscordSettings({ discord: s }) {
     <${Token} label="Bot token" hint="Windows encrypts it for your account on this PC. Use a new bot, not one that does something else." path="/discord/token" has=${s.hasToken} />
     <div style=${{ marginTop: "14px" }}><${DiscordUser} user=${s.user} /></div>
     ${s.hasToken && html`<div class="cols" style=${{ marginTop: "14px" }}><${Field} label="What it sends"><select value=${s.when} onChange=${(e) => save({ when: e.target.value })}><option value="needed">What needs me, problems and briefs</option><option value="all">Everything in my inbox</option></select><//></div>
+      <${DiscordAway} discord=${s} save=${save} />
       <${Check} checked=${s.control} set=${(control) => save({ control })} label="I can start, answer and reply there" hint="Whoever gets into your Discord account can then do that too. Turn on two-factor sign-in there. If this is off, it only tells you things." />`}
     ${s.status === "online" && html`<${DiscordServer} discord=${s} /><${DiscordChat} discord=${s} />`}`;
 }

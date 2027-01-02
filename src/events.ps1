@@ -1,4 +1,5 @@
-# Watches what happens on this PC, for routines that start on that. pc.ts starts this only if there are any.
+# Watches what happens on this PC, for routines that start on that and for messages that wait until you leave.
+# pc.ts starts this only if something needs it, and only once.
 #   in    JSON with programs, the names to look for, whenever that changes
 #   out   every few seconds, JSON with idle (seconds), locked, running (those of the names that are) and crashes
 # It only looks. It ends by itself when Nightshift does, because that closes stdin.

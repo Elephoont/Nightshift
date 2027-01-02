@@ -23,7 +23,7 @@ const verificationCases = new Set([
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
 
 /** One failed case: its name, its file, what went wrong, and where in Nightshift's own files. */
-function describeFailure(data, printed) {
+export function describeFailure(data, printed) {
   const error = data.details?.error;
   const cause = error?.cause ?? error;
   let message = String(cause?.message ?? cause ?? "No error was given.");

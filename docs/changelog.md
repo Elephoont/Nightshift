@@ -2,6 +2,16 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.57
+
+Source only for now. Its full preinstall tests and installation aren't confirmed yet.
+
+- The Discord bot can keep your inbox out of your direct messages while you're at the PC. Under **Settings**, turn on **Only send while I'm away from this PC**. It's off by default. You count as away as soon as the PC is locked, or after 10 minutes without keyboard or mouse. You can set 1 to 240 minutes. At the PC you still get the Windows notification. The tests use a pretend Discord, and nobody has tried it with the real one or a PC that was really locked yet. See [Discord](../README.md#discord), [`src/discord.ts`](../src/discord.ts), [`src/pc.ts`](../src/pc.ts), [the tests](../test/away.test.ts) and [the Discord presence spec](../openspec/specs/discord-presence/spec.md).
+- If you leave before you've read or answered something, the bot sends it then, once, also if Nightshift restarted meanwhile. If more than 8 things waited, you get one message about them, and after it only the ones that need your answer, 8 at most. Turning the setting off sends what still waits.
+- What you ask for on Discord is answered there at once, also at the PC. The server log and the overview don't wait either.
+- If Nightshift can't tell whether you're there, it sends everything, and **Settings** says so. After a start, messages can wait up to 30 seconds for the first look at the PC.
+- If an update's tests take too long and are stopped, the inbox and the run that should fix it now say that it was a timeout and not a failed test. They name the test files that weren't done and how long each had been running, those that hadn't begun, and what had failed before that, up to 10 of each. The time limit is still 20 minutes. The version that's running writes this, so it begins with updates that 1.18.57 or later carries out. See [Updating from inside Nightshift](../README.md#updating-from-inside-nightshift), [`src/updates.ts`](../src/updates.ts), [`src/preinstall-progress.mjs`](../src/preinstall-progress.mjs), [the tests](../test/update-timeout.test.ts) and [the update validation spec](../openspec/specs/update-validation/spec.md).
+
 ## 1.18.56
 
 It includes the changes listed under 1.18.55, which was never installed. Only tests have changed since then, not the app.

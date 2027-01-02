@@ -44,18 +44,22 @@ export class Scheduler {
   readonly #servers: Servers | null;
   readonly #remotes: Remotes | null;
   readonly pc: PcEvents;
+  readonly #presence: () => boolean;
   /** Folders that can't be watched right now, by routine, and why. */
   unwatched = new Map<string, string>();
   #timer: NodeJS.Timeout | undefined;
 
-  constructor(db: Db, routines: Routines, runner: Runner, more: { github?: GitHub; servers?: Servers; remotes?: Remotes } = {}) {
+  /** "presence" says whether something has to know if you're at this PC. */
+  constructor(db: Db, routines: Routines, runner: Runner, more: { github?: GitHub; servers?: Servers; remotes?: Remotes; presence?: () => boolean } = {}) {
     this.#db = db;
     this.#routines = routines;
     this.#runner = runner;
     this.#github = more.github ?? null;
     this.#servers = more.servers ?? null;
     this.#remotes = more.remotes ?? null;
-    this.pc = new PcEvents((id, what, t) => this.#onPc(id, what, t));
+    this.#presence = more.presence ?? (() => false);
+    const test = process.env.NIGHTSHIFT_TEST_PC;
+    this.pc = new PcEvents((id, what, t) => this.#onPc(id, what, t), test ? [process.execPath, test] : undefined);
     this.#watcher = new Watcher((id) => runner.isBusy(id));
   }
 
@@ -75,7 +79,7 @@ export class Scheduler {
     const watched = new Map<string, Watched>();
     for (const r of routines) if (r.watch && r.enabled && r.approved) watched.set(r.id, { folder: r.watch.folder ?? this.#routines.workingFolder(r), files: r.watch.files });
     this.unwatched = this.#watcher.sync(watched);
-    this.pc.sync(new Map(routines.flatMap((r) => (r.pc && r.enabled && r.approved ? [[r.id, r.pc] as const] : []))));
+    this.pc.sync(new Map(routines.flatMap((r) => (r.pc && r.enabled && r.approved ? [[r.id, r.pc] as const] : []))), this.#presence());
     for (const routine of routines) {
       if (routine.github) this.#checkGitHub(routine, now);
       try {

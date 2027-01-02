@@ -205,7 +205,7 @@ export function createServer(d: ServerDeps): Hono {
       antigravity: { account: d.antigravity.state, model: d.db.setting("antigravityModel") || null, limits: d.runner.agyLimits() },
       connections: CONNECTIONS.map(({ id, label, hint }) => ({ id, label, hint })),
       brief: briefSettings(d.db),
-      discord: { ...discordSettings(d.db), ...d.discord.state, user: discordUser(d.db), server: discordServer(d.db), chatChannel: chatChannel(d.db), board: boardOn(d.db), hasToken: !!d.secrets.get("discord") },
+      discord: { ...discordSettings(d.db), ...d.discord.state, user: discordUser(d.db), server: discordServer(d.db), chatChannel: chatChannel(d.db), board: boardOn(d.db), hasToken: !!d.secrets.get("discord"), presence: d.discord.presence, presenceProblem: d.scheduler.pc.problem },
       claudeLink: { on: d.link.on, folder: d.link.folder },
       github: { management: d.db.setting("githubManagement") === "yes", hasToken: !!d.secrets.get("github"), login: d.db.setting("githubLogin") || null },
       network: { on: d.outside.enabled, port: LAN_PORT, problem: d.outside.problem, code: d.outside.port ? `http://${hostname()}:${d.outside.port}/report#${d.servers.key}` : null, servers: d.servers.all().map((s) => ({ ...s, trouble: d.servers.trouble.get(s.name) ?? null, address: d.remotes.all().find((r) => r.name === s.name)?.address ?? null })), key: d.remotes.publicKey(), folder: path.join(APP_ROOT, "server-watch") },
@@ -554,14 +554,19 @@ export function createServer(d: ServerDeps): Hono {
     if (d.db.setting("discordSeen") === null) d.db.setSetting("discordSeen", String(d.db.newestInbox()));
     d.discord.start();
     if (!d.secrets.get("discord")) d.discord.close();
-    return ok(c);
+    return changed(c);
   });
   app.put("/api/discord", async (c) => {
-    const r = new Reader(await body(c)).known("when", "control");
-    const settings = { when: r.oneOf("when", ["needed", "all"] as const, "needed"), control: r.bool("control", true) };
+    const r = new Reader(await body(c)).known("when", "control", "onlyAway", "awayMinutes");
+    const now = discordSettings(d.db);
+    const settings = {
+      when: r.oneOf("when", ["needed", "all"] as const, "needed"), control: r.bool("control", true),
+      // A page that was open since before these existed doesn't send them, and that must not change them.
+      onlyAway: r.bool("onlyAway", now.onlyAway), awayMinutes: r.number("awayMinutes", now.awayMinutes, 1, 240),
+    };
     r.done();
     d.db.setSetting("discord", JSON.stringify(settings));
-    return ok(c);
+    return changed(c); // it may have to start or stop watching this PC
   });
   // On its own, so that saving another setting can't change whom it listens to.
   app.put("/api/discord/user", async (c) => {

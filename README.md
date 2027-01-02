@@ -293,6 +293,13 @@ Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/s
 
 **Ask anything.** `/ask`, or just a whole sentence, gives the agent something to do that no routine is for. A routine called **Ask Claude** does it, which is made the first time. It can use the web and its own folder, and asks before it touches your files or runs a command. You can change its rules like any other's. Use **Reply** on an answer to go on about it.
 
+**Only while you're away.** Under **Settings**, turn on **Only send while I'm away from this PC**. It's off until you do. Then your inbox only comes as direct messages once nobody has used the keyboard or mouse for 10 minutes, or as many as you enter. A locked PC counts as away at once. Settings shows what you count as right now.
+
+- At the PC you get the Windows notification, as always. If you leave before you've read or answered something, the bot sends it then, once. If more than 8 things waited, you get one message about them, and only what needs your answer comes by itself.
+- What you ask the bot for and your conversations in the channel are always answered there. The log, the overview and files that a routine sends you don't wait either.
+- If Nightshift can't tell whether you're there, it sends everything. After a start it first waits up to 30 seconds to find out.
+- Only the keyboard and mouse count, so watching a film counts as away.
+
 **Chat in a channel.** Say `chat` and the name of a channel to the bot, or pick one under **Settings**. There you can write without a command:
 
 - Each message in the channel starts a thread, and the agent answers in it. A thread is one conversation that it remembers, also after Nightshift restarts. Use **Reply** on a message to show which one you mean.
@@ -461,7 +468,7 @@ If the source folder is a Git checkout, Nightshift can also build a release file
 
 If an update fails, Nightshift starts a routine to find the cause, fix it and send it again: the one that sent the update, or if you pressed Install, one that may update Nightshift. It tries at most 3 times in a row. You can turn this off under **Settings**.
 
-If tests failed, the inbox message and the routine's instructions give the name, file and error of up to 5 of them, and the line if it's known. If a run that should fix the update fails before its agent did anything, for example because its provider didn't answer, Nightshift starts it again: after 2 minutes for the second try and after 5 for the third. These starts count towards the 3 tries, but such a failure doesn't count towards pausing the routine. If the third try fails that way too, the inbox says so once. If another update from the source folder begins while such a run still waits to start, that run ends, because what it would fix is out of date. If the new update fails, it gets its own. A release from GitHub only ends such a run once it's installed, and only if it's the version that failed or a newer one.
+If tests failed, the inbox message and the routine's instructions give the name, file and error of up to 5 of them, and the line if it's known. If the tests aren't done after 20 minutes, they're stopped and nothing is installed. The message then says that it was a timeout, which test files weren't done, how long each had been running, and what had failed before that. If a run that should fix the update fails before its agent did anything, for example because its provider didn't answer, Nightshift starts it again: after 2 minutes for the second try and after 5 for the third. These starts count towards the 3 tries, but such a failure doesn't count towards pausing the routine. If the third try fails that way too, the inbox says so once. If another update from the source folder begins while such a run still waits to start, that run ends, because what it would fix is out of date. If the new update fails, it gets its own. A release from GitHub only ends such a run once it's installed, and only if it's the version that failed or a newer one.
 
 Under **Can it update Nightshift itself?** you choose whether a routine may do this too: no, only once you've looked at the changes and approved them, or without asking you. It also needs a rule that lets it change the source folder. To let it find problems by itself, turn on **Nightshift's own run history** and **Nightshift's complete logs**.
 

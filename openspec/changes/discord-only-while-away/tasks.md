@@ -1,0 +1,6 @@
+- [x] Presence from the existing watcher, without a second process (`test/away.test.ts`)
+- [x] Hold, send once, and survive a restart (`test/away.test.ts`)
+- [x] Setting, validation and status on the page, also at 390 pixels (`test/away.test.ts`)
+- [x] Record progress of the preinstall tests and name unfinished files (`test/update-timeout.test.ts`)
+- [x] Update the README and PLAN
+- [ ] Try it with the real Discord and a PC that's really locked

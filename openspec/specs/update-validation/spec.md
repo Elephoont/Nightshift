@@ -24,6 +24,16 @@ Nightshift SHALL attach completed preinstall evidence to the attempted version's
 - **AND** the end of the test log is only included when no failed case could be named
 - **AND** the candidate is not installed
 
+### Requirement: Tell a timeout from a failed test
+
+When the preinstall tests are stopped because they took too long, the inbox notice and the repair run's prompt SHALL say that it was a timeout, name the test files that weren't done with how long each had been running, and give the elapsed time. Partial evidence SHALL NOT count as passed or make a release publishable.
+
+#### Scenario: One test file hangs
+
+- **WHEN** a test file doesn't end before the limit
+- **THEN** the notice names it, apart from files that were done and files that hadn't begun
+- **AND** the candidate is not installed
+
 ### Requirement: Retry a repair run that did nothing
 
 Nightshift SHALL start a repair run again when it fails before its agent did anything. Each start SHALL count towards the limit of three tries in a row, and later tries SHALL wait a few minutes.

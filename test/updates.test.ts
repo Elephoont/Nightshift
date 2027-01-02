@@ -441,7 +441,7 @@ test("a release that couldn't be made ready is tried again later, up to 3 times,
   assert.match(await notice(4), /That's try 2 of 3\./, "asking for it starts counting again");
 
   // Now it can be made ready, and it's the version itself that's wrong.
-  for (const [from, to] of [[process.execPath, "runtime/node/node.exe"], [path.join(APP_ROOT, "src", "preinstall-evidence.mjs"), "src/preinstall-evidence.mjs"]]) {
+  for (const [from, to] of [[process.execPath, "runtime/node/node.exe"], ...["evidence", "progress"].map((n) => [path.join(APP_ROOT, "src", `preinstall-${n}.mjs`), `src/preinstall-${n}.mjs`])]) {
     fs.mkdirSync(path.dirname(path.join(app, to)), { recursive: true });
     fs.copyFileSync(from, path.join(app, to));
   }
