@@ -4,8 +4,6 @@ Versions here are versions of the source. Being listed doesn't mean that a versi
 
 ## 1.18.63
 
-Source only for now. Its full preinstall tests and installation aren't confirmed yet.
-
 - A routine that manages a repository can open a pull request from a fork, with `owner:branch` as the `head` of `create_pull`. Before, it could only give a branch of the repository itself. The branch has to be pushed first, which Nightshift's GitHub tool can't do. The tests use a pretend GitHub, and no real pull request has been opened from a fork this way yet. See [Let a routine manage a repository](../README.md#let-a-routine-manage-a-repository), [`src/github-management.ts`](../src/github-management.ts), [the tests](../test/take-in.test.ts) and [the pull request collaboration spec](../openspec/specs/pull-request-collaboration/spec.md).
 - If you choose **Contributor** under **Settings**, **Updates**, you now also enter your fork. Nightshift suggests it from the source folder's Git if it can, and only you can save it. It can't belong to the same account as the main repository, and it's kept if you change the choice. If you had chosen **Contributor** before, the page asks you for the fork, and everything works as before until you save it. See [What this Nightshift is for](../README.md#what-this-nightshift-is-for), [`src/role.ts`](../src/role.ts), [`ui/app.js`](../ui/app.js) and [the form's test](../test/role-form.test.ts).
 - Once the fork is saved, a contributor's routines can only open pull requests into the main repository from the fork's account. Otherwise nothing is sent, and the error names the right form. Agents that can update Nightshift or manage a repository are told the fork and that form. Other repositories and the other choices don't have this limit.
