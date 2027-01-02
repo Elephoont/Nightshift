@@ -19,7 +19,7 @@ import { tempDir, tempPaths, until } from "./helpers.ts";
 const repo = "me/app";
 const ME = { id: 1, login: "me" };
 const FRIEND = { id: 2, login: "Friend" };
-const git = (at: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", "-c", "core.safecrlf=false", ...args], { cwd: at, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const git = (at: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", "-c", "core.safecrlf=false", "-c", "core.symlinks=false", ...args], { cwd: at, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const LINES = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
 const code = (change: Record<number, string> = {}, end = "\n") => LINES.map((line, i) => change[i + 1] ?? line).join(end) + end;
 const PASSES = 'import { test } from "node:test";\ntest("fine", () => {});\n';
