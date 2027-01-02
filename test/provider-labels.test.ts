@@ -48,7 +48,7 @@ test("routine form evaluates provider labels for new, edit and copy", () => {
     useRef: () => ({}),
     parseSchedule: () => ({ kind: "manual" }),
     modelsFor: () => [],
-    Field: "", Problems: "", Check: "", Choice: "", RulesEditor: "", ModelField: "",
+    Head: "", Field: "", Problems: "", Check: "", Choice: "", RulesEditor: "", ModelField: "",
     CREATING: {}, UPDATING: {},
     providerChoiceLabel, providerChoices,
   });
@@ -92,7 +92,7 @@ function component(name: string, bindings: Record<string, unknown>) {
     Pictures: "Pictures", Previews: "Previews", AddPictures: "AddPictures",
     ProviderLabel: "ProviderLabel",
     // Shared pieces from kit.js and their neighbours. What they do on the page is in layout.
-    Icon: "Icon", Tabs: "Tabs", Pager: "Pager", Folded: "Folded", Modal: "Modal", Finder: "Finder", RunLog: "RunLog", Problems: "Problems", Missing: "Missing",
+    Head: "Head", Icon: "Icon", Tabs: "Tabs", Pager: "Pager", Folded: "Folded", Modal: "Modal", Finder: "Finder", RunLog: "RunLog", Problems: "Problems", Missing: "Missing",
     useKept: (_key: string, start: string) => [start, () => {}], active: () => false, ...bindings,
   });
 }

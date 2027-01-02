@@ -14,6 +14,9 @@ const ICONS = {
 };
 export const Icon = ({ name }) => html`<svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${ICONS[name]} /></svg>`;
 
+/** The bar at the top of every page: where you are, and what you can do there. "back" is the page above it, as [address, name]. */
+export const Head = ({ title, back, children }) => html`<header class="top"><div class="where">${back && html`<a href=${back[0]}>${back[1]}</a><span class="soft" aria-hidden="true">/</span>`}<h1 title=${title}>${title}</h1></div><div class="row">${children}</div></header>`;
+
 /** A choice that this browser remembers. */
 export function useKept(key, start) {
   const [value, setValue] = useState(() => localStorage.getItem(key) ?? start);

@@ -1,7 +1,7 @@
 import { html, render, useEffect, useRef, useState } from "/preact.js";
 import { Markdown } from "/markdown.js";
 import { DaysChart } from "/chart.js";
-import { dayName, Folded, grouped, hasUnsaved, Hint, Icon, matches, Modal, Pager, SaveBar, Tabs, useKept, usePages, useUnsaved } from "/kit.js";
+import { dayName, Folded, grouped, hasUnsaved, Head, Hint, Icon, matches, Modal, Pager, SaveBar, Tabs, useKept, usePages, useUnsaved } from "/kit.js";
 import { AddPictures, isOnlyPictures, Pictures, Previews, usePictures } from "/pictures.js";
 import { providerChoiceLabel, providerChoices, providerInfo, runProvider } from "/providers.js";
 import { DAYS, describeStart, parseSchedule, toCron } from "/schedule.js";
@@ -344,12 +344,12 @@ function Inbox({ state, id }) {
       <span class="small soft preview">${preview(i.body)}</span></a>`;
   };
   const unread = state.inbox.some(INBOX_TABS[2][2]);
-  if (!state.inbox.length) return html`<div class="head"><h1>Inbox</h1></div>
+  if (!state.inbox.length) return html`<${Head} title="Inbox" />
     <div class="empty"><p>Nothing here yet. Reports, problems and permission requests from your routines show up here.</p></div>
     ${!state.runs.length && html`<${FirstSteps} state=${state} />`}`;
-  return html`<div class="split mail ${id ? "picked" : ""}">
+  return html`<${Head} title="Inbox">${unread && html`<button onClick=${() => act("POST", "/inbox/read-all")}>Mark all as read</button>`}<//>
+  <div class="split mail ${id ? "picked" : ""}">
     <div class="list">
-      <div class="head"><h1>Inbox</h1>${unread && html`<button onClick=${() => act("POST", "/inbox/read-all")}>Mark all as read</button>`}</div>
       <${Tabs} label="Show" now=${tab} set=${setTab} tabs=${INBOX_TABS.map(([t, name, is]) => [t, name, t === "needs" || t === "unread" ? state.inbox.filter(is).length : 0])} />
       <div class="find"><input type="search" aria-label="Find in your inbox" placeholder="Find in your inbox" value=${find} onInput=${(e) => setFind(e.target.value)} />
         <select aria-label="Group by" value=${by} onChange=${(e) => setBy(e.target.value)}><option value="date">By date</option><option value="routine">By routine</option></select></div>
@@ -448,7 +448,7 @@ function Conversation({ id, state }) {
   const back = html`<a class="back narrow" href="#/chat">All chats</a>`;
   if (!c) return html`<div class="talk">${back}<${Missing} error=${error} /></div>`;
   return html`<div class="talk">${back}
-      <div class="head"><h1>${c.title}</h1><button class="wide" aria-pressed=${details === "yes"} onClick=${() => setDetails(details === "yes" ? "no" : "yes")}>Details</button></div>
+      <div class="head"><h2>${c.title}</h2><button class="wide" aria-pressed=${details === "yes"} onClick=${() => setDetails(details === "yes" ? "no" : "yes")}>Details</button></div>
       ${c.turns.map((t) => html`<section class="turn" key=${t.id}><${Turn} t=${t} state=${state} /></section>`)}
       <${ChatBox} id=${id} busy=${c.turns.some(active)} />
     </div>
@@ -479,7 +479,7 @@ function ChatDetails({ turns }) {
 }
 
 function Chats() {
-  return html`<div class="talk"><div class="head"><h1>New chat</h1></div>
+  return html`<div class="talk"><div class="head"><h2>New chat</h2></div>
     <p class="soft">The agent can look things up, work with your files, run commands and manage your routines. It asks you first where the rules of the <b>Ask Claude</b> routine say so.</p>
     <${ChatBox} /></div>`;
 }
@@ -490,9 +490,9 @@ function ChatPage({ id, state }) {
   const [find, setFind] = useState("");
   const shown = (c?.chats ?? []).filter((x) => matches(find, x.title, x.headline));
   const [page, pager] = usePages(shown, 30, find);
-  return html`<div class="split chats ${id ? "picked" : ""}">
+  return html`<${Head} title="Chat"><a class="button main" href="#/chat">New chat</a><//>
+  <div class="split chats ${id ? "picked" : ""}">
     <div class="list">
-      <div class="head"><h2>Chats</h2><a class="button" href="#/chat" aria-current=${id ? undefined : "page"}>New chat</a></div>
       ${c?.chats.length > 0 && html`<div class="find"><input type="search" aria-label="Find a chat" placeholder="Find a chat" value=${find} onInput=${(e) => setFind(e.target.value)} /></div>`}
       ${!c ? html`<${Missing} error=${error} />` : !shown.length ? html`<p class="soft">${find ? "No chat has that." : "No chats yet."}</p>` : grouped(page, (x) => dayName(x.at)).map(([name, chats]) => html`<section key=${name}><h3>${name}</h3>${chats.map((x) => html`<a key=${x.id} class="line ${x.unread ? "new" : ""}" href="#/chat/${x.id}" aria-current=${x.id === id ? "true" : undefined}>
         <span class="title">${x.title}</span>${x.status !== "succeeded" && html`<${Status} run=${x} />`}<span class="small soft">${when(x.at)}</span></a>`)}</section>`)}
@@ -602,7 +602,7 @@ function Ideas({ state: { routines } }) {
   const [level, setLevel] = useState("");
   const shown = (b?.ideas ?? []).filter((i) => matches(find, i.title, i.about) && (!routine || i.routineId === routine) && (!level || (i.rating ? JSON.parse(i.rating).level : "none") === level));
   const gone = (b?.ideas ?? []).filter((i) => i.status === "dropped").length;
-  return html`<div class="head"><h1>Ideas</h1><button class="main" onClick=${() => setAdding(true)}>New idea</button></div>
+  return html`<${Head} title="Ideas"><button class="main" onClick=${() => setAdding(true)}>New idea</button><//>
     <p class="soft">Things that a routine could do some day. A routine that sees this board can take an idea that fits its task, and no two can take the same one. What routines suggest waits for your approval first.</p>
     ${!routines.some(seesBoard) && html`<div class="note">No routine sees this board yet. Edit a routine and turn on <b>Ideas board</b> to let it take ideas.</div>`}
     ${adding && html`<${Modal} title="New idea" close=${() => setAdding(false)}><${IdeaForm} routines=${routines} close=${() => setAdding(false)} /><//>`}
@@ -676,7 +676,7 @@ function Routines({ state }) {
     return html`<span class="soft">${!r.enabled ? "Off" : r.nextRun ? when(r.nextRun) : startsItself(r) ? "Starts by itself" : "By hand"}</span>`;
   };
   const sort = (id, label) => html`<th aria-sort=${by === id ? (id === "last" ? "descending" : "ascending") : undefined}><button class="sort" onClick=${() => setBy(id)}>${label}${by === id ? (id === "last" ? " ↓" : " ↑") : ""}</button></th>`;
-  return html`<div class="head"><h1>Routines</h1><a class="button main" href="#/routines/new">New routine</a></div>
+  return html`<${Head} title="Routines"><a class="button main" href="#/routines/new">New routine</a><//>
     <${Tabs} label="Show" now=${tab} set=${setTab} tabs=${[["routines", "Your routines"], ["changes", "What agents changed"]]} />
     ${tab === "changes" ? html`<${Controls} />` : !state.routines.length
       ? html`<div class="empty"><p>A routine is a set of instructions that an agent follows on a schedule. It remembers what it learned between runs.</p><a class="button main" href="#/routines/new">Create your first routine</a></div>`
@@ -801,7 +801,7 @@ function RoutineView({ id, tab, state }) {
     if (await act("DELETE", `/routines/${id}`)) go("/routines");
   };
   if (r.problems.length) {
-    return html`<a class="back" href="#/routines">Routines</a><div class="head"><h1>${r.name}</h1><button class="danger" onClick=${remove}>Delete</button></div>
+    return html`<${Head} title=${r.name} back=${["#/routines", "Routines"]}><button class="danger" onClick=${remove}>Delete</button><//>
       <${Problems} list=${r.problems} /><p>It won't run until this is fixed. Edit <code>routines\\${id}\\routine.yaml</code> in Nightshift's data folder.</p>`;
   }
   const tabs = ROUTINE_TABS.filter(([t]) => r.approved || !["memory", "runs"].includes(t));
@@ -820,14 +820,13 @@ function RoutineView({ id, tab, state }) {
         <${Copy} text=${r.address.here} label="On this PC" />${r.address.network ? html`<${Copy} text=${r.address.network} label="From other devices on your network" />` : html`<p class="small soft">Other devices can't reach it. You can change that under <a href="#/settings/devices">Settings</a>.</p>`}</div>`}
       ${r.approved && html`<div class="card"><b>Leave it a note</b><${ReplyBox} routineId=${id} about="A note from you" /></div>`}</div>
     ${r.approved && html`<div><div class="head"><h2>Latest runs</h2>${r.runs.length > 5 && html`<a href="#/routines/${id}/runs">See all</a>`}</div><${RunTable} runs=${r.runs.slice(0, 5)} state=${state} /></div>`}</div>`;
-  return html`<a class="back" href="#/routines">Routines</a>
-    <div class="head"><h1>${r.name}</h1><div class="row">
+  return html`<${Head} title=${r.name} back=${["#/routines", "Routines"]}>
       ${running ? html`<a class="button main" href="#/runs/${running.id}">See it running</a>` : r.approved && html`<button class="main" onClick=${() => startRun(id)}>Run now</button>`}
       <a class="button" href="#/routines/${id}/edit">Edit</a>
       <a class="button" href="#/routines/new/copy/${id}">Duplicate</a>
       ${r.approved && startsItself(r) && html`<button onClick=${() => act("PUT", `/routines/${id}/enabled`, { enabled: !r.enabled })}>${r.enabled ? "Turn off" : "Turn on"}</button>`}
       <button class="danger" onClick=${remove}>Delete</button>
-    </div></div>
+    <//>
     ${!r.approved && html`<div class="note item"><span>${r.creatorName ?? "Another routine"} suggested this. It can't run until you approve it. Look at its instructions and permissions first.</span><button class="main" onClick=${() => act("POST", `/routines/${id}/approve`)}>Approve</button></div>`}
     ${r.notes.length ? html`<div class="note">${r.notes.map((n) => html`<div>${n}</div>`)}</div>` : null}
     ${r.paused && html`<div class="note item"><span>${r.paused}</span><button onClick=${() => act("POST", `/routines/${id}/resume`)}>Resume</button></div>`}
@@ -917,8 +916,8 @@ function RoutineForm({ id, initial, state, draft }) {
     }
   };
 
-  return html`<a class="back" href=${id ? `#/routines/${id}` : "#/routines"}>${id ? initial.name : "Routines"}</a>
-    <div class="head" ref=${top}><h1>${id ? "Edit routine" : "New routine"}</h1></div>
+  return html`<${Head} title=${id ? "Edit routine" : "New routine"} back=${id ? [`#/routines/${id}`, initial.name] : ["#/routines", "Routines"]} />
+    <div class="start" ref=${top}></div>
     ${restored}
     <${Problems} list=${problems} />
     <div class="with-nav"><nav class="jump" aria-label="Parts of this form">${[["what", "Name and instructions"], ["when", "When it runs"], ["where", "Where it works"], ["may", "What it may do"], ["who", "Who does the work"], ["limits", "Limits and notifications"]].map(([to, label]) => html`<button type="button" onClick=${() => document.getElementById(`form-${to}`).scrollIntoView()}>${label}</button>`)}</nav>
@@ -1021,7 +1020,7 @@ function NewRoutine({ from, copyOf, state }) {
   if (chosen) return html`<${RoutineForm} initial=${chosen.routine} state=${state} draft=${from} />`;
   if (!templates || from) return html`<${Missing} error=${error ?? (templates && { problems: ["There's no template with that name."] })} />`;
   const card = (id, title, about, when) => html`<a class="card pick" href="#/routines/new/${id}" key=${id}><b>${title}</b><span>${about}</span>${when && html`<span class="small soft">${when}</span>`}</a>`;
-  return html`<a class="back" href="#/routines">Routines</a><div class="head"><h1>New routine</h1></div>
+  return html`<${Head} title="New routine" back=${["#/routines", "Routines"]} />
     <p>Start from an empty form or a ready-made routine. You can change everything before you save it.</p>
     <div class="picks">${card("blank", "Empty form", "Write your own instructions.")}${templates.map((t) => card(t.id, t.title, t.about, describeStart(t.routine)))}</div>`;
 }
@@ -1089,7 +1088,7 @@ function Runs({ state, day, routineId }) {
   const names = [...new Map([...state.runs.map((r) => [r.routineId, r.routineName]), ...state.routines.map((r) => [r.id, r.name])])].sort((a, b) => a[1].localeCompare(b[1]));
   const today = state.runs.filter((r) => r.createdAt >= midnight);
   const tile = (n, label, tone, change) => html`<button class="card tile" onClick=${() => set({ kind: "", since: "", ...change })}><b class=${n ? `status ${tone}` : "soft"}>${n}</b><span class="small soft">${label}</span></button>`;
-  return html`<div class="head"><h1>Runs</h1></div>
+  return html`<${Head} title="Runs" />
     <div class="tiles">
       ${tile(state.runs.filter((r) => r.status === "running").length, "Running now", "running", { kind: "working" })}
       ${tile(state.waits.length, "Waiting", "waiting", { kind: "working" })}
@@ -1151,11 +1150,10 @@ function RunView({ id, state }) {
     ["Provider", html`<${ProviderLabel} provider=${provider} />`], ["Model", r.provider && provider === r.provider && r.model],
     ["Tokens", spent(r)], ["Tool calls", String(r.toolCalls)], ["Subagents", subagents], ["Refused", r.blocked],
   ].filter(([, fact]) => fact);
-  return html`<a class="back" href="#/routines/${r.routineId}">${r.routineName}</a>
-    <div class="head"><h1>${r.headline ?? r.routineName}</h1><${Status} run=${r} />
+  return html`<${Head} title=${r.headline ?? r.routineName} back=${[`#/routines/${r.routineId}`, r.routineName]}><${Status} run=${r} />
       ${active(r) ? html`<button class="danger" onClick=${() => act("POST", `/runs/${id}/stop`)}>Stop</button>` : !inChat(r) && r.routineExists && (r.reply ? html`<button onClick=${resend}>Send reply again</button>` : html`<button onClick=${() => startRun(r.routineId)}>Run again</button>`)}
       ${inChat(r) && html`<a class="button main" href="#/chat/${r.thread}">Open the chat</a>`}
-    </div>
+    <//>
     <div class="two"><div>
     ${r.reply && html`<div class="card"><div class="small soft">You replied to <a href="#/runs/${r.continues}">an earlier run</a></div>${!isOnlyPictures(r.reply, sent) && html`<div style=${{ whiteSpace: "pre-wrap" }}>${r.reply}</div>`}<${Pictures} list=${sent} label="Pictures you sent" /></div>`}
     ${!r.reply && sent.length > 0 && html`<div class="card"><div class="small soft">Pictures you sent</div><${Pictures} list=${sent} label="Pictures you sent" /></div>`}
@@ -1560,8 +1558,9 @@ function Settings({ state, section, part }) {
   const found = find.trim() ? SETTINGS.flatMap(([id, title, parts]) => parts.filter(([, name, words]) => matches(find, title, name, words)).map(([to, name]) => [id, title, to, name])) : null;
   const panel = (id, body) => html`<section class="panel" id=${`set-${id}`} key=${id}>${body}</section>`;
   const on = (id, panels) => html`<div class="panels" key=${id} hidden=${id !== now}>${panels}</div>`;
-  return html`<div class="with-nav">
-    <div class="jump"><h1>Settings</h1>
+  return html`<${Head} title="Settings" />
+  <div class="with-nav">
+    <div class="jump">
       <input type="search" aria-label="Find a setting" placeholder="Find a setting" value=${find} onInput=${(e) => setFind(e.target.value)} />
       ${found && html`<div class="found-list" role="status">${found.length ? found.map(([id, title, to, name]) => html`<a key=${to} href="#/settings/${id}/${to}" onClick=${() => setFind("")}>${name}<span class="small soft">${title}</span></a>`) : html`<p class="small soft">No setting has that.</p>`}</div>`}
       ${!found && html`<nav aria-label="Settings">${SETTINGS.map(([id, title]) => html`<a key=${id} href="#/settings/${id}" aria-current=${id === now ? "page" : undefined}>${title}</a>`)}</nav>`}
@@ -1617,17 +1616,14 @@ function Usage({ state }) {
   const last = useRef(null);
   if (fresh) last.current = fresh;
   const u = last.current; // keeps the old numbers on screen until the new ones are there
-  if (!u) return html`<div class="head"><h1>Usage</h1></div><${Missing} error=${error} />`;
+  if (!u) return html`<${Head} title="Usage" /><${Missing} error=${error} />`;
   const [name, before] = PERIODS[u.period];
   const next = u.period.startsWith("next");
   const lastDay = new Date(u.end - 1).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   const young = u.since && Date.now() - u.since < 7 * 86_400_000;
   const whole = (x) => count(x.used + x.expected);
   const planned = u.unknown.length;
-  return html`<div class="head"><h1>Usage</h1></div>
-    <div class="find">
-      <select aria-label="Period" value=${period} onChange=${(e) => setPeriod(e.target.value)}>${Object.entries(PERIODS).map(([value, [label]]) => html`<option value=${value}>${label}</option>`)}</select>
-    </div>
+  return html`<${Head} title="Usage"><select aria-label="Period" value=${period} onChange=${(e) => setPeriod(e.target.value)}>${Object.entries(PERIODS).map(([value, [label]]) => html`<option value=${value}>${label}</option>`)}</select><//>
     <div class=${fresh ? "" : "old"}>
     <div class="tiles">
       ${!next && html`<div class="card"><div class="small soft">Used so far</div><b>${spent(u)}</b><div class="small soft">tokens ${name.toLowerCase()}</div></div>`}

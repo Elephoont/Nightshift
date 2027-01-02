@@ -53,12 +53,21 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   await page.look(`document.querySelector(".line").click()`);
   await until("it to be read", read);
 
+  const bars = new Map<string, string[]>();
   for (const width of [2_560, 1_280, 390]) {
     await page.size(width, 900);
     for (const to of ["inbox", "chat", "ideas", "routines", "runs", "runs/run-5", "usage", "settings/connections"]) {
       await page.look(`location.hash = "#/${to}"`);
       await has(to, `location.hash === "#/${to}" && !!document.querySelector("main h1, main h2") && !document.querySelector("main").textContent.includes("Loading...")`);
       assert.ok((await page.look("document.documentElement.scrollWidth - innerWidth")) <= 0, `nothing sticks out of ${to} at ${width}`);
+      if (width > 390) bars.set(`${width} ${to}`, await page.look(`(() => { const top = document.querySelector("main .top"), h = top.querySelector("h1"), { left, right, top: y, height } = top.getBoundingClientRect(); return [left, y, height, Math.round(innerWidth - right) <= 15, getComputedStyle(h).fontSize, top.querySelector("a[href]:first-child + span") ? "under another" : h.getBoundingClientRect().left].map(String); })()`));
     }
+  }
+  // The bar at the top is the same on every page. Only a page under another one has that one's name before its own.
+  const want = ["210", "0", "64", "true", "20px"];
+  for (const [where, [...bar]] of bars) {
+    const title = bar.pop();
+    assert.deepEqual(bar, want, where);
+    assert.ok(title === "234" || title === "under another", `${where}: the title starts at ${title}`);
   }
 });
