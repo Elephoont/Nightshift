@@ -1,0 +1,8 @@
+- [x] Merge in an isolated Git folder, and refuse conflicts, links, private files and Git's own settings files.
+- [x] Test the merged copy, then write the source with a way back, also after a crash.
+- [x] Ask for the yes on one commit, and point `merge_pull` here.
+- [x] Add the setting, and hold the GitHub tool, the prompt and `app_settings` to it.
+- [x] Leave the browser out of what the file search gets.
+- [x] Test leveling a checkout that's behind, with temporary repositories.
+- [ ] Verify the full preinstall and restart of 1.18.62.
+- [ ] Take in a real pull request.

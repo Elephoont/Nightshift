@@ -25,7 +25,9 @@ export interface SearchRequest {
 
 export function search(request: SearchRequest): Promise<string> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: request });
+    // What a browser may open says nothing about files, and a function in it can't be copied to a worker.
+    const { browser: _, ...ctx } = request.ctx;
+    const worker = new Worker(new URL(import.meta.url), { workerData: { ...request, ctx } satisfies SearchRequest });
     const timer = setTimeout(() => {
       resolve("That took too long and was stopped. Try a smaller folder or a simpler pattern.");
       void worker.terminate();

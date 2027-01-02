@@ -55,3 +55,36 @@ A review SHALL be refused if the head isn't the given full SHA, and SHALL NOT ap
 
 - **WHEN** the head changes before the user says yes
 - **THEN** nothing is merged, and the new commit needs a yes of its own
+
+### Requirement: Take a pull request into the source
+
+On the main Nightshift, a pull request SHALL only get into the source after the user's yes for its head SHA, and nothing of it SHALL be fetched or run before that. It SHALL be merged with the source as it is, including uncommitted work, in an isolated Git folder that ignores the settings and attributes of the PC and the pull request. The source SHALL only be written after all tests passed on the merged copy, while no run is active, and only if it's still what was merged. Otherwise it SHALL be merged and tested again, 3 times at most. The source's own Git SHALL only be read. A source whose HEAD isn't the newest commit of main SHALL be refused before the user is asked.
+
+#### Scenario: A stale branch without conflicts
+
+- **WHEN** a branch from an older main is taken in and its tests pass
+- **THEN** the source has both changes, the version is installed, the notice names pull request, SHA and author, and the next own version still has the change
+
+#### Scenario: A conflict or a failed test
+
+- **WHEN** both sides changed the same lines, or a test fails on the merged copy
+- **THEN** the source is unchanged, the notice or answer says why, and no repair run starts
+
+#### Scenario: A crash while the source is written
+
+- **WHEN** Nightshift starts again after only some files were written
+- **THEN** the source is put back, or completed if that version is running, and a file that someone else changed since is left alone and named
+
+#### Scenario: A hostile pull request
+
+- **WHEN** it changes Git's own settings files, or has links, submodules or a file that the source ignores
+- **THEN** it's refused, and nothing changes
+
+### Requirement: Know what this Nightshift is for
+
+Nightshift SHALL be for use only, a contributor's or the main one, and only the user SHALL set that. A new database SHALL start as use only. An older one SHALL stay without a role and be asked once. Without a role, pull requests SHALL NOT be taken in, and someone else's pull request to the repository of its own source SHALL NOT be merged on GitHub. Only the main one or one without a role SHALL publish releases. A copy that isn't the main one SHALL NOT merge into the main repository through the GitHub tool.
+
+#### Scenario: A contributor uses the main one's routines
+
+- **WHEN** a routine on a contributor's Nightshift publishes a release or merges into the main repository
+- **THEN** it's refused, and the answer says why

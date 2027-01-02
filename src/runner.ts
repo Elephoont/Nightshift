@@ -13,7 +13,8 @@ import { hasGemini, runGemini, showsPictures } from "./gemini.ts";
 import { canResumeCodex, CODEX_MISSING, type CodexAccount, codexSignIn, findCodex, runCodex } from "./codex.ts";
 import { PROGRAM, type Paths, readFile } from "./config.ts";
 import { CONNECTIONS } from "./connections.ts";
-import { githubManagementAccess } from "./github-management.ts";
+import { githubManagementAccess, type TakesIn } from "./github-management.ts";
+import { aboutRole, standing } from "./role.ts";
 import { GitHubPosts } from "./github-posts.ts";
 import { CONTROL, type Controls } from "./control.ts";
 import { checkPace, childOf, MAX_CREATED, MAX_WAITING, type Wanted } from "./create.ts";
@@ -904,6 +905,27 @@ export class Runner extends EventEmitter<{ change: [] }> {
     return byItself ? `Version ${version} is on its way. ${next}` : `Version ${version} is in the user's inbox. Nothing happens until they approve it, so mention it in your report and don't wait. ${next}`;
   }
 
+  /** For a run that takes a friend's pull request into Nightshift's source. */
+  #takesIn(run: Run): TakesIn | undefined {
+    const { db } = this.#d;
+    const { updater } = this;
+    return updater ? {
+      origin: () => updater.origin,
+      may: (repo) => updater.mayTakeIn(repo),
+      checkLevel: (main) => updater.checkLevel(main),
+      taken: () => updater.takenIn,
+      start: async (pull, token) => {
+        const { id, version, files } = await updater.takeIn(pull, token, { runId: run.id, routineId: run.routineId });
+        const what = `pull request #${pull.number} by ${pull.author}`;
+        const list = files.map((f) => `- \`${f}\``).join("\n");
+        db.addInbox(run, "update", `${run.routineName} is taking in ${what}, as Nightshift ${version}`, `${pull.title}\n\nYou said yes to commit ${pull.sha}. It fits the source as it is now, and is being tested with it. The source only changes if the tests pass. It changes ${plural(files.length, "file")}:\n\n${list}`, { about: id, answer: "allowed" });
+        db.addEvent(run.id, "note", `Merged ${what} with the source, to be tested as Nightshift ${version}`, `${pull.sha}\n\n${list}`);
+        this.emit("change");
+        return `It fits the source, and is being tested as version ${version}. If the tests pass, it's written to the source and installed when no routine is running. That can't be before this run is over, so finish as usual. Your next run is told how it went. Nothing goes onto the main branch before that, and don't merge the pull request on GitHub.`;
+      },
+    } : undefined;
+  }
+
   // Files that runs changed directly
 
   /** What a run changed outside a copy, and what can be undone. */
@@ -1502,7 +1524,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const rating = readRating(run.rating);
       // Yours isn't up to an agent, and there's nothing above large.
       const canRaise = !!rating && rating.by !== null && levelOf(rating) !== "large";
-      const about = { routine, policy: rules, startable, difficulty: rating && { text: inFull(rating, "the user"), idea: rating.idea, canRaise }, added: addedTo(run), now: new Date(), keptChanges: goesOnWithChanges, githubManagement: !!githubAccess() };
+      const about = { routine, policy: rules, startable, difficulty: rating && { text: inFull(rating, "the user"), idea: rating.idea, canRaise }, added: addedTo(run), now: new Date(), keptChanges: goesOnWithChanges, githubManagement: !!githubAccess(), role: aboutRole(standing(db)) };
       const words = cutOff
         ? buildCarryOn({ ...about, replies })
         : resume
@@ -1532,7 +1554,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       db.updateRun(run.id, { folder, model: model ?? "default" });
       const { connections } = routine;
-      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), confirm: (wants, reason, input) => confirm(reason, input, wants, "your GitHub repository") },keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
+      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), confirm: (wants, reason, input) => confirm(reason, input, wants, "your GitHub repository"), standing: () => standing(db), takeIn: this.#takesIn(run) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
         ...tool,
         // They look at your own folder, so a path in the copy means the same one there.
         run: (args) => tool.run(copy && tool.name !== "github_request" ? Object.fromEntries(Object.entries(args ?? {}).map(([k, v]) => [k, typeof v === "string" && path.isAbsolute(v) && isInside(v, folder) ? path.join(real.folder, path.relative(folder, path.resolve(v))) : v])) : args),

@@ -371,6 +371,7 @@ test("the board's buttons start, queue and move ideas", { skip: !browser && "nee
 
   // Claude can't be reached here, so the run can't do anything. It's one run, and the card says what came of it.
   await press("Second", "Take out of the queue");
+  await until("it to be out before the pause ends", async () => /Goes to Worker/.test(await shows("Second")));
   await app.api("PUT", "/paused", { paused: false });
   await until("Start to be there", async () => /Start/.test(await shows("Second")));
   await press("Second", "Start");

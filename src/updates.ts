@@ -18,12 +18,14 @@ import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./co
 import { lineDiff } from "./diff.ts";
 import { parseGitHubRepo } from "./github-management.ts";
 import type { KeptRelease } from "./release-publish.ts";
-import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, newer, readReleaseAsset, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
+import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, newer, readReleaseAsset, releasePaths, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
 import { updateFailureDetails } from "./prompt.ts";
 import type { Runner } from "./runner.ts";
 import type { Db } from "./store/db.ts";
 import { type Routines, stamp } from "./store/routines.ts";
+import { sameRepo, setStanding, type Standing, standing } from "./role.ts";
 import { ValidationError } from "./store/validate.ts";
+import { checkLevel, type Merged, mergePull, originOf, overlay, type PullToTake, settleMerge, unchangedSince, writeMerge } from "./take-in.ts";
 import type { FileChange, Routine } from "./types.ts";
 
 export { ITEMS } from "./release-update.ts";
@@ -78,7 +80,29 @@ interface Job {
   /** Why that didn't pass. Only for the notice, so it isn't part of the evidence that's kept. */
   smokeReason?: string;
   tracked?: string[];
+  /** The pull request that this version takes in, and the folder in "updates" with the merge (see take-in.ts). */
+  takes?: PullToTake & { folder: string };
 }
+
+/** What only counts for one copy, if the source changed and a new one has to be tested. */
+const OF_ONE_COPY = ["ready", "testsPassed", "testEvidence", "sourceDigest", "assetDigest", "stagedSmoke", "smokeReason", "tracked"] as const;
+/** How often a pull request is merged and tested, if the source keeps changing meanwhile. */
+const MERGES = 3;
+
+/** A pull request that's in a version installed here. The commit of that version on main has to name its author. */
+export interface TakenIn {
+  repo: string;
+  number: number;
+  sha: string;
+  title: string;
+  author: string;
+  credit: string;
+  version: string;
+  at: number;
+}
+
+const aboutPull = (p: PullToTake) => `pull request #${p.number} by ${p.author}, commit ${p.sha}`;
+const creditOf = (p: PullToTake) => `Co-authored-by: ${p.author} <${p.authorId === null ? "" : `${p.authorId}+`}${p.author}@users.noreply.github.com>`;
 
 /** What's kept next to a release file. */
 interface Evidence {
@@ -120,6 +144,9 @@ export interface UpdaterDeps {
   app?: string;
   source?: string | null;
   installed?: boolean;
+  /** Also only for tests: where pull requests are fetched from, and what installs a version. */
+  remote?: string;
+  install?: (folder: string) => Promise<number | null>;
 }
 
 function filesIn(root: string, items: string[]): string[] {
@@ -239,6 +266,8 @@ export class Updater {
   readonly #d: UpdaterDeps;
   readonly #app: string;
   #job: Job | null = null;
+  /** A pull request is being fetched and merged, so there's no job yet. */
+  #merging = false;
   #child: ChildProcess | null = null;
   #closed = false;
   #releaseTimer?: NodeJS.Timeout;
@@ -264,7 +293,27 @@ export class Updater {
   }
 
   get busy(): boolean {
-    return this.#job !== null;
+    return this.#job !== null || this.#merging;
+  }
+
+  /** What this Nightshift is for. */
+  get standing(): Standing {
+    return standing(this.#d.db);
+  }
+
+  setStanding(role: unknown, repo: unknown): void {
+    setStanding(this.#d.db, role, repo);
+    this.#d.runner.emit("change");
+  }
+
+  /** The repository that the source comes from, as its own Git says. */
+  get origin(): string | null {
+    return this.source && originOf(this.source);
+  }
+
+  /** The newest pull requests that were taken in, newest first. */
+  get takenIn(): TakenIn[] {
+    return JSON.parse(this.#d.db.setting("takenIn") || "[]");
   }
 
   /** The folder you've set, or else the one it was installed from. */
@@ -371,9 +420,9 @@ export class Updater {
   }
 
   /** For the Settings page. */
-  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null } } {
+  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null } } {
     const last = JSON.parse(this.#d.db.setting("releaseCheck") || "null") as ReleaseLook | null;
-    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, releases: { ...this.releases, last, failed: this.#failedRelease() } };
+    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: this.origin ?? this.releases.repo }, releases: { ...this.releases, last, failed: this.#failedRelease() } };
     try {
       const source = this.#check();
       return { ...base, version: versionOf(source), files: compare(this.#app, source).map((f) => f.path), problem: null };
@@ -393,10 +442,7 @@ export class Updater {
       try {
         tracked = trackedReleasePaths(source);
       } catch {} // A local install can proceed without Git evidence.
-      for (const file of filesIn(source, [...ITEMS, ...ALSO])) {
-        fs.mkdirSync(path.dirname(path.join(to, file)), { recursive: true });
-        fs.copyFileSync(path.join(source, file), path.join(to, file));
-      }
+      this.#copy(source, to);
       try {
         if (tracked.length) fs.writeFileSync(path.join(to, ".release-inputs.json"), JSON.stringify(tracked), { flag: "wx" });
       } catch {} // A local install can proceed without a recorded path list.
@@ -406,6 +452,81 @@ export class Updater {
     } catch (e) {
       this.discard(id);
       throw e;
+    }
+  }
+
+  /** Throws if this Nightshift can't take in pull requests of this repository now. */
+  mayTakeIn(repo: string): void {
+    const { role, repo: main } = this.standing;
+    if (role !== "main") throw new ValidationError([`${role ? "This isn't the main Nightshift" : "It hasn't been chosen yet what this Nightshift is for"}, and only the main one takes in pull requests. Only the user can change that, under Settings, Updates.`]);
+    if (!sameRepo(main, repo)) throw new ValidationError([`The main repository is ${main}, so only its pull requests can be taken in.`]);
+    this.#check();
+    if (this.busy) throw new ValidationError(["An update is being installed already. Take in the pull request after that."]);
+  }
+
+  /** Throws unless the source folder's Git is at this commit, which is the newest on main. */
+  checkLevel(main: string): Promise<void> {
+    return checkLevel(this.#check(), main);
+  }
+
+  /**
+   * Merges a pull request with the source in a folder of its own, and then tests and installs that like any update.
+   * The source itself only changes once the tests have passed. Call it only with the user's yes for this commit.
+   */
+  async takeIn(pull: PullToTake, token: string, by: AskedBy): Promise<{ id: string; version: string; files: string[] }> {
+    this.mayTakeIn(pull.repo);
+    const folder = `take-in-${stamp()}-${randomBytes(4).toString("hex")}`;
+    this.#merging = true;
+    try {
+      const merged = await this.#merge(pull, folder, token);
+      if (this.#closed) throw new ValidationError(["Nightshift was closed."]);
+      const id = this.#stage(folder, merged);
+      try {
+        this.start(id, by, undefined, { ...pull, folder });
+      } catch (e) {
+        this.discard(id);
+        throw e;
+      }
+      return { id, version: merged.version, files: merged.files.map((f) => f.path) };
+    } catch (e) {
+      this.discard(folder);
+      throw e;
+    } finally {
+      this.#merging = false;
+      if (!this.#job && !this.#closed) this.#d.runner.release(); // what waited for this can start
+    }
+  }
+
+  #merge(pull: PullToTake, folder: string, token: string): Promise<Merged> {
+    const next = (found: string[]) => {
+      const highest = [versionOf(this.#app), ...found].reduce((a, b) => newer(b, a) ?? a);
+      const [major, minor, patch] = highest.split(".").map(Number);
+      return `${major}.${minor}.${patch + 1}`;
+    };
+    return mergePull(this.#at(folder), this.#check(), pull, token, next, this.#d.remote);
+  }
+
+  /** Makes the copy that's tested and installed: the source, with the merge over it. */
+  #stage(folder: string, merged: Merged): string {
+    const id = `${stamp()}-${randomBytes(4).toString("hex")}`;
+    const to = this.#at(id);
+    try {
+      this.#copy(merged.source, to);
+      overlay(this.#at(folder), merged, to, [...ITEMS, ...ALSO]);
+      fs.writeFileSync(path.join(to, ".release-inputs.json"), JSON.stringify(releasePaths(merged.names)), { flag: "wx" });
+      if (versionOf(to) !== merged.version) throw new Error("The merged copy has another version than it should.");
+      if (!preinstallTests(to).length) throw new ValidationError(["The source has no tests, and a pull request is only taken in if they pass."]);
+      return id;
+    } catch (e) {
+      this.discard(id);
+      throw e;
+    }
+  }
+
+  #copy(source: string, to: string): void {
+    for (const file of filesIn(source, [...ITEMS, ...ALSO])) {
+      fs.mkdirSync(path.dirname(path.join(to, file)), { recursive: true });
+      fs.copyFileSync(path.join(source, file), path.join(to, file));
     }
   }
 
@@ -422,21 +543,22 @@ export class Updater {
     } catch {} // the next start tidies up
   }
 
-  /** Tests and installs a copy. It goes on by itself, and the inbox gets the outcome. "release" says which one it is, if it's from GitHub. */
-  start(id: string, by: AskedBy, release?: string): void {
+  /** Tests and installs a copy. It goes on by itself, and the inbox gets the outcome. "release" says which one it is, if it's from GitHub, and "takes" which pull request is in it. */
+  start(id: string, by: AskedBy, release?: string, takes?: Job["takes"]): void {
     if (this.#job) throw new ValidationError([`Version ${this.#job.version} is being installed already. Wait until that's done.`]);
     const folder = this.#at(id);
     if (!fs.existsSync(folder)) throw new ValidationError(["That update isn't there any more. Ask for it again."]);
-    const job: Job = { id, version: versionOf(folder), stage: "checking", by, app: path.basename(this.#app), release };
+    const job: Job = { id, version: versionOf(folder), stage: "checking", by, app: path.basename(this.#app), release, takes };
     this.#job = job;
     this.#dropFix(job);
     this.#go("checking");
     void this.#work(job, folder).catch((e: Error) => {
       if (this.#closed) return; // the next start tells you
+      const left = this.#settle(job, false);
       this.#job = null;
       this.#d.db.setSetting("updating", "");
-      this.discard(id);
-      this.#tell(job, false, e.message, true);
+      this.discard(job.id);
+      this.#tell(job, false, left + e.message, true);
       this.#d.runner.emit("change");
       this.#d.runner.release();
     });
@@ -448,7 +570,63 @@ export class Updater {
     this.#d.runner.emit("change");
   }
 
+  /** Finishes writing a pull request to the source, or puts the source back. Says what it couldn't do. */
+  #settle(job: Job, installed: boolean): string {
+    if (!job.takes) return "";
+    const { folder } = job.takes;
+    let problem: string;
+    try {
+      const left = settleMerge(this.#at(folder), installed);
+      if (!left.length) {
+        this.discard(folder);
+        return "";
+      }
+      problem = `These files of the source had changed meanwhile, so they were left as they are: ${left.join(", ")}.`;
+    } catch (e) {
+      problem = `The source couldn't be ${installed ? "finished" : "put back"}: ${(e as Error).message}`;
+    }
+    this.#d.db.setSetting("keptMerge", folder); // tidy() leaves it, because it has the files from before
+    return `${problem} What they were before and after the pull request is in ${this.#at(folder)}.\n\n`;
+  }
+
+  /** A pull request goes to the source once its tests have passed and nothing runs. If the source has changed, that's merged and tested first. */
   async #work(job: Job, folder: string): Promise<void> {
+    for (let n = 1; ; n++) {
+      await this.#test(job, folder);
+      if (this.#closed) return;
+      this.#go("waiting");
+      await this.#idle();
+      if (this.#closed) return;
+      if (!job.takes) break;
+      const at = this.#at(job.takes.folder);
+      if (await unchangedSince(JSON.parse(readFile(path.join(at, "merge.json"))) as Merged)) {
+        if (this.#closed) return;
+        writeMerge(at);
+        break;
+      }
+      if (n === MERGES) throw new Error(`The source changed each of the ${MERGES} times that the pull request had been tested with it, so it wasn't installed and the source stays as it is.`);
+      this.#d.runner.release();
+      // Everything of the pull request is there already, so this doesn't need the token.
+      const merged = await this.#merge(job.takes, job.takes.folder, "");
+      if (this.#closed) return;
+      const id = this.#stage(job.takes.folder, merged);
+      this.discard(job.id);
+      for (const key of OF_ONE_COPY) delete job[key];
+      Object.assign(job, { id, version: merged.version });
+      folder = this.#at(id);
+      this.#go("checking");
+    }
+    if (job.sourceDigest && snapshotDigest(folder) !== job.sourceDigest) {
+      delete job.sourceDigest;
+      delete job.assetDigest;
+    }
+    this.#go("installing");
+    const code = await (this.#d.install ?? ((at) => this.#install(at)))(folder);
+    // If it had worked, this process would be gone by now.
+    throw new Error(`The installer stopped (code ${code}), and the version you had is still running.\n\n${this.#said()}`);
+  }
+
+  async #test(job: Job, folder: string): Promise<void> {
     let tracked: string[] = [];
     try {
       const saved: unknown = JSON.parse(readFile(path.join(folder, ".release-inputs.json")) || "[]");
@@ -502,17 +680,6 @@ export class Updater {
       job.sourceDigest = beforeTests;
       if (tracked.length) await this.#package(job, folder, tracked, beforeTests, env);
     }
-    if (this.#closed) return;
-    this.#go("waiting");
-    await this.#idle();
-    if (job.sourceDigest && snapshotDigest(folder) !== job.sourceDigest) {
-      delete job.sourceDigest;
-      delete job.assetDigest;
-    }
-    this.#go("installing");
-    const code = await this.#install(folder);
-    // If it had worked, this process would be gone by now.
-    throw new Error(`The installer stopped (code ${code}), and the version you had is still running.\n\n${this.#said()}`);
   }
 
   async #package(job: Job, folder: string, tracked: string[], sourceDigest: string, env: NodeJS.ProcessEnv): Promise<void> {
@@ -733,7 +900,7 @@ export class Updater {
   #dropFix(job: Job): void {
     const { db, runner } = this.#d;
     const last = this.#fixing;
-    if (!last || job.release || last.runId === job.by?.runId) return;
+    if (!last || job.release || job.takes || last.runId === job.by?.runId) return;
     if (runner.drop(last.runId, `Nightshift ${job.version} is being installed now, so the failed update that this run was for doesn't need fixing any more.`)) db.setSetting("fixingUpdate", "");
   }
 
@@ -749,6 +916,9 @@ export class Updater {
     const { db } = this.#d;
     const run = job.by && db.run(job.by.runId);
     const title = worked ? `Nightshift ${job.version} is installed` : `Nightshift ${job.version} wasn't installed`;
+    if (job.takes) text = worked
+      ? `It has ${aboutPull(job.takes)}, which is in the source now. ${text} The commit of this version on main has to name its author: ${creditOf(job.takes)}`
+      : `It would have taken in ${aboutPull(job.takes)}, which isn't in the source now. To try again, it has to be taken in again, with a new yes. ${text}`;
     if (job.testEvidence) text = `${text}\n\nUpdate attempt ${job.id}\n${job.testEvidence}`;
     if (worked && job.testsPassed && job.sourceDigest) {
       text += `\nSource provenance: attempt ${job.id}, version ${job.version}, preinstall passed, manifest SHA-256 ${job.sourceDigest}.`;
@@ -759,7 +929,8 @@ export class Updater {
       }
     }
     const notice = `(From Nightshift itself) ${title}. ${text}`;
-    const fix = broken && !job.release ? this.#fix(job, notice) : null;
+    // What's wrong with a pull request is for its author to fix, and the source doesn't have it.
+    const fix = broken && !job.release && !job.takes ? this.#fix(job, notice) : null;
     const next = broken && job.release ? this.#releaseFailed(job, job.release) : fix?.words;
     const noted = job.by?.routineId ?? fix?.routineId;
     const [first, ...output] = text.split("\n\n");
@@ -776,22 +947,33 @@ export class Updater {
       // A restart during checks or the idle wait should let GitHub offer the same asset again.
       // Keep the attempt after installation starts so a release that rolls back can't loop.
       if (job.release && job.stage !== "installing") db.setSetting("releaseAttempt", "");
-      if (job.stage === "installing" && path.basename(this.#app) !== job.app) {
+      const installed = job.stage === "installing" && path.basename(this.#app) !== job.app;
+      const left = this.#settle(job, installed);
+      if (installed) {
         const retained = this.#keepRelease(job);
         if (!retained) delete job.assetDigest;
         const tested = job.testsPassed === true ? "Its preinstall tests passed. " : "";
         const noTests = job.testsPassed === false ? "No preinstall tests ran. " : "";
         db.transaction(() => {
           if (retained) db.setSetting("latestReleaseEvidence", retained);
-          this.#tell(job, true, `${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`);
+          if (job.takes) {
+            const { folder: _, authorId: __, base: ___, ...pull } = job.takes;
+            db.setSetting("takenIn", JSON.stringify([{ ...pull, credit: creditOf(job.takes), version: job.version, at: Date.now() } satisfies TakenIn, ...this.takenIn].slice(0, 20)));
+          }
+          this.#tell(job, true, `${left}${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`);
           db.setSetting("updating", "");
         });
         if (job.release) this.#replaceFix(job);
       } else {
         db.setSetting("updating", "");
-        if (job.stage !== "installing") this.#tell(job, false, "Nightshift was closed before it got to that. Nothing has changed.");
-        else this.#tell(job, false, `The version you had is running again.\n\n${this.#said()}`, true);
+        if (job.stage !== "installing") this.#tell(job, false, left || "Nightshift was closed before it got to that. Nothing has changed.");
+        else this.#tell(job, false, `${left}The version you had is running again.\n\n${this.#said()}`, true);
       }
+      this.#d.runner.emit("change");
+    }
+    if (this.#installed && !this.standing.role && !db.setting("roleAsked")) {
+      db.setSetting("roleAsked", "yes");
+      db.addInbox(null, "message", "What is this Nightshift for?", "Nightshift can now know whether it's the main one, which takes in pull requests and publishes versions, a contributor's, or one that's only used. Choose it under **Settings**, **Updates**. Until then everything goes on as before, except that no pull request can be taken in.");
       this.#d.runner.emit("change");
     }
     this.#watchReleases(60_000);
@@ -856,7 +1038,7 @@ export class Updater {
     // One per version, and only those that may be published. What came of the latest is kept either way.
     const publishable = new Map(this.#keptReleases().filter((k) => k.stagedSmoke === "passed").reverse().map((k) => [k.version, k.folder]));
     const kept = [...publishable.values()].sort().slice(-KEPT);
-    const needed = new Set([this.#job?.id, this.#d.db.setting("latestReleaseEvidence"), ...kept, ...this.#d.db.inbox(1_000).filter((i) => i.kind === "update" && i.answer === "pending").map((i) => i.about)]);
+    const needed = new Set([this.#job?.id, this.#job?.takes?.folder, this.#d.db.setting("keptMerge"), this.#d.db.setting("latestReleaseEvidence"), ...kept, ...this.#d.db.inbox(1_000).filter((i) => i.kind === "update" && i.answer === "pending").map((i) => i.about)]);
     for (const entry of fs.readdirSync(this.#folder, { withFileTypes: true })) if (entry.isDirectory() && !needed.has(entry.name)) this.discard(entry.name);
   }
 

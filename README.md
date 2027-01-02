@@ -42,6 +42,22 @@ Nightshift stages the release separately and uses the regular installer once rou
 
 You can always try it again with **Try version X again** under **Settings**, **Updates**, **From GitHub**. A newer release is installed as usual. If Nightshift closes before the installation itself begins, the next check can offer that asset again. The local source folder is preserved.
 
+### What this Nightshift is for
+
+Under **Settings**, **Updates**, you choose what this copy is for:
+
+| | For whom | What routines can't do |
+|---|---|---|
+| **Only use it** | Anyone who gets versions from someone else. A new installation starts like this. | Publish releases, take in pull requests |
+| **Contributor** | Someone who sends changes to the main repository as pull requests | Publish releases, take in pull requests, merge into the main repository |
+| **Main** | The one where versions are made | Nothing extra. It may publish releases and [take in pull requests](#take-in-a-pull-request) |
+
+Contributor and Main need the name of the main repository. If you enter one for **Only use it**, routines can't merge into it either. Only you can change this. Agents that can update Nightshift or manage a repository are told what it is. Changing it doesn't change any file or routine.
+
+An installation from before 1.18.62 isn't any of these until you choose, and its inbox asks you once. Until then it goes on as before, but it can't take in pull requests, and it doesn't merge someone else's pull request on GitHub if its own source comes from that repository.
+
+This prevents mistakes in Nightshift's own GitHub tool. It doesn't stop a routine that may run `git push` or `gh`, so what really protects a repository is who may write to it on GitHub.
+
 ### What the installer does
 
 | | Where |
@@ -364,6 +380,35 @@ It starts on pull requests that are opened after that, and on news on the ones t
 - **Whose commit it is comes from the email address in it.** If that address doesn't belong to a GitHub account, the commit counts as yours, because commits made on this PC can be like that. Anyone who may push to your repository could also enter your address. So only let people push whose code you trust.
 - **This check only covers Nightshift's GitHub tool.** A routine that may run commands such as `git push` or `gh pr merge` can change or merge things without it, and what it writes that way isn't marked or counted.
 
+### Take in a pull request
+
+This is for the one Nightshift whose source folder new versions come from. That folder usually has work in it that isn't committed yet, so a merge on GitHub wouldn't reach it, and the next version would undo it. Instead, a routine that manages the repository uses `take_in_pull`:
+
+1. It asks you, with the title, author, files and commit. Nothing of the pull request is fetched or run before your yes. After it, its code runs with everything your Windows account can do, and goes into your releases.
+2. Nightshift fetches exactly that commit and merges it with the source as it is now, in a Git folder of its own.
+3. It gives the result the next version number and runs all tests on a copy.
+4. Once they've passed and no routine is running, it writes the changes to the source folder and installs the version. If you or a routine changed the source meanwhile, it merges and tests again first, 3 times at most.
+
+The inbox then names the pull request, and the line that credits its author in the commit on main. `list_taken_in` gives routines the same. Main and the pull request on GitHub aren't changed by this.
+
+- **If something goes wrong, the source stays as it was:** after a conflict, which names the files, a failed test, a failed installation or a crash halfway. No routine is started to fix it, because that's up to the author.
+- **More commits need a new yes.** So does another try after a failure.
+- **It refuses** changes to `.gitignore`, `.gitattributes` and `.gitmodules`, links, submodules, and files that Git ignores on your PC, such as `server-watch/watch.json`.
+- **It needs** [this Nightshift to be the main one](#what-this-nightshift-is-for), Git 2.38 or newer, and a source folder that's level with main.
+- **`merge_pull` refuses** someone else's pull request to that repository and points here.
+
+**Level with main** means that the folder's Git is at the newest commit of main. Work on top of it that isn't committed is fine. If it's behind, do this while nothing is running or being installed. Replace `SOURCE` with the folder:
+
+1. Copy the whole folder to another place, with its hidden `.git` folder.
+2. `git -C "SOURCE" rev-parse HEAD` gives the commit for the way back. Write it down.
+3. `git -C "SOURCE" diff --cached --name-only` has to show nothing.
+4. `git -C "SOURCE" fetch origin main`
+5. `git -C "SOURCE" reset --mixed FETCH_HEAD` moves Git to main and changes no file. Never use `--hard` here, because that overwrites your work.
+6. `git -C "SOURCE" ls-files --deleted` has to show nothing. What it does show is on main and missing in your folder.
+7. `git -C "SOURCE" diff --stat` should only show work that's newer than main. Anything else is something that main has and your folder would undo.
+
+To go back, use `git -C "SOURCE" reset --mixed` with the commit from step 2. Each time main moves, the folder needs steps 3 to 7 again.
+
 ### Let a routine manage a repository
 
 This is off until you turn it on, and each routine can have one repository.
@@ -377,7 +422,7 @@ This is off until you turn it on, and each routine can have one repository.
 | Repository | Read its details, branches, and the checks and statuses of a commit |
 | Issues | List, read, create, edit, close and reopen |
 | Comments on issues and pull requests | List, write and edit |
-| Pull requests | List, read, see changed files and reviews, review (comment or request changes, never approve), create, edit, close, reopen, mark a draft as ready, and merge |
+| Pull requests | List, read, see changed files and reviews, review (comment or request changes, never approve), create, edit, close, reopen, mark a draft as ready, merge, and [take one into Nightshift's source](#take-in-a-pull-request) |
 | Labels | List, create, and set those of an issue or pull request |
 | Releases | List, read, and publish a version of Nightshift that was tested and installed on this PC |
 
