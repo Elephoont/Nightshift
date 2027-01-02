@@ -4,7 +4,7 @@ Versions here are versions of the source. Being listed doesn't mean that a versi
 
 ## 1.18.56
 
-Source only for now. Its full preinstall tests and installation aren't confirmed yet. It includes the changes listed under 1.18.55, which was never installed. Only tests have changed since then, not the app.
+It includes the changes listed under 1.18.55, which was never installed. Only tests have changed since then, not the app.
 
 - The browser test for pictures no longer waits forever if its browser is gone before it answers, and its cleanup has a time limit. That's the likely reason why the tests of 1.18.55 ran until their time limit, but it isn't proven. A new test covers it. See [the page test](../test/pictures-page.test.ts).
 - The tests for provider names know the parts of the page that show pictures. Without that, three of them failed on the source of 1.18.55. What they check is the same. See [the tests](../test/provider-labels.test.ts).
