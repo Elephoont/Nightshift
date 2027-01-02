@@ -10,7 +10,8 @@ function scale(most) {
   return { top: step * steps, ticks: Array.from({ length: steps + 1 }, (_, i) => i * step) };
 }
 
-export function DaysChart({ days, count, label }) {
+/** "pick" gets a day that something was used on, when you press it. */
+export function DaysChart({ days, count, label, pick }) {
   const [at, setAt] = useState(null);
   const { top, ticks } = scale(Math.max(...days.map((d) => d.used + d.expected)));
   const long = days.length > 7;
@@ -20,6 +21,7 @@ export function DaysChart({ days, count, label }) {
   const day = days[at];
   const high = (n) => `${(100 * n) / top}%`;
   const keys = (e) => {
+    if (e.key === "Enter" && day?.used > 0) return pick?.(day);
     const next = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: days.length - 1 }[e.key];
     if (next === undefined) return;
     e.preventDefault();
@@ -29,7 +31,7 @@ export function DaysChart({ days, count, label }) {
     <figcaption class="small">${today >= 0 && html`<span><i class="key used"></i>Used</span>`}<span><i class="key expected"></i>Expected</span></figcaption>
     <div class="plot" tabindex="0" role="img" aria-label=${label} onKeyDown=${keys} onFocus=${() => setAt((n) => n ?? Math.max(0, today))} onBlur=${() => setAt(null)} onPointerLeave=${() => setAt(null)}>
       ${ticks.map((t) => html`<div class="tick" style=${{ bottom: high(t) }}><span>${count(t)}</span></div>`)}
-      <div class="days">${days.map((d, i) => html`<div class=${`day${i === at ? " on" : ""}`} onPointerEnter=${() => setAt(i)}>
+      <div class="days">${days.map((d, i) => html`<div class=${`day${i === at ? " on" : ""}${pick && d.used > 0 ? " open" : ""}`} onPointerEnter=${() => setAt(i)} onClick=${() => d.used > 0 && pick?.(d)}>
         ${d.expected > 0 && html`<i class="expected" style=${{ height: high(d.expected) }}></i>`}${d.used > 0 && html`<i class="used" style=${{ height: high(d.used) }}></i>`}
         <span class=${i === today ? "today" : ""}>${long ? (i % 7 === 0 || i === today ? new Date(d.at).getDate() : "") : name(d, { weekday: "short" })}</span>
       </div>`)}</div>

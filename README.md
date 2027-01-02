@@ -121,7 +121,7 @@ Routines can also run with Google's Antigravity CLI, on your own Google plan and
 This is separate from Antigravity. It uses a Google AI Studio API key instead of your Google plan, and **Google may charge you for it**.
 
 1. Under **Settings**, **Gemini**, save a key that is restricted to the Gemini API. Nightshift checks which models it offers.
-2. Choose a text model that supports function calling and press **Save Gemini settings**.
+2. Choose a text model that supports function calling and press **Save changes**.
 3. Pick **Gemini** under **Who does the work**, or for a single routine.
 
 - **Automatic** only uses Gemini if you allow that under **Settings**, **Gemini**, and then only when Claude, Codex and Antigravity are all unavailable or at their limits. Saving a key turns this off again.
