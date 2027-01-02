@@ -44,9 +44,10 @@ const onGitHub = ({ repo, events, from, people = [] }) => {
 };
 const onPc = (pc) => ({ idle: `when nobody has used this PC for ${pc.idleMinutes} minutes`, unlock: "when you unlock this PC", close: `when ${pc.program} closes`, crash: `when ${pc.program ?? "a program"} crashes` })[pc.event];
 
-export function describeStart({ schedule, after, afterName, afterWhen, watch, pc, github, spare, web }) {
+/** "cronBeside" is for places that show the cron expression themselves. */
+export function describeStart({ schedule, after, afterName, afterWhen, watch, pc, github, spare, web }, cronBeside = false) {
   const parts = [
-    schedule && describeSchedule(schedule),
+    schedule && describeSchedule(schedule, cronBeside),
     after && `after ${afterName ?? "a routine that's gone"} ${AFTER[afterWhen ?? "finished"]}`,
     watch && `when ${watch.files ? `${watch.files} files` : "files"} change in ${watch.folder ?? "its own folder"}`,
     pc && onPc(pc),
@@ -97,57 +98,63 @@ function describeDow(raw) {
 
 const atMinutes = (mins) => (mins.length === 1 && mins[0] === 0 ? "" : ` at ${joinWords(mins.map((m) => `:${two(m)}`))}`);
 
+/** More times than this don't read well in one line. */
+const MOST_LISTED = 6;
+
+/** What a step comes down to. Cron starts counting again every hour or day, so it's only "every 45" if that divides evenly. */
+function readStep(field, size) {
+  const step = Number(/^\*\/(\d{1,2})$/.exec(field)?.[1] ?? 0);
+  if (step < 1 || step >= size) return null;
+  return size % step === 0 ? { every: step } : { listed: Array.from({ length: Math.ceil(size / step) }, (_, i) => i * step) };
+}
+
+/** In words, or null if there's no short way to say it. */
 function describeCustom(raw) {
   const parts = raw.trim().split(/\s+/);
-  if (parts.length !== 5) return "Custom schedule";
+  if (parts.length !== 5) return null;
   const [minRaw, hourRaw, dom, month, dowRaw] = parts;
-  if (dom !== "*" || month !== "*") return "Custom schedule";
+  if (dom !== "*" || month !== "*") return null;
   const dayLabel = describeDow(dowRaw);
-  if (!dayLabel) return "Custom schedule";
+  if (!dayLabel) return null;
   const dayPrefix = dayLabel === "Every day" ? "" : `${dayLabel} `;
-  const lowerDay = dayLabel === "Every day" ? "" : `${dayLabel[0].toLowerCase()}${dayLabel.slice(1)} `;
+  const every = `${dayPrefix}${dayPrefix ? "e" : "E"}very`;
 
-  let m;
-  if ((m = /^\*\/(\d{1,2})$/.exec(minRaw)) && hourRaw === "*") {
-    const step = Number(m[1]);
-    if (step >= 1 && step <= 59) return step === 1 ? `${dayPrefix}${dayPrefix ? "e" : "E"}very minute` : `${dayPrefix}${dayPrefix ? "e" : "E"}very ${step} minutes`;
-    return "Custom schedule";
-  }
+  const minStep = readStep(minRaw, 60);
+  if (minStep?.every && hourRaw === "*") return minStep.every === 1 ? `${every} minute` : `${every} ${minStep.every} minutes`;
 
-  const mins = parseNums(minRaw, 0, 59);
-  if (!mins) return "Custom schedule";
+  const mins = minStep?.listed ?? parseNums(minRaw, 0, 59);
+  if (!mins || mins.length > MOST_LISTED) return null;
 
   if (hourRaw === "*") {
-    return `${dayPrefix}${dayPrefix ? "e" : "E"}very hour${atMinutes(mins)}`;
+    return `${every} hour${atMinutes(mins)}`;
   }
 
-  if ((m = /^\*\/(\d{1,2})$/.exec(hourRaw))) {
-    const step = Number(m[1]);
-    if (step >= 1 && step <= 23) return `${dayPrefix}${dayPrefix ? "e" : "E"}very ${step === 1 ? "hour" : `${step} hours`}${atMinutes(mins)}`;
-    return "Custom schedule";
-  }
+  const hourStep = readStep(hourRaw, 24);
+  if (hourStep?.every) return `${every} ${hourStep.every === 1 ? "hour" : `${hourStep.every} hours`}${atMinutes(mins)}`;
 
-  const hours = parseNums(hourRaw, 0, 23);
+  const hours = hourStep?.listed ?? parseNums(hourRaw, 0, 23);
   if (hours) {
+    if (hours.length * mins.length > MOST_LISTED) return null;
     const times = [];
     for (const h of hours) for (const min of mins) times.push(clock(`${two(h)}:${two(min)}`));
     return `${dayLabel} at ${joinWords(times)}`;
   }
 
-  if ((m = /^(\d{1,2})-(\d{1,2})(?:\/(\d{1,2}))?$/.exec(hourRaw)) && mins.length === 1) {
+  const m = /^(\d{1,2})-(\d{1,2})(?:\/(\d{1,2}))?$/.exec(hourRaw);
+  if (m && mins.length === 1) {
     const [start, end, step] = [Number(m[1]), Number(m[2]), m[3] ? Number(m[3]) : 1];
     if (start >= 0 && start <= end && end <= 23 && step >= 1 && step <= 23) {
       const from = clock(`${two(start)}:${two(mins[0])}`);
-      const to = clock(`${two(end)}:${two(mins[0])}`);
-      const every = step === 1 ? "every hour" : `every ${step} hours`;
-      return `${lowerDay ? `${dayLabel} ${every}` : every[0].toUpperCase() + every.slice(1)} from ${from} to ${to}`;
+      const last = end - ((end - start) % step);
+      if (last === start) return `${dayLabel} at ${from}`;
+      return `${every} ${step === 1 ? "hour" : `${step} hours`} from ${from} to ${clock(`${two(last)}:${two(mins[0])}`)}`;
     }
   }
 
-  return "Custom schedule";
+  return null;
 }
 
-export function describeSchedule(cron) {
+export function describeSchedule(cron, cronBeside = false) {
   const s = parseSchedule(cron);
   switch (s.kind) {
     case "manual": return "Only when you start it";
@@ -155,6 +162,6 @@ export function describeSchedule(cron) {
     case "daily": return `Every day at ${clock(s.time)}`;
     case "weekdays": return `Weekdays at ${clock(s.time)}`;
     case "weekly": return `${DAYS[s.day]}s at ${clock(s.time)}`;
-    default: return describeCustom(cron);
+    default: return describeCustom(cron) ?? (cronBeside ? "Custom schedule" : `Custom: ${cron}`);
   }
 }

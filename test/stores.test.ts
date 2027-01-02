@@ -97,6 +97,7 @@ test("schedule: on time, late, slept through several, clock changes", () => {
 test("schedules are put into words, however they were written", async () => {
   const { describeSchedule, describeStart, parseSchedule, toCron } = await import(String(new URL("../ui/schedule.js", import.meta.url)));
   const local = (text: string) => text.replace(/^(\w.*) at (\d\d):(\d\d)$/, (_, days, h, m) => `${days} at ${new Date(2026, 0, 1, +h, +m).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+  const hour = (h: number) => new Date(2026, 0, 1, h).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const words = {
     "0 9 * * MON": "Mondays at 09:00",
     "0 9 * * 1": "Mondays at 09:00",
@@ -109,9 +110,20 @@ test("schedules are put into words, however they were written", async () => {
     "7,37 * * * *": "Every hour at :07 and :37",
     "0 9,17 * * 1-5": `Weekdays at ${new Date(2026, 0, 1, 9, 0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} and ${new Date(2026, 0, 1, 17, 0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
     "30 9-17/2 * * 1-5": `Weekdays every 2 hours from ${new Date(2026, 0, 1, 9, 30).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} to ${new Date(2026, 0, 1, 17, 30).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
-    "0 9 1 * *": "Custom schedule",
+    "0 9 1 * *": "Custom: 0 9 1 * *",
+    // Steps start again every hour or day, so these don't keep the same time between runs.
+    "*/45 * * * *": "Every hour at :00 and :45",
+    "*/20 * * * *": "Every 20 minutes",
+    "*/7 * * * *": "Custom: */7 * * * *",
+    "0 */5 * * *": `Every day at ${[0, 5, 10, 15].map(hour).join(", ")}, and ${hour(20)}`,
+    "0 */6 * * 1-5": "Weekdays every 6 hours",
+    // A range ends at the last hour that's reached.
+    "0 9-18/4 * * *": `Every 4 hours from ${hour(9)} to ${hour(17)}`,
+    "0 9-11/4 * * *": "Every day at 09:00",
+    "0 9-17 * * *": `Every hour from ${hour(9)} to ${hour(17)}`,
   };
   for (const [cron, text] of Object.entries(words)) assert.equal(describeSchedule(cron), local(text));
+  assert.equal(describeSchedule("0 9 1 * *", true), "Custom schedule", "where the expression is shown beside it");
   assert.equal(describeSchedule(null), "Only when you start it");
   assert.equal(describeStart({ schedule: "0 * * * *", after: "a", afterName: "Backup", watch: { folder: null, files: "*.csv" } }), "Every hour, and after Backup finishes, and when *.csv files change in its own folder");
   assert.equal(describeStart({ schedule: null, after: "a", afterName: null, watch: null }), "After a routine that's gone finishes");
