@@ -1382,6 +1382,7 @@ function UpdateSettings({ version, handoff, routines }) {
         ${n > 0 && !u.stage && html`<details class="small"><summary>Which files</summary>${u.files.map((f) => html`<div><code>${f}</code></div>`)}</details>`}
       </div>
       ${n > 0 && !u.stage && html`<button class="main" disabled=${busy} onClick=${install}>${busy ? "Starting..." : "Install"}</button>`}</div>
+    <${ReleaseCheck} releases=${u.releases} version=${version} busy=${!!u.stage} />
     <${Check} checked=${u.fixes} set=${(on) => act("PUT", "/update/fixes", { on })} label="Start a routine when an update fails, to fix it" hint="The routine that sent the update, or one that may update Nightshift if you started it. It tries at most 3 times in a row, and uses tokens like any other run." />
     ${(handoff.unlimited || (from && to)) && html`<${Check} checked=${handoff.unlimited} set=${(on) => act("PUT", "/update/development-handoff", { on })} label="Remove the 24-hour start cap for the development handoff" hint=${`${from?.name ?? handoff.from} can start ${to?.name ?? handoff.to} beyond six starts in 24 hours. This still requires permission to start the routine.`} />`}
     <${Field} label="Source folder" hint="New versions come from here. Leave empty for the folder Nightshift was installed from."><input class="mono" value=${folder ?? u.source ?? ""} onInput=${(e) => setFolder(e.target.value)} /><//>
@@ -1416,6 +1417,22 @@ function RoleSettings({ standing: s }) {
     ${changed && html`<div class="row"><button class="main" disabled=${busy || (chosen !== "use" && !name)} onClick=${save}>${busy ? "Saving..." : "Save"}</button><button onClick=${() => (setRole(null), setRepo(null))}>Cancel</button></div>`}`;
 }
 
+/** Looks for a release when you say so, also if that's not done by itself. What's found is only installed once you press that too. */
+function ReleaseCheck({ releases: r, version, busy }) {
+  const [at, setAt] = useState("");
+  const look = async (install) => {
+    setAt(install ? "install" : "look");
+    await act("POST", "/update/releases/check", install ? { install } : {});
+    setAt("");
+  };
+  const install = () => confirm(`Install version ${r.found} from ${r.repo}? It replaces version ${version}, including changes you've made to Nightshift yourself. Your routines, settings and history stay.`) && look(r.found);
+  return html`<div class="card item"><div>
+      <div class="title">${r.found ? `Version ${r.found} is out` : "New versions on GitHub"}</div>
+      <div class="small ${r.last && !r.last.ok ? "" : "soft"}" role="status">${!r.repo ? "Enter a repository under From GitHub to get its releases." : r.last ? `${r.last.ok ? "" : "The last check didn't work. "}${r.last.text} Checked ${when(r.last.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.` : `It hasn't looked at ${r.repo} yet.`}</div>
+    </div>
+    <div class="row">${r.found && !busy && html`<button class="main" disabled=${!!at} onClick=${install}>${at === "install" ? "Starting..." : `Install ${r.found}`}</button>`}<button disabled=${!!at || busy || !r.repo} onClick=${() => look()}>${at === "look" ? "Checking..." : "Check for updates"}</button></div></div>`;
+}
+
 /** Updates from what someone published on GitHub, instead of from a folder on this PC. */
 function ReleaseSettings({ releases: r, busy }) {
   const [repo, setRepo] = useState(null);
@@ -1429,7 +1446,6 @@ function ReleaseSettings({ releases: r, busy }) {
     <${Field} label="Repository" hint="Its releases are what you'd get, so only enter one whose owner you trust to run code on this PC. It has to be public."><input class="mono" autocomplete="off" value=${repo ?? r.repo} placeholder="owner/repository" onInput=${(e) => setRepo(e.target.value)} /><//>
     ${repo !== null && repo.trim() !== r.repo && html`<div class="row"><button onClick=${() => save(r.on && !!name)}>Save repository</button><button onClick=${() => setRepo(null)}>Cancel</button></div>`}
     <${Check} checked=${r.on} set=${save} label="Update from GitHub releases" hint="Looks for a new release every 6 hours, tests it and installs it once no routine is running. Your routines, settings and history stay. It replaces the version you have, including changes you've made to Nightshift yourself. Leave this off on a PC where you work on its source." />
-    ${r.on && html`<p class="small ${r.last && !r.last.ok ? "" : "soft"}" role="status">${r.last ? `${r.last.ok ? "" : "The last check didn't work. "}${r.last.text} Checked ${when(r.last.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.` : "It hasn't looked yet."}</p>`}
     ${r.on && r.failed && !busy && html`<div class="row"><button onClick=${async () => (await act("POST", "/update/releases/retry")) && toast("It looks for the release now.")}>Try version ${r.failed} again</button></div>`}`;
 }
 
@@ -1632,7 +1648,7 @@ const SETTINGS = [
   ["providers", "AI providers", [["work", "Who does the work", "provider automatic default"], ["claude", "Claude", "anthropic sign in model runs at the same time tokens per day limit plan"], ["codex", "Codex", "openai chatgpt sign in model plan"], ["antigravity", "Antigravity", "google sign in model plan agy"], ["gemini", "Gemini", "google api key paid model"]]],
   ["connections", "Connections", [["discord", "Discord", "bot token server channel chat log overview board away phone"], ["github", "GitHub", "token repositories management pull requests issues"], ["apps", "Claude apps on this PC", "desktop claude code extension skill control"]]],
   ["devices", "Devices", [["devices", "Other devices", "network address port linux server ssh pm2 watch windows pc firewall"]]],
-  ["updates", "Updates", [["updates", "Updates", "source folder install version github releases repository fix"]]],
+  ["updates", "Updates", [["updates", "Updates", "source folder install version github releases repository fix check for updates now"]]],
 ];
 
 /** All sections stay on the page, and only the one you're on shows, so what you've typed is still there when you come back. */

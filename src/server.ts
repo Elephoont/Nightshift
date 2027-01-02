@@ -487,6 +487,12 @@ export function createServer(d: ServerDeps): Hono {
     d.updater.retryRelease();
     return ok(c);
   });
+  app.post("/api/update/releases/check", async (c) => {
+    const { install } = await body(c);
+    if (install !== undefined && typeof install !== "string") throw new ValidationError(["Say which version to install."]);
+    await d.updater.lookNow(install);
+    return ok(c);
+  });
   app.put("/api/update/development-handoff", async (c) => {
     const { on } = await body(c);
     if (typeof on !== "boolean") throw new ValidationError(["Choose whether to remove the handoff limit."]);

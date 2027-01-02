@@ -27,7 +27,9 @@ From a command prompt, `nightshift.cmd --quit` stops it and `nightshift.cmd --co
 An installed copy can update itself from the releases of a public GitHub repository. This is off until you turn it on:
 
 1. Under **Settings**, **Updates**, **From GitHub**, enter the repository as `owner/repository`. Only enter one whose owner you trust to run code on your PC.
-2. Turn on **Update from GitHub releases**. Below it you see what the last check found, or why it didn't work.
+2. Turn on **Update from GitHub releases**. At the top of **Updates** you see what the last check found, or why it didn't work.
+
+**Check for updates** looks right away, also while automatic updates are off. If there's a newer release, **Install** puts that version on this PC, with the same checks, tests and way back as an automatic update.
 
 A release replaces the version you have, including changes you've made to Nightshift yourself. Leave this off on a PC where you work on its source. Turning it off stops the checks, but not an update that is already being tested or installed. The environment variable `NIGHTSHIFT_RELEASE_REPO` still turns it on too, until you choose something under **Settings**. Versions before 1.18.44 can't install these releases, so update such a PC by hand once.
 

@@ -132,6 +132,8 @@ export interface ReleaseLook {
   at: number;
   ok: boolean;
   text: string;
+  /** A release that was there and wasn't installed, because you only asked what there is. */
+  version?: string;
 }
 
 export interface UpdaterDeps {
@@ -385,6 +387,32 @@ export class Updater {
     this.#d.runner.emit("change");
   }
 
+  /**
+   * Looks for a release once because you asked, also if it doesn't do that by itself. It only installs the version that
+   * "install" names, which is the one you saw, and then also if that one failed here before.
+   */
+  async lookNow(install?: string): Promise<void> {
+    const { repo } = this.releases;
+    if (!this.#installed) throw new ValidationError(["This copy runs straight from its source, so there's nothing to install. Run install.cmd once, then it can update itself."]);
+    if (!repo) throw new ValidationError(["Enter the repository under From GitHub first, as owner/repository."]);
+    if (this.busy) throw new ValidationError(["An update is being installed already."]);
+    let version: string | undefined;
+    try {
+      const text = await this.#checkRelease(repo, AbortSignal.timeout(300_000), this.#testBase, (_key, found) => {
+        version = found;
+        return found === install ? null : `Version ${found} is out.`;
+      });
+      if (this.#closed) return;
+      if (text === null) throw new ValidationError(["Something else changed meanwhile, so nothing was installed. Look again."]);
+      this.#sayRelease(true, text, this.busy ? undefined : version);
+    } catch (error) {
+      if (error instanceof ValidationError || this.#closed) throw error;
+      this.#releaseProblem(error as Error);
+      return;
+    }
+    if (install && !this.busy) throw new ValidationError([version ? `Version ${version} is the newest one now, so ${install} wasn't installed.` : `Version ${install} isn't there any more.`]);
+  }
+
   /** Why a release isn't tried now, or null if it may be. */
   #holdsBack(key: string, version: string): string | null {
     if (key === this.#d.db.setting("releaseAttempt")) return `Version ${version} was tried already, so it isn't installed again by itself.`;
@@ -420,9 +448,9 @@ export class Updater {
   }
 
   /** For the Settings page. */
-  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null } } {
+  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null; found: string | null } } {
     const last = JSON.parse(this.#d.db.setting("releaseCheck") || "null") as ReleaseLook | null;
-    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: this.origin ?? this.releases.repo }, releases: { ...this.releases, last, failed: this.#failedRelease() } };
+    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: this.origin ?? this.releases.repo }, releases: { ...this.releases, last, failed: this.#failedRelease(), found: (last?.version && newer(last.version, versionOf(this.#app))) || null } };
     try {
       const source = this.#check();
       return { ...base, version: versionOf(source), files: compare(this.#app, source).map((f) => f.path), problem: null };
@@ -981,6 +1009,22 @@ export class Updater {
     setTimeout(() => this.tidy(), 60_000).unref();
   }
 
+  get #testBase(): string | undefined {
+    const fixture = process.env.NIGHTSHIFT_TEST_KEY && process.env.NIGHTSHIFT_TEST_GITHUB;
+    return fixture && /^http:\/\/127\.0\.0\.1:\d+$/.test(fixture) ? fixture : undefined;
+  }
+
+  /** Keeps what a look for a release found, for the Settings page. */
+  #sayRelease(ok: boolean, text: string, version?: string): void {
+    this.#d.db.setSetting("releaseCheck", JSON.stringify({ at: Date.now(), ok, text: text.slice(0, 500), version } satisfies ReleaseLook));
+    this.#d.runner.emit("change");
+  }
+
+  #releaseProblem(error: Error): void {
+    console.error("Couldn't check Nightshift releases:", error);
+    this.#sayRelease(false, error.message === "fetch failed" ? "GitHub couldn't be reached." : error.name === "TimeoutError" ? "GitHub took too long to answer." : error.message);
+  }
+
   /** Looks for a release after a while and then every few hours, if that's on. Ends the looking that went on before. */
   #watchReleases(wait: number): void {
     clearTimeout(this.#releaseTimer);
@@ -988,22 +1032,13 @@ export class Updater {
     const { on, repo } = this.releases;
     if (this.#closed || !this.#installed || !on || !repo) return;
     const { signal } = (this.#releaseStop = new AbortController());
-    const fixture = process.env.NIGHTSHIFT_TEST_KEY && process.env.NIGHTSHIFT_TEST_GITHUB;
-    const testBase = fixture && /^http:\/\/127\.0\.0\.1:\d+$/.test(fixture) ? fixture : undefined;
-    const say = (ok: boolean, text: string) => {
-      this.#d.db.setSetting("releaseCheck", JSON.stringify({ at: Date.now(), ok, text: text.slice(0, 500) } satisfies ReleaseLook));
-      this.#d.runner.emit("change");
-    };
+    const testBase = this.#testBase;
     const poll = async () => {
       try {
         const found = await this.#checkRelease(repo, signal, testBase);
-        if (found && !signal.aborted) say(true, found);
+        if (found && !signal.aborted) this.#sayRelease(true, found);
       } catch (error) {
-        if (!signal.aborted) {
-          console.error("Couldn't check Nightshift releases:", error);
-          const { message } = error as Error;
-          say(false, message === "fetch failed" ? "GitHub couldn't be reached." : message);
-        }
+        if (!signal.aborted) this.#releaseProblem(error as Error);
       } finally {
         if (!signal.aborted) this.#releaseTimer = setTimeout(poll, testBase ? 500 : nextReleaseLook(this.#releaseTry?.at)).unref();
       }
@@ -1012,11 +1047,11 @@ export class Updater {
   }
 
   /** Returns what it found, or null if it didn't look. */
-  async #checkRelease(repo: string, signal: AbortSignal, testBase?: string): Promise<string | null> {
+  async #checkRelease(repo: string, signal: AbortSignal, testBase?: string, holdsBack = (key: string, version: string) => this.#holdsBack(key, version)): Promise<string | null> {
     if (this.busy) return null;
     const { db } = this.#d;
-    const { text, update } = await releaseUpdate(repo, versionOf(this.#app), (key, version) => this.#holdsBack(key, version), signal, testBase);
-    if (signal.aborted || this.busy) return null;
+    const { text, update } = await releaseUpdate(repo, versionOf(this.#app), holdsBack, signal, testBase);
+    if (signal.aborted || this.busy || this.#closed || repo !== this.releases.repo) return null;
     if (!update) return text;
     const id = `${stamp()}-${randomBytes(4).toString("hex")}`;
     const folder = this.#at(id);

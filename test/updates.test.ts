@@ -356,7 +356,7 @@ test("updating from releases is a choice that's kept, and off means that nothing
 
   updater.started();
   await settle();
-  assert.deepEqual([updater.look().releases, asked], [{ on: false, repo: "", last: null, failed: null }, []], "off until you turn it on");
+  assert.deepEqual([updater.look().releases, asked], [{ on: false, repo: "", last: null, failed: null, found: null }, []], "off until you turn it on");
   assert.throws(() => updater.setReleases(true, ""), /Enter the repository first/);
   assert.throws(() => updater.setReleases(true, "https://github.com/a/b"), /owner\/repository/);
   updater.setReleases(false, "octocat/hello");
@@ -458,6 +458,57 @@ test("a release that couldn't be made ready is tried again later, up to 3 times,
   fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({ name: "nightshift-personal", version: "2.0.1" }));
   assert.equal(updater.look().releases.failed, null, "not once it's installed");
   assert.throws(() => updater.retryRelease(), /nothing to try again/);
+});
+
+test("you can look for a release yourself, and only what you saw is installed", async (t) => {
+  let version = "2.0.0";
+  let status = 200;
+  let downloads = 0;
+  const bundle = () => JSON.stringify({ "package.json": Buffer.from(JSON.stringify({ name: "nightshift-personal", version })).toString("base64") });
+  const server = createServer((req, res) => {
+    if (req.url!.endsWith("/assets/1")) return downloads++, void res.end(bundle());
+    res.writeHead(status).end(JSON.stringify({ tag_name: `v${version}`, draft: false, prerelease: false, assets: [{ id: 1, name: ASSET, digest: `sha256:${createHash("sha256").update(bundle()).digest("hex")}` }] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const env = { NIGHTSHIFT_TEST_KEY: "x", NIGHTSHIFT_TEST_GITHUB: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  Object.assign(process.env, env);
+  const { db, updater } = setUp();
+  t.after(() => {
+    for (const name of Object.keys(env)) delete process.env[name];
+    updater.close();
+    server.closeAllConnections();
+    server.close();
+    db.close();
+  });
+  const now = () => updater.look().releases;
+
+  await assert.rejects(updater.lookNow(), /Enter the repository/);
+  updater.setReleases(false, "octocat/hello");
+  await updater.lookNow();
+  assert.deepEqual([now().on, now().found, now().last!.ok, now().last!.text], [false, "2.0.0", true, "Version 2.0.0 is out."]);
+  assert.deepEqual([downloads, updater.busy, db.inbox().length], [0, false, 0], "looking changes nothing");
+
+  // Another one came out since you looked.
+  version = "2.0.1";
+  await assert.rejects(updater.lookNow("2.0.0"), /2\.0\.1 is the newest one now, so 2\.0\.0 wasn't installed/);
+  assert.deepEqual([now().found, downloads, updater.busy], ["2.0.1", 0, false]);
+
+  // This app has no Node of its own to copy, so it begins and then can't be made ready.
+  await updater.lookNow("2.0.1");
+  assert.deepEqual([downloads, now().found], [1, null]);
+  await until("it to end", () => !updater.busy && db.inbox().length === 1);
+  assert.equal(db.inbox()[0].title, "Nightshift 2.0.1 wasn't installed");
+  await updater.lookNow();
+  assert.deepEqual([now().found, downloads], ["2.0.1", 1], "one that failed is offered again, and not tried by itself");
+
+  status = 500;
+  await updater.lookNow();
+  assert.deepEqual([now().found, now().last!.ok], [null, false]);
+  status = 200;
+  version = "1.0.0";
+  await updater.lookNow();
+  assert.match(now().last!.text, /isn't newer than what you have/);
+  assert.equal(now().found, null);
 });
 
 test("it looks again when a release is to be tried again, and otherwise every 6 hours", () => {
