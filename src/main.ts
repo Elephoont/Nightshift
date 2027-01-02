@@ -23,7 +23,7 @@ import { Secrets } from "./secrets.ts";
 import { createServer } from "./server.ts";
 import { Servers } from "./servers.ts";
 import { providerSettings } from "./providers.ts";
-import { claudeSettings, currentPlan, savePlan } from "./settings.ts";
+import { claudeSettings, currentPlan, savePlan, splitLimits } from "./settings.ts";
 import { developmentHandoff } from "./start.ts";
 import { Db } from "./store/db.ts";
 import { Routines } from "./store/routines.ts";
@@ -40,6 +40,7 @@ const uiToken = readFile(paths.uiToken).trim();
 
 let port = PORT;
 const db = new Db(paths.db);
+splitLimits(db);
 const routines = new Routines(paths);
 const account = new Account(() => runner.emit("change"));
 const codex = new CodexAccount(paths.codex, () => runner.emit("change"), (plan) => savePlan(db, plan, "codex"));

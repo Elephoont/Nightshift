@@ -578,3 +578,67 @@ describe("Codex can't be reached before it begins", { timeout: 60_000 }, () => {
     }
   });
 });
+
+test("provider priority order breaks ties and sets fallback while keeping difficulty and 80% rules", () => {
+  const now = { claude: used(0.85), codex: used(0.85), antigravity: used(0.85), gemini: unknown };
+  assert.equal(pickProvider("auto", now, reading, ["claude", "codex", "antigravity", "gemini"]), "claude");
+  assert.equal(pickProvider("auto", now, reading, ["antigravity", "codex", "claude", "gemini"]), "antigravity");
+  assert.equal(pickProvider("auto", now, reading, ["codex", "antigravity", "claude", "gemini"]), "codex");
+  // Below 80% rule still picks Claude first.
+  assert.equal(pickProvider("auto", { claude: used(0.3), codex: used(0), antigravity: used(0) }, reading, ["codex", "antigravity", "claude", "gemini"]), "claude");
+  // Fallback when room is unknown follows the chosen order.
+  assert.equal(pickProvider("auto", { claude: unknown, codex: unknown, antigravity: unknown }, reading, ["codex", "antigravity", "claude", "gemini"]), "codex");
+  // Sign-in refusal fallback follows order when everyone else is blocked.
+  const allBlocked = { claude: full, codex: { ...full, plan: { blockedUntil: 20, windows: [] } }, antigravity: { ...full, plan: { blockedUntil: 30, windows: [] } } };
+  assert.equal(goToOther("claude", "signin", allBlocked, reading, ["antigravity", "codex", "claude", "gemini"])?.to, "antigravity");
+  assert.equal(goToOther("claude", "signin", allBlocked, reading, ["codex", "antigravity", "claude", "gemini"])?.to, "codex");
+});
+
+test("a new install starts without limits to carry over, and Claude's later ones stay its own", async () => {
+  const { providerLimits, saveProviderLimits, splitLimits } = await import("../src/settings.ts");
+  const db = new Db(tempPaths().db);
+  try {
+    splitLimits(db);
+    saveProviderLimits(db, "claude", { runsAtOnce: 1, dailyTokens: 500_000 });
+    splitLimits(db);
+    assert.deepEqual(providerLimits(db, "gemini"), { runsAtOnce: 2, dailyTokens: 0 });
+  } finally {
+    db.close();
+  }
+});
+
+test("per-provider limits store and read independently while migrating Claude settings", async () => {
+  const { claudeSettings, parseProviderLimits, providerLimits, saveProviderLimits, splitLimits } = await import("../src/settings.ts");
+  const { Reader } = await import("../src/store/validate.ts");
+  const { providerSettings, parseProviderSettings } = await import("../src/providers.ts");
+  const paths = tempPaths();
+  const db = new Db(paths.db);
+  try {
+    db.setSetting("claude", JSON.stringify({ model: "opus", runsAtOnce: 3, dailyTokens: 250_000 }));
+    assert.deepEqual(providerLimits(db, "claude"), { runsAtOnce: 3, dailyTokens: 250_000 });
+    saveProviderLimits(db, "gemini", { runsAtOnce: 1, dailyTokens: 50_000 });
+    splitLimits(db);
+    for (const provider of ["codex", "antigravity"] as const) assert.deepEqual(providerLimits(db, provider), { runsAtOnce: 3, dailyTokens: 250_000 }, "the limits for all routines carry over");
+    assert.deepEqual(providerLimits(db, "gemini"), { runsAtOnce: 1, dailyTokens: 50_000 }, "but not over its own");
+    saveProviderLimits(db, "codex", parseProviderLimits(new Reader({ runsAtOnce: 4, dailyTokens: 100_000 })));
+    saveProviderLimits(db, "claude", { runsAtOnce: 1, dailyTokens: 500_000 });
+    assert.deepEqual(providerLimits(db, "codex"), { runsAtOnce: 4, dailyTokens: 100_000 });
+    assert.deepEqual(claudeSettings(db), { model: "opus", runsAtOnce: 1, dailyTokens: 500_000 });
+    splitLimits(db);
+    assert.deepEqual(providerLimits(db, "antigravity"), { runsAtOnce: 3, dailyTokens: 250_000 }, "only once");
+    const now = Date.now();
+    const r1 = db.addRun({ routineId: "a", routineName: "A", trigger: "manual", model: "x" });
+    const r2 = db.addRun({ routineId: "b", routineName: "B", trigger: "manual", model: "y" });
+    db.updateRun(r1.id, { provider: "claude", startedAt: now, tokensIn: 100, tokensOut: 20 });
+    db.updateRun(r2.id, { provider: "codex", startedAt: now, tokensIn: 500, tokensOut: 50 });
+    assert.equal(db.tokensToday("claude"), 120);
+    assert.equal(db.tokensToday("codex"), 550);
+    assert.equal(db.tokensToday(), 670);
+    assert.deepEqual(providerSettings(db).order, ["claude", "codex", "antigravity", "gemini"]);
+    assert.deepEqual(parseProviderSettings(new Reader({ provider: "auto", codexModel: null, order: ["codex", "claude", "antigravity", "gemini"] })).order, ["codex", "claude", "antigravity", "gemini"]);
+    assert.throws(() => parseProviderSettings(new Reader({ provider: "auto", order: ["codex", "claude"] })), /all four providers/);
+    assert.ok(!("order" in parseProviderSettings(new Reader({ provider: "auto" }))), "so the saved one stays");
+  } finally {
+    db.close();
+  }
+});

@@ -32,7 +32,7 @@ import { nextRun, type Scheduler } from "./scheduler.ts";
 import type { Db } from "./store/db.ts";
 import { googleModels, validModel } from "./gemini.ts";
 import { checkPc } from "./check.ts";
-import { claudeSettings, currentPlan, parseClaudeSettings } from "./settings.ts";
+import { claudeSettings, currentPlan, parseClaudeSettings, parseProviderLimits, providerLimits, saveProviderLimits } from "./settings.ts";
 import { beforeContributing, sameRepo } from "./role.ts";
 import type { LoadedRoutine, Routines } from "./store/routines.ts";
 import { Reader, ValidationError } from "./store/validate.ts";
@@ -201,11 +201,11 @@ export function createServer(d: ServerDeps): Hono {
       notifyMe: notifyMe(d.db),
       shortcuts: Object.fromEntries(PLACES.map((p) => [p, hasShortcut(p)])),
       paused: d.runner.paused,
-      claude: { ...claudeSettings(d.db), account: d.account.state, plan: currentPlan(d.db), models: MODELS, tokensToday: d.db.tokensToday() },
+      claude: { ...claudeSettings(d.db), account: d.account.state, plan: currentPlan(d.db), models: MODELS, tokensToday: d.db.tokensToday("claude") },
       gemini: { has: !!d.secrets.get("gemini"), models: JSON.parse(d.db.setting("geminiModels") ?? "[]"),
-        model: d.db.setting("geminiModel"), auto: d.db.setting("geminiAuto") === "yes", plan: currentPlan(d.db, Date.now(), "gemini") },
-      codex: { ...providerSettings(d.db), account: d.codex.state, plan: currentPlan(d.db, Date.now(), "codex") },
-      antigravity: { account: d.antigravity.state, model: d.db.setting("antigravityModel") || null, limits: d.runner.agyLimits() },
+        model: d.db.setting("geminiModel"), auto: d.db.setting("geminiAuto") === "yes", plan: currentPlan(d.db, Date.now(), "gemini"), ...providerLimits(d.db, "gemini"), tokensToday: d.db.tokensToday("gemini") },
+      codex: { ...providerSettings(d.db), account: d.codex.state, plan: currentPlan(d.db, Date.now(), "codex"), ...providerLimits(d.db, "codex"), tokensToday: d.db.tokensToday("codex") },
+      antigravity: { account: d.antigravity.state, model: d.db.setting("antigravityModel") || null, limits: d.runner.agyLimits(), ...providerLimits(d.db, "antigravity"), tokensToday: d.db.tokensToday("antigravity") },
       connections: CONNECTIONS.map(({ id, label, hint }) => ({ id, label, hint })),
       brief: briefSettings(d.db),
       discord: { ...discordSettings(d.db), ...d.discord.state, user: discordUser(d.db), server: discordServer(d.db), chatChannel: chatChannel(d.db), board: boardOn(d.db), hasToken: !!d.secrets.get("discord"), presence: d.discord.presence, presenceProblem: d.scheduler.pc.problem },
@@ -537,8 +537,14 @@ export function createServer(d: ServerDeps): Hono {
   });
 
   // Codex, and which of the two does the work
+  app.put("/api/providers/:provider/limits", async (c) => {
+    const provider = c.req.param("provider");
+    if (!["claude", "codex", "antigravity", "gemini"].includes(provider)) throw new ValidationError(["Unknown provider."]);
+    saveProviderLimits(d.db, provider as "claude" | "codex" | "antigravity" | "gemini", parseProviderLimits(new Reader(await body(c))));
+    return ok(c);
+  });
   app.put("/api/providers", async (c) => {
-    d.db.setSetting("providers", JSON.stringify(parseProviderSettings(new Reader(await body(c)))));
+    d.db.setSetting("providers", JSON.stringify({ order: providerSettings(d.db).order, ...parseProviderSettings(new Reader(await body(c))) }));
     return ok(c);
   });
   app.post("/api/codex/look", async (c) => c.json(await d.codex.look()));

@@ -1270,7 +1270,36 @@ function ProviderLabel({ provider }) {
 }
 const modelsFor = (provider, { claude, codex, gemini, antigravity }) => provider === "gemini" ? gemini.models : provider === "antigravity" ? antigravity.account.models.filter((m) => m.startsWith("gemini-")) : [...(provider === "codex" ? [] : claude.models), ...(provider === "claude" ? [] : codex.account.models), ...(provider === "auto" && gemini.auto ? gemini.models : [])];
 
-const ModelField = ({ value, set, models, blank, id = "models", hint = "A short name means the newest one of its kind. You can also enter the exact ID of a model." }) => html`<${Field} label="Model" hint=${hint}><input list=${id} value=${value ?? ""} placeholder=${blank} onInput=${(e) => set(e.target.value.trim() || null)} /><datalist id=${id}>${models.map((m) => html`<option value=${m}></option>`)}</datalist><//>`;
+const DEFAULT_ORDER = ["claude", "codex", "antigravity", "gemini"];
+
+/** Unified site-wide dropdown for selecting a model, with an optional custom model ID input. */
+function ModelField({ value, set, models, blank, id = "models", hint = "A short name means the newest one of its kind. You can also choose Custom model ID to enter an exact ID." }) {
+  const customValue = "__custom__";
+  const inList = !value || models.includes(value);
+  const [customMode, setCustomMode] = useState(!inList);
+  const selected = customMode || !inList ? customValue : (value ?? "");
+  return html`<${Field} label="Model" hint=${hint}>
+    <select id=${id} value=${selected} onChange=${(e) => {
+      const next = e.target.value;
+      if (next === customValue) setCustomMode(true);
+      else { setCustomMode(false); set(next || null); }
+    }}>
+      <option value="">${blank}</option>
+      ${models.map((m) => html`<option key=${m} value=${m}>${m}</option>`)}
+      <option value=${customValue}>Custom model ID…</option>
+    </select>
+    ${(customMode || !inList) && html`<input style=${{ marginTop: "8px" }} value=${value ?? ""} placeholder="Enter exact model ID" onInput=${(e) => set(e.target.value.trim() || null)} />`}
+  <//>`;
+}
+
+/** Shared concurrent-runs and daily-token limit fields for every provider. */
+function LimitFields({ f, setF, tokensToday, name }) {
+  const number = (key, min) => ({ type: "number", min, value: f[key], onInput: (e) => setF({ ...f, [key]: e.target.valueAsNumber }) });
+  return html`<div class="cols">
+    <${Field} label="Runs at the same time" hint=${`For ${name} only. Up to 5.`}><input ...${number("runsAtOnce", 1)} /><//>
+    <${Field} label="Tokens per day" hint=${`For ${name} only. 0 for no limit. Today so far: ${count(tokensToday ?? 0)}.`}><input step="100000" ...${number("dailyTokens", 0)} /><//>
+  </div>`;
+}
 
 const WINDOWS = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly limit for Opus", seven_day_sonnet: "Weekly limit for Sonnet" };
 
@@ -1296,7 +1325,6 @@ function ClaudeAccount({ claude }) {
   const { account: a } = claude;
   const [busy, setBusy] = useState(false);
   const [f, setF] = useState({ model: claude.model, runsAtOnce: claude.runsAtOnce, dailyTokens: claude.dailyTokens });
-  const number = (key, min) => ({ type: "number", min, value: f[key], onInput: (e) => setF({ ...f, [key]: e.target.valueAsNumber }) });
   const look = async () => {
     setBusy(true);
     await act("POST", "/claude/look");
@@ -1306,53 +1334,75 @@ function ClaudeAccount({ claude }) {
   const was = { model: claude.model, runsAtOnce: claude.runsAtOnce, dailyTokens: claude.dailyTokens };
   useUnsaved("Claude", JSON.stringify(f) !== JSON.stringify(was), () => act("PUT", "/claude", f), () => setF(was));
   return html`<h2>Claude</h2>
+    <p class="small">Runs routines with Anthropic's Claude CLI on your own Claude plan.</p>
     <div class="card item"><div>
-        <div class="title">${!a.path ? "The Claude CLI isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
+        <div class="title">${!a.path ? "Claude CLI isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
           ? html`${a.plan ? `Plan: ${a.plan}. ` : ""}${a.version ? `Claude CLI ${a.version}` : "Claude CLI"}${a.desktop ? ", from the Claude desktop app" : ""}<br /><code>${a.path}</code>`
           : html`Run this in PowerShell, then press Look again: <code>${INSTALL}</code>`}</div>
-        ${a.path && !a.signedIn && html`<div class="small">Opens the CLI's own sign-in in a window. The Claude desktop app has a separate one, so being signed in there isn't enough. Nightshift doesn't see your password or the sign-in itself.</div>`}
+        ${a.path && !a.signedIn && html`<div class="small">Opens Claude's own sign-in window. Nightshift doesn't see your password.</div>`}
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
     <${PlanCard} plan=${claude.plan} provider="claude" />
-    <${ModelField} value=${f.model} set=${(model) => setF({ ...f, model })} models=${claude.models} blank="Whatever your plan starts with" />
-    <div class="cols">
-      <${Field} label="Runs at the same time" hint="Up to 5"><input ...${number("runsAtOnce", 1)} /><//>
-      <${Field} label="Tokens per day" hint=${`For all routines together. 0 for no limit. Today so far: ${count(claude.tokensToday)}.`}><input step="100000" ...${number("dailyTokens", 0)} /><//>
-    </div>`;
+    <${ModelField} id="claude-models" value=${f.model} set=${(model) => setF({ ...f, model })} models=${claude.models} blank="Claude's own default" hint="Default model for runs on Claude." />
+    <${LimitFields} f=${f} setF=${setF} tokensToday=${claude.tokensToday} name="Claude" />`;
 }
 
 /** For routines that don't pick a provider themselves. */
 function WhoWorks({ codex }) {
-  const save = (change) => act("PUT", "/providers", { provider: codex.provider, codexModel: codex.codexModel, ...change });
+  const savedOrder = Array.isArray(codex.order) && codex.order.length === 4 ? codex.order : DEFAULT_ORDER;
+  const plans = savedOrder.filter((p) => p !== "gemini"); // the paid API always comes last
+  const save = (change) => act("PUT", "/providers", { provider: codex.provider, codexModel: codex.codexModel, order: savedOrder, ...change });
+  const move = (index, delta) => {
+    const next = [...plans];
+    const target = index + delta;
+    if (target < 0 || target >= next.length) return;
+    [next[index], next[target]] = [next[target], next[index]];
+    save({ order: [...next, "gemini"] });
+  };
   return html`<h2>Who does the work</h2>
-    <${Field} label="Provider" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic chooses between Claude, Codex and signed-in Antigravity each time a run starts, out of those that can work. Claude goes first while less than 80% of its tightest limit is used, except that a task rated small goes to Antigravity if that's known to have more than 30% left. From then on, or if that isn't known, it goes by the kind of work and how much each has left. A routine with a model of another maker goes by that from the start. The paid Gemini API is only used if you allow that below and none of them can work. The log of each run says who was chosen and why."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>`;
+    <${Field} label="Provider" hint="Default for routines that don't pick one. Automatic balances task difficulty, quota, and your priority order below; each run's log explains who was chosen. Gemini API is only used as a paid fallback if enabled below."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+    <div class="field"><span>Priority order (Automatic)</span>
+      <div class="order-list">${plans.map((p, i) => html`<div class="order-row" key=${p}>
+        <span><span class="rank">${i + 1}.</span> <${ProviderLabel} provider=${p} /></span>
+        <span class="row"><button type="button" aria-label=${`Move ${providerInfo(p).name} up`} disabled=${i === 0} onClick=${() => move(i, -1)}>↑</button><button type="button" aria-label=${`Move ${providerInfo(p).name} down`} disabled=${i === plans.length - 1} onClick=${() => move(i, 1)}>↓</button></span>
+      </div>`)}
+        <div class="order-row"><span><span class="rank">${plans.length + 1}.</span> <${ProviderLabel} provider="gemini" /></span><span class="small soft">Always last</span></div></div>
+      <small>Sets tie-breaking and fallback order while keeping task-difficulty and quota-sparing rules. Paid Gemini still requires opt-in below.</small>
+    </div>`;
 }
 
 /** OpenAI's Codex. */
 function CodexAccount({ codex }) {
   const { account: a } = codex;
   const [busy, setBusy] = useState(false);
-  const [model, setModel] = useState(codex.codexModel);
+  const was = { model: codex.codexModel, runsAtOnce: codex.runsAtOnce ?? 2, dailyTokens: codex.dailyTokens ?? 0 };
+  const [f, setF] = useState(was);
   const look = async () => {
     setBusy(true);
     await act("POST", "/codex/look");
     setBusy(false);
   };
   const signIn = async () => (await act("POST", "/codex/sign-in")) && toast("Sign in in the browser that opened. This page notices when it's done.");
-  useUnsaved("Codex", model !== codex.codexModel, () => act("PUT", "/providers", { provider: codex.provider, codexModel: model }), () => setModel(codex.codexModel));
+  useUnsaved("Codex", JSON.stringify(f) !== JSON.stringify(was), async () => {
+    const ok1 = await act("PUT", "/providers", { provider: codex.provider, codexModel: f.model, order: codex.order ?? DEFAULT_ORDER });
+    const ok2 = await act("PUT", "/providers/codex/limits", { runsAtOnce: f.runsAtOnce, dailyTokens: f.dailyTokens });
+    return ok1 && ok2;
+  }, () => setF(was));
   return html`<h2>Codex</h2>
+    <p class="small">Runs routines with OpenAI's Codex CLI on your own ChatGPT/OpenAI plan. What a routine reads then goes to OpenAI.</p>
     <div class="card item"><div>
-        <div class="title">${!a.path ? "Codex isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
+        <div class="title">${!a.path ? "Codex CLI isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
           ? html`${a.plan ? `Plan: ${a.plan}. ` : ""}${a.version ? `Codex ${a.version}` : "Codex"}<br /><code>${a.path}</code>`
           : "Install OpenAI's Codex CLI or its extension for VS Code, then press Look again."}</div>
-        ${a.path && !a.signedIn && html`<div class="small">Opens Codex's own sign-in in a window and your browser. Nightshift has a separate one, so being signed in to Codex elsewhere isn't enough, and your own Codex settings don't change. Nightshift doesn't see your password.</div>`}
+        ${a.path && !a.signedIn && html`<div class="small">Opens Codex's own sign-in window. Nightshift doesn't see your password.</div>`}
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
     <${PlanCard} plan=${codex.plan} provider="codex" />
     ${codex.provider === "codex" && a.signedIn === false && html`<div class="note bad">Routines can't run on Codex until you've signed in.</div>`}
-    <${ModelField} id="codex-models" value=${model} set=${setModel} models=${a.models} blank="Codex's own default" hint="For runs on Codex." />`;
+    <${ModelField} id="codex-models" value=${f.model} set=${(model) => setF({ ...f, model })} models=${a.models} blank="Codex's own default" hint="Default model for runs on Codex." />
+    <${LimitFields} f=${f} setF=${setF} tokensToday=${codex.tokensToday} name="Codex" />`;
 }
 
 const PLACES = [["startup", "Start when I sign in to Windows", "It starts quietly, without opening this page. Routines only run while Nightshift does."], ["menu", "Show it in the Start menu", ""]];
@@ -1502,7 +1552,7 @@ function Token({ label, hint, path, has }) {
     setBusy(false);
   };
   return html`<${Field} label=${label} hint=${hint}><input type="password" autocomplete="off" value=${token} placeholder=${has ? "Saved. Enter another one to replace it." : ""} onInput=${(e) => setToken(e.target.value)} /><//>
-    <div class="row"><button disabled=${busy || !token.trim()} onClick=${() => save(token)}>${busy ? "Saving..." : "Save token"}</button>${has && html`<button disabled=${busy} onClick=${() => confirm("Remove the token from Nightshift?") && save("")}>Remove</button>`}</div>`;
+    <div class="row token-actions"><button disabled=${busy || !token.trim()} onClick=${() => save(token)}>${busy ? "Saving..." : "Save token"}</button>${has && html`<button disabled=${busy} onClick=${() => confirm("Remove the token from Nightshift?") && save("")}>Remove</button>`}</div>`;
 }
 
 const DISCORD = { off: ["Off", ""], connecting: ["Connecting", "waiting"], online: ["Connected", "succeeded"], failed: ["Doesn't work", "failed"] };
@@ -1644,45 +1694,56 @@ const INSTALL_AGY = "irm https://antigravity.google/cli/install.ps1 | iex";
 function AntigravityAccount({ antigravity: s, chosen }) {
   const { account: a } = s;
   const [busy, setBusy] = useState(false);
-  const [model, setModel] = useState(s.model);
+  const was = { model: s.model, runsAtOnce: s.runsAtOnce ?? 2, dailyTokens: s.dailyTokens ?? 0 };
+  const [f, setF] = useState(was);
   const look = async () => {
     setBusy(true);
     await act("POST", "/antigravity/look");
     setBusy(false);
   };
-  useUnsaved("Antigravity", model !== s.model, () => act("PUT", "/antigravity", { model }), () => setModel(s.model));
+  useUnsaved("Antigravity", JSON.stringify(f) !== JSON.stringify(was), async () => {
+    const ok1 = await act("PUT", "/antigravity", { model: f.model });
+    const ok2 = await act("PUT", "/providers/antigravity/limits", { runsAtOnce: f.runsAtOnce, dailyTokens: f.dailyTokens });
+    return ok1 && ok2;
+  }, () => setF(was));
   const signIn = async () => (await act("POST", "/antigravity/sign-in")) && toast("Sign in with Google in the browser that opened. This page notices when it's done.");
   return html`<h2>Antigravity</h2>
     <p class="small">Runs routines with Google's Antigravity CLI on your own Google plan, without an API key. What a routine reads then goes to Google.</p>
     <div class="card item"><div>
-        <div class="title">${!a.path ? "The Antigravity CLI isn't on this PC" : a.signedIn ? "Signed in with Google" : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
+        <div class="title">${!a.path ? "Antigravity CLI isn't on this PC" : a.signedIn ? "Signed in with Google" : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
           ? html`${a.version ? `Antigravity CLI ${a.version}` : "Antigravity CLI"}<br /><code>${a.path}</code>`
           : html`Run this in PowerShell, then press Look again: <code>${INSTALL_AGY}</code>`}</div>
-        ${a.path && !a.signedIn && html`<div class="small">Opens Antigravity's own sign-in in a window and your browser. It's for Nightshift only, so you also need it if you've already signed in to <code>agy</code> yourself. Nightshift doesn't see your password or the sign-in itself.</div>`}
+        ${a.path && !a.signedIn && html`<div class="small">Opens Antigravity's own sign-in window. Nightshift doesn't see your password.</div>`}
       </div>
-      <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in with Google</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
+      <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
     ${chosen && a.signedIn === false && html`<div class="note bad">Routines can't run on Antigravity until you've signed in.</div>`}
     ${a.problem && html`<div class="note bad">${a.problem}</div>`}
     ${s.model && a.models.length > 0 && !a.models.includes(s.model) && html`<div class="note">Your account doesn't offer the model <code>${s.model}</code>, so runs use Antigravity's own default. Pick another one below, or leave it empty.</div>`}
     <${PlanCard} plan=${s.limits} provider="antigravity" raw=${a.usage} />
     ${a.signedIn && html`
-      <${ModelField} id="antigravity-models" value=${model} set=${setModel} models=${a.models} blank="Antigravity's own default" hint="For runs on Antigravity. A routine's own model only counts there if it starts with gemini-." />
-      <p class="small soft">Pick Antigravity directly, or let Automatic use it: first for a task that's rated small, if more than 30% is left of each limit, and otherwise when Claude has used 80% or more of a limit and Antigravity has more room, or when Claude and Codex can't work. Automatic goes by the limits above and asks for a new report when the last one is older than 10 minutes. Look again does that too. If the report can't be read, Antigravity's room counts as unknown. Plan left over still needs a provider that reports comparable quota windows. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
+      <${ModelField} id="antigravity-models" value=${f.model} set=${(model) => setF({ ...f, model })} models=${a.models} blank="Antigravity's own default" hint="Default model for runs on Antigravity. Only gemini- models apply here." />
+      <p class="small soft">Quota report refreshes every 10 minutes and on Look again. AI credits are switched off, so runs only use what your plan includes.</p>`}
+    <${LimitFields} f=${f} setF=${setF} tokensToday=${s.tokensToday} name="Antigravity" />`;
 }
 
 function GeminiAccount({ g }) {
-  const [model, setModel] = useState(g.model);
-  const [auto, setAuto] = useState(g.auto);
-  useUnsaved("Gemini", model !== g.model || auto !== g.auto, () => act("PUT", "/gemini", { model, auto }), () => (setModel(g.model), setAuto(g.auto)));
+  const was = { model: g.model, auto: g.auto, runsAtOnce: g.runsAtOnce ?? 2, dailyTokens: g.dailyTokens ?? 0 };
+  const [f, setF] = useState(was);
+  useUnsaved("Gemini", JSON.stringify(f) !== JSON.stringify(was), async () => {
+    const ok1 = await act("PUT", "/gemini", { model: f.model, auto: f.auto });
+    const ok2 = await act("PUT", "/providers/gemini/limits", { runsAtOnce: f.runsAtOnce, dailyTokens: f.dailyTokens });
+    return ok1 && ok2;
+  }, () => setF(was));
   return html`<h2>Gemini</h2>
+    <p class="small">Runs routines through Google's paid Gemini API using your Google AI Studio key. Google receives prompts, conversation history and tool results on these runs.</p>
     <${Token} label="Google AI Studio API key" path="/gemini/token" has=${g.has}
-      hint="Use a key restricted to the Gemini API. Windows encrypts it for this account. Saving checks available models and turns off automatic fallback. Google receives prompts, conversation history and tool results on Gemini runs. Charges may apply." />
-    ${g.has && html`<button onClick=${() => act("POST", "/gemini/look")}>Refresh models</button>
-      <${ModelField} id="gemini-models" value=${model} set=${setModel} models=${g.models} blank="Choose a model" hint="Choose a text model with function calling." />
-      <label><input type="checkbox" checked=${auto} onChange=${e => setAuto(e.target.checked)} /> Allow Automatic to use the paid Gemini API when Claude, Codex, and Antigravity are unavailable or at their limits</label>
-      <div class="small">Google reports tokens per run. No remaining plan percentage is available. Plan left over cannot start Gemini runs.</div>
-      ${g.plan?.blockedUntil && html`<div class="note">Gemini quota reached. Retry ${when(g.plan.blockedUntil)}.</div>`}`}`;
+      hint="Use a key restricted to the Gemini API. Windows encrypts it for this account. Saving checks available models and turns off automatic fallback. Charges may apply." />
+    ${g.has && html`<div style=${{ marginBottom: "14px" }}><button onClick=${() => act("POST", "/gemini/look")}>Look again</button></div>
+      <${ModelField} id="gemini-models" value=${f.model} set=${(model) => setF({ ...f, model })} models=${g.models} blank="Choose a model" hint="Default text model with function calling." />
+      <${Check} checked=${f.auto} set=${(auto) => setF({ ...f, auto })} label="Allow Automatic to use the paid Gemini API when plan providers are unavailable or at their limits" hint="No remaining plan percentage is available. Plan left over cannot start Gemini runs." />
+      ${g.plan?.blockedUntil && html`<div class="note">Gemini quota reached. Retry ${when(g.plan.blockedUntil)}.</div>`}`}
+    <${LimitFields} f=${f} setF=${setF} tokensToday=${g.tokensToday} name="Gemini" />`;
 }
 
 /** Every part of Settings: the section it's in, its heading, and other words you might look for. */

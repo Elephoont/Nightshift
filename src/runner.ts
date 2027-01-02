@@ -30,7 +30,7 @@ import { buildCarryOn, buildPrompt, buildReply, buildSubagent, SUBAGENTS_PER_RUN
 import { agyShown, agyStanding, claudeGoesFirst, goToOther, modelFor, NAMES, providerSettings, roomLeft, type Route, routeProvider, type ShownLimits, type Standing, suitsAntigravity, taskOf } from "./providers.ts";
 import { LAN_PORT } from "./network.ts";
 import { search } from "./search.ts";
-import { claudeSettings, currentPlan, markBlocked, savePlan } from "./settings.ts";
+import { claudeSettings, currentPlan, markBlocked, providerLimits, savePlan } from "./settings.ts";
 import { spareNow, tight } from "./spare.ts";
 import { byRoutines, checkStarts, developmentHandoff, planText, readCause, startCause, startTime } from "./start.ts";
 import type { Db } from "./store/db.ts";
@@ -486,7 +486,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (pull) return wait(pull);
     if (run.thread) {
       if (this.#d.db.activeRuns().find((r) => r.thread === run.thread)?.id !== run.id) return wait("waits for an earlier message in its conversation");
-    } else if (this.#isFull()) return wait("waits for other runs to finish");
+    } else if (this.#isProviderFull(this.#queuedProvider(run))) return wait("waits for other runs to finish");
     return wait("is about to start");
   }
 
@@ -509,9 +509,17 @@ export class Runner extends EventEmitter<{ change: [] }> {
     return `waits to try again, because ${NAMES[provider]} couldn't be reached (try ${run.tries + 1} of ${RETRY_MINUTES.length + 1} is next)`;
   }
 
-  /** Whether as many runs are at work as you allow at once. */
-  #isFull(): boolean {
-    return [...this.#active.values()].filter((a) => !a.waiting && !a.run.thread).length >= claudeSettings(this.#d.db).runsAtOnce;
+  #queuedProvider(run: Run): Provider {
+    if (run.provider) return run.provider;
+    const loaded = this.#d.routines.load(run.routineId);
+    return loaded?.ok ? this.#pick(loaded.routine, run) : "claude";
+  }
+
+  /** Whether as many runs are at work on this provider as you allow at once. */
+  #isProviderFull(provider: Provider): boolean {
+    const limit = providerLimits(this.#d.db, provider).runsAtOnce;
+    const busy = [...this.#active.values()].filter((a) => !a.waiting && !a.run.thread && (a.run.provider ?? this.#queuedProvider(a.run)) === provider).length;
+    return busy >= limit;
   }
 
   /** The model a routine uses, going by the settings right now. Null leaves it to the program that runs it. */
@@ -632,7 +640,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     now ??= this.#standing(routine);
     const same = run && this.#talksWith(run, now);
     if (same) return plain(same, `Runs on ${NAMES[same]}, chosen automatically: it has the conversation so far`);
-    return routeProvider(choice, now, taskOf(routine, rating));
+    return routeProvider(choice, now, taskOf(routine, rating), providerSettings(this.#d.db).order);
   }
 
   /** Who has the conversation that you reply in, as long as that one can work. */
@@ -1313,7 +1321,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
         if (threads.has(run.thread)) continue;
         threads.add(run.thread);
       }
-      if (run.status !== "queued" || this.#active.has(run.id) || this.#leaving.has(run.id) || (!run.thread && this.#isFull())) continue;
+      if (run.status !== "queued" || this.#active.has(run.id) || this.#leaving.has(run.id) || (!run.thread && this.#isProviderFull(this.#queuedProvider(run)))) continue;
       const now = Date.now();
       if ((this.#agyCheckBackoff.get(run.id) ?? 0) > now) continue;
       this.#agyCheckBackoff.delete(run.id);
@@ -1477,9 +1485,9 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const exe = provider === "gemini" ? "Gemini API" : provider === "codex" ? findCodex() : provider === "antigravity" ? agyExe ?? findAgy() : findClaude()?.exe;
       if (!exe) throw new Error(provider === "codex" ? CODEX_MISSING : provider === "antigravity" ? AGY_MISSING : MISSING);
       if (provider !== "gemini" && !cli) cli = await this.#checkCli(provider, exe, log);
-      const { dailyTokens } = claudeSettings(db);
-      if (dailyTokens && db.tokensToday() >= dailyTokens) {
-        active.ending = { status: "limit", reason: `Your routines have reached your limit of ${plural(dailyTokens, "token")} for today.` };
+      const { dailyTokens } = providerLimits(db, provider);
+      if (dailyTokens && db.tokensToday(provider) >= dailyTokens) {
+        active.ending = { status: "limit", reason: `${NAMES[provider]} has reached your limit of ${plural(dailyTokens, "token")} for today.` };
         throw new Error("limit");
       }
 
@@ -2104,7 +2112,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (trouble.kind === "offline" || begun || !routine || run.trigger === "spare" || this.#choice(routine) !== "auto") return null;
     const now = Date.now();
     if (trouble.kind === "limit") markBlocked(this.#d.db, provider, trouble.until && trouble.until > now ? trouble.until : now + LIMIT_WAIT);
-    const other = goToOther(provider, trouble.kind, this.#standing(routine), taskOf(routine, readRating(run.rating)));
+    const other = goToOther(provider, trouble.kind, this.#standing(routine), taskOf(routine, readRating(run.rating)), providerSettings(this.#d.db).order);
     if (!other) return null;
     const on = `on ${NAMES[other.to]}`;
     return other.until ? { to: other.to, until: other.until, words: `${on} at ${new Date(other.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}, when its limit should be over` } : { to: other.to, until: now, words: `right away ${on}` };
