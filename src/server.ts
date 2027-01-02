@@ -6,12 +6,14 @@ import { type Context, Hono } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import type { Account } from "./account.ts";
-import { type AgyAccount, validAgyModel } from "./agy.ts";
+import { type AgyAccount, findAgy, validAgyModel } from "./agy.ts";
+import { installClisOnce } from "./cli-install.ts";
+import { findClaude } from "./claude.ts";
 import { boardOn } from "./board.ts";
 import { briefSettings } from "./brief.ts";
 import { APP_ROOT, type Paths, readFile, writeFile } from "./config.ts";
 import { CONNECTIONS } from "./connections.ts";
-import type { CodexAccount } from "./codex.ts";
+import { type CodexAccount, findCodex } from "./codex.ts";
 import type { Controls } from "./control.ts";
 import { MODELS } from "./create.ts";
 import { chatChannel } from "./chat.ts";
@@ -540,6 +542,13 @@ export function createServer(d: ServerDeps): Hono {
   app.put("/api/providers", async (c) => {
     d.db.setSetting("providers", JSON.stringify(parseProviderSettings(new Reader(await body(c)))));
     return ok(c);
+  });
+  app.post("/api/providers/clis/install", async (c) => {
+    const results = await installClisOnce({
+      find: { claude: () => findClaude()?.exe ?? null, codex: findCodex, antigravity: findAgy },
+      look: { claude: () => d.account.look(), codex: () => d.codex.look(), antigravity: () => d.antigravity.look() },
+    });
+    return c.json({ results });
   });
   app.post("/api/codex/look", async (c) => c.json(await d.codex.look()));
   app.post("/api/codex/sign-in", (c) => {

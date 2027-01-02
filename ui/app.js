@@ -1290,7 +1290,25 @@ function PlanCard({ plan, provider, raw }) {
     ${raw && html`<details class="small"><summary>What it said</summary><pre>${raw}</pre></details>`}</div>`;
 }
 
-const INSTALL = "irm https://claude.ai/install.ps1 | iex";
+/** Checks all three supported CLIs and installs any that are missing. */
+function CliInstaller() {
+  const [busy, setBusy] = useState(false);
+  const [results, setResults] = useState(null);
+  const run = async () => {
+    setBusy(true);
+    const done = await act("POST", "/providers/clis/install");
+    setBusy(false);
+    if (done?.results) setResults(done.results);
+  };
+  const LABELS = { "already-installed": ["Already installed", "succeeded"], installed: ["Installed", "succeeded"], failed: ["Failed", "failed"] };
+  return html`<h2>Command-line tools</h2>
+    <p class="small">Checks whether the Claude, Codex, and Antigravity CLIs are installed and runs the official installer for any that are missing.</p>
+    <div class="row"><button class="main" disabled=${busy} onClick=${run}>${busy ? "Checking and installing..." : "Check and install CLIs"}</button></div>
+    ${results && html`<div class="card" style=${{ marginTop: "12px" }}>${results.map((r) => {
+      const [label, tone] = LABELS[r.status] ?? [r.status, ""];
+      return html`<div class="check" key=${r.id}><b>${r.label}</b> <span class="status ${tone}">${label}</span>${r.path && html`<div class="small soft"><code>${r.path}</code></div>`}${r.detail && html`<div class="small">${r.detail}</div>`}${r.command && html`<div class="small">To do it yourself, run this in PowerShell, then press Look again: <code>${r.command}</code></div>`}</div>`;
+    })}</div>`}`;
+}
 
 function ClaudeAccount({ claude }) {
   const { account: a } = claude;
@@ -1310,7 +1328,7 @@ function ClaudeAccount({ claude }) {
         <div class="title">${!a.path ? "The Claude CLI isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
           ? html`${a.plan ? `Plan: ${a.plan}. ` : ""}${a.version ? `Claude CLI ${a.version}` : "Claude CLI"}${a.desktop ? ", from the Claude desktop app" : ""}<br /><code>${a.path}</code>`
-          : html`Run this in PowerShell, then press Look again: <code>${INSTALL}</code>`}</div>
+          : "Not installed yet. Use Check and install CLIs above."}</div>
         ${a.path && !a.signedIn && html`<div class="small">Opens the CLI's own sign-in in a window. The Claude desktop app has a separate one, so being signed in there isn't enough. Nightshift doesn't see your password or the sign-in itself.</div>`}
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
@@ -1346,7 +1364,7 @@ function CodexAccount({ codex }) {
         <div class="title">${!a.path ? "Codex isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
           ? html`${a.plan ? `Plan: ${a.plan}. ` : ""}${a.version ? `Codex ${a.version}` : "Codex"}<br /><code>${a.path}</code>`
-          : "Install OpenAI's Codex CLI or its extension for VS Code, then press Look again."}</div>
+          : "Not installed yet. Use Check and install CLIs above, or install OpenAI's extension for VS Code and press Look again."}</div>
         ${a.path && !a.signedIn && html`<div class="small">Opens Codex's own sign-in in a window and your browser. Nightshift has a separate one, so being signed in to Codex elsewhere isn't enough, and your own Codex settings don't change. Nightshift doesn't see your password.</div>`}
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
@@ -1638,8 +1656,6 @@ function DeviceSettings({ network }) {
       ${s.checks.map((c) => html`<div class="check" key=${c.name}><b>${c.name}</b> <span class="status ${s.lost ? "" : c.ok ? "succeeded" : "failed"}">${s.lost ? "Unknown" : c.ok ? "Works" : "Problem"}</span><div class="small soft">${c.text}</div></div>`)}</div>`)}`;
 }
 
-const INSTALL_AGY = "irm https://antigravity.google/cli/install.ps1 | iex";
-
 /** Google's own program, on your Google plan. */
 function AntigravityAccount({ antigravity: s, chosen }) {
   const { account: a } = s;
@@ -1658,7 +1674,7 @@ function AntigravityAccount({ antigravity: s, chosen }) {
         <div class="title">${!a.path ? "The Antigravity CLI isn't on this PC" : a.signedIn ? "Signed in with Google" : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
           ? html`${a.version ? `Antigravity CLI ${a.version}` : "Antigravity CLI"}<br /><code>${a.path}</code>`
-          : html`Run this in PowerShell, then press Look again: <code>${INSTALL_AGY}</code>`}</div>
+          : "Not installed yet. Use Check and install CLIs above."}</div>
         ${a.path && !a.signedIn && html`<div class="small">Opens Antigravity's own sign-in in a window and your browser. It's for Nightshift only, so you also need it if you've already signed in to <code>agy</code> yourself. Nightshift doesn't see your password or the sign-in itself.</div>`}
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in with Google</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
@@ -1688,7 +1704,7 @@ function GeminiAccount({ g }) {
 /** Every part of Settings: the section it's in, its heading, and other words you might look for. */
 const SETTINGS = [
   ["general", "General", [["about", "About you", "what every routine should know role projects"], ["brief", "Morning brief", "inbox time days weekdays"], ["pc", "On this PC", "startup start windows start menu notification check quit version"]]],
-  ["providers", "AI providers", [["work", "Who does the work", "provider automatic default"], ["claude", "Claude", "anthropic sign in model runs at the same time tokens per day limit plan"], ["codex", "Codex", "openai chatgpt sign in model plan"], ["antigravity", "Antigravity", "google sign in model plan agy"], ["gemini", "Gemini", "google api key paid model"]]],
+  ["providers", "AI providers", [["work", "Who does the work", "provider automatic default"], ["clis", "Command-line tools", "cli install claude codex antigravity"], ["claude", "Claude", "anthropic sign in model runs at the same time tokens per day limit plan"], ["codex", "Codex", "openai chatgpt sign in model plan"], ["antigravity", "Antigravity", "google sign in model plan agy"], ["gemini", "Gemini", "google api key paid model"]]],
   ["connections", "Connections", [["discord", "Discord", "bot token server channel chat log overview board away phone"], ["github", "GitHub", "token repositories management pull requests issues"], ["apps", "Claude apps on this PC", "desktop claude code extension skill control"]]],
   ["devices", "Devices", [["devices", "Other devices", "network address port linux server ssh pm2 watch windows pc firewall"]]],
   ["updates", "Updates", [["updates", "Updates", "source folder install version github releases repository fix check for updates now"]]],
@@ -1711,7 +1727,7 @@ function Settings({ state, section, part }) {
     </div>
     <div><h2 class="section">${SETTINGS.find(([id]) => id === now)[1]}</h2>
       ${on("general", [panel("about", html`<${AboutYou} />`), panel("brief", html`<${BriefSettings} brief=${state.brief} />`), panel("pc", html`<${WindowsSettings} state=${state} />`)])}
-      ${on("providers", [panel("work", html`<${WhoWorks} codex=${state.codex} />`), panel("claude", html`<${ClaudeAccount} claude=${state.claude} />`), panel("codex", html`<${CodexAccount} codex=${state.codex} />`), panel("antigravity", html`<${AntigravityAccount} antigravity=${state.antigravity} chosen=${state.codex.provider === "antigravity"} />`),
+      ${on("providers", [panel("work", html`<${WhoWorks} codex=${state.codex} />`), panel("clis", html`<${CliInstaller} />`), panel("claude", html`<${ClaudeAccount} claude=${state.claude} />`), panel("codex", html`<${CodexAccount} codex=${state.codex} />`), panel("antigravity", html`<${AntigravityAccount} antigravity=${state.antigravity} chosen=${state.codex.provider === "antigravity"} />`),
         panel("gemini", html`<${GeminiAccount} key=${JSON.stringify([state.gemini.has, state.gemini.model, state.gemini.auto])} g=${state.gemini} />`)])}
       ${on("connections", [panel("discord", html`<${DiscordSettings} discord=${state.discord} />`), panel("github", html`<${GitHubSettings} github=${state.github} />`), panel("apps", html`<${ClaudeApps} link=${state.claudeLink} />`)])}
       ${on("devices", [panel("devices", html`<${DeviceSettings} network=${state.network} />`)])}
