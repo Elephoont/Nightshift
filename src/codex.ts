@@ -376,7 +376,7 @@ function startCodex(request: CodexRequest, events: AgentEvents, part: string | n
       thread = started.thread.id;
       events.started(thread);
       if (started.model) events.model(started.model);
-      const begun = await server.ask("turn/start", { threadId: thread, input: [{ type: "text", text: request.prompt, text_elements: [] }] });
+      const begun = await server.ask("turn/start", { threadId: thread, input: [{ type: "text", text: request.prompt, text_elements: [] }, ...(part === null ? request.pictures ?? [] : []).map(({ data, mimeType }) => ({ type: "image", url: `data:${mimeType};base64,${data}` }))] });
       turn ||= begun?.turn?.id ?? "";
       const words = await result;
       if (account?.type === "chatgpt") await Promise.race([limits(), new Promise((r) => setTimeout(r, 5_000))]);
@@ -455,6 +455,10 @@ const FRESH = 10 * 60_000;
 /** If it couldn't say whether it's signed in, such as while the PC was starting up, how soon to ask again. */
 const ASK_AGAIN = 2 * 60_000;
 
+/** The models in Codex's list that say what they take, without pictures among it. */
+export const blindModels = (list: unknown): Set<string> =>
+  new Set((Array.isArray(list) ? list : []).filter((m) => typeof m?.model === "string" && Array.isArray(m.inputModalities) && !m.inputModalities.includes("image")).map((m) => m.model));
+
 /** Whether Codex is there and signed in for Nightshift. */
 export class CodexAccount {
   readonly #home: string;
@@ -464,6 +468,8 @@ export class CodexAccount {
   #at = 0;
   #looking: Promise<CodexState> | null = null;
   #timer: NodeJS.Timeout | undefined;
+  /** Models that Codex says can't take pictures. */
+  #blind = new Set<string>();
   readonly #refusal: Refusal;
 
   constructor(home: string, changed: () => void, plan: (plan: Plan) => void) {
@@ -475,6 +481,11 @@ export class CodexAccount {
 
   get state(): CodexState {
     return this.#refusal.counts() ? { ...this.#state, signedIn: false } : this.#state;
+  }
+
+  /** Whether a model takes pictures. One that Codex says nothing about counts as if it does, like its default. */
+  sees(model: string | null): boolean {
+    return !model || !this.#blind.has(model);
   }
 
   /** A run found out that the sign-in doesn't work any more. Codex keeps saying that it's signed in. */
@@ -529,6 +540,7 @@ export class CodexAccount {
           const plan = readCodexPlan(limits?.rateLimits);
           if (plan) this.#plan(plan);
           next.models = (models?.data ?? []).filter((m: any) => !m.hidden && typeof m.model === "string").map((m: any) => m.model);
+          if (models) this.#blind = blindModels(models.data);
         }
       } catch (e) {
         console.error("Couldn't ask Codex about its sign-in:", (e as Error).message);

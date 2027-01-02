@@ -29,6 +29,8 @@ export interface Paths {
   browsers: string;
   /** Pictures that runs took of web pages, in a folder for each run. */
   screenshots: string;
+  /** Pictures in conversations: what you sent, and what agents attached for you (see pictures.ts). */
+  pictures: string;
   db: string;
   aboutMe: string;
   uiToken: string;
@@ -49,6 +51,7 @@ export function makePaths(data = process.env.NIGHTSHIFT_DATA ?? installed?.data 
     antigravity: at("antigravity"),
     browsers: at("browsers"),
     screenshots: at("screenshots"),
+    pictures: at("pictures"),
     db: at("nightshift.db"),
     aboutMe: at("about-me.md"),
     uiToken: at("ui-token"),

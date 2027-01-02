@@ -34,6 +34,8 @@ const SMOKE_LIMIT = 15_000;
 /** Of how many versions the tested release file is kept, because publishing one is often only possible after the next is installed. */
 const KEPT = 5;
 const RELEASE_CHECK_EVERY = 6 * 60 * 60_000;
+/** How long until it looks again. A release that's to be tried again sooner is on time, also after a restart. */
+export const nextReleaseLook = (tryAt: number | undefined, now = Date.now()): number => (tryAt && tryAt > now ? Math.min(tryAt - now + 1_000, RELEASE_CHECK_EVERY) : RELEASE_CHECK_EVERY);
 /** Minutes before a release is tried again that couldn't be made ready, such as when npm was offline. One try more than these, and it's over. */
 const RELEASE_WAITS = [30, 180];
 const RELEASE_TRIES = RELEASE_WAITS.length + 1;
@@ -783,7 +785,7 @@ export class Updater {
           say(false, message === "fetch failed" ? "GitHub couldn't be reached." : message);
         }
       } finally {
-        if (!signal.aborted) this.#releaseTimer = setTimeout(poll, testBase ? 500 : RELEASE_CHECK_EVERY).unref();
+        if (!signal.aborted) this.#releaseTimer = setTimeout(poll, testBase ? 500 : nextReleaseLook(this.#releaseTry?.at)).unref();
       }
     };
     this.#releaseTimer = setTimeout(poll, testBase ? 500 : wait).unref();

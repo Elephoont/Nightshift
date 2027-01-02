@@ -52,7 +52,7 @@ function fixture(t: TestContext, allow = true) {
     async approve() { state.approvals++; return { allowed: allow, reason: allow ? "" : "Denied" }; },
   };
   const tools = { connected: [], addMemory(note: string) { notes.push(note); } } as unknown as RunTools;
-  const start = (resume: string | null = null, retry = false) => runGemini({ cwd: home, model: "gemini-test", prompt: "hello", can: {}, resume } as AgentRequest, events, tools, home, key, retry);
+  const start = (resume: string | null = null, retry = false, pictures?: AgentRequest["pictures"]) => runGemini({ cwd: home, model: "gemini-test", prompt: "hello", can: {}, resume, pictures } as AgentRequest, events, tools, home, key, retry);
   return { start, requests, answers, notes, state, words, key, tools };
 }
 
@@ -68,6 +68,18 @@ test("pictures from a tool go along with its answer, only the newest stay, and a
   assert.deepEqual(f.requests[1].contents.at(-1).parts[0].functionResponse, { name: "browser_screenshot", response: { output: "Saved" }, parts: [{ inlineData: { mimeType: "image/png", data: "picture-1" } }] });
   assert.equal(await f.start(f.state.session, true).finished, "Done");
   assert.deepEqual(shown(f.requests.at(-1)), [null, "picture-2", "picture-3", "picture-4"]);
+});
+
+test("what you send goes in your message, and a try that carries on doesn't send it twice", async t => {
+  const f = fixture(t);
+  f.answers.push(stream([tool]), new Response("", { status: 429 }), stream([{ text: "Done" }]));
+  const pictures = [{ data: "one", mimeType: "image/png" }, { data: "two", mimeType: "image/webp" }];
+  await assert.rejects(f.start(null, false, pictures).finished, /quota/);
+  const shown = (request: any) => request.contents.flatMap((c: any) => c.parts.filter((p: any) => p.inlineData).map((p: any) => [c.role, p.inlineData.mimeType, p.inlineData.data]));
+  const both = [["user", "image/png", "one"], ["user", "image/webp", "two"]];
+  assert.deepEqual(shown(f.requests[0]), both);
+  assert.equal(await f.start(f.state.session, true).finished, "Done");
+  assert.deepEqual(shown(f.requests.at(-1)), both);
 });
 
 test("Google discovery, tool results, signatures, usage and resume", async t => {

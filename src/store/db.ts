@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { Picture } from "../pictures.ts";
 import type { FileChange, Idea, IdeaStatus, InboxItem, InboxKind, Run, RunEvent, RunEventKind, Trigger } from "../types.ts";
 
 const SCHEMA = `
@@ -45,6 +46,11 @@ CREATE TABLE IF NOT EXISTS ideas (
   id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, title TEXT NOT NULL, about TEXT NOT NULL, status TEXT NOT NULL,
   routineId TEXT, byRun TEXT, byName TEXT, takenBy TEXT, takenName TEXT, runId TEXT, note TEXT, changedAt INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pictures (
+  id TEXT PRIMARY KEY, at INTEGER NOT NULL, type TEXT NOT NULL, bytes INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+  name TEXT NOT NULL, fromUser INTEGER NOT NULL, routineId TEXT, runId TEXT, replyId INTEGER, note TEXT, goneAt INTEGER
+);
+CREATE INDEX IF NOT EXISTS pictures_run ON pictures (runId);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `;
 
@@ -65,6 +71,8 @@ const RUN_FIELDS = new Set<keyof Run>([
 const IDEA_FIELDS = ["title", "about", "status", "routineId", "takenBy", "takenName", "runId", "note", "rating"] as const;
 
 const toRun = (row: any): Run => ({ ...row, needsUser: !!row.needsUser, carryOn: !!row.carryOn, unreached: !!row.unreached });
+
+const toPicture = (row: any): Picture => ({ ...row, fromUser: !!row.fromUser });
 
 /** What a run used, and when it started. */
 export type Spent = Pick<Run, "routineId" | "routineName" | "trigger" | "tokensIn" | "tokensOut" | "tokensCached"> & { at: number };
@@ -355,8 +363,8 @@ export class Db {
 
   // Replies to a routine, delivered with its next run
 
-  addReply(routineId: string, about: string, text: string): void {
-    this.#run("INSERT INTO replies (routineId, at, about, text) VALUES (?, ?, ?, ?)", routineId, Date.now(), about, text);
+  addReply(routineId: string, about: string, text: string): number {
+    return this.#run("INSERT INTO replies (routineId, at, about, text) VALUES (?, ?, ?, ?)", routineId, Date.now(), about, text);
   }
 
   unusedReplies(routineId: string): Reply[] {
@@ -366,6 +374,43 @@ export class Db {
   /** Called once a run has finished, so replies aren't lost if it crashes first. */
   useReplies(replies: Reply[], runId: string): void {
     for (const r of replies) this.#run("UPDATE replies SET usedBy = ? WHERE id = ?", runId, r.id);
+  }
+
+  // Pictures in conversations (see pictures.ts)
+
+  addPicture(p: Picture): void {
+    this.#run(
+      "INSERT INTO pictures (id, at, type, bytes, width, height, name, fromUser, routineId, runId, replyId, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      p.id, p.at, p.type, p.bytes, p.width, p.height, p.name, Number(p.fromUser), p.routineId, p.runId, p.replyId, p.note,
+    );
+  }
+
+  picture(id: string): Picture | null {
+    const row = this.#get("SELECT * FROM pictures WHERE id = ?", id);
+    return row ? toPicture(row) : null;
+  }
+
+  updatePicture(id: string, change: Partial<Pick<Picture, "routineId" | "runId" | "replyId" | "note" | "goneAt">>): void {
+    const keys = (["routineId", "runId", "replyId", "note", "goneAt"] as const).filter((k) => change[k] !== undefined);
+    if (keys.length) this.#run(`UPDATE pictures SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`, ...keys.map((k) => change[k]!), id);
+  }
+
+  removePicture(id: string): void {
+    this.#run("DELETE FROM pictures WHERE id = ?", id);
+  }
+
+  /** Those of these runs, also in notes that they read, and of these notes. Oldest first. */
+  pictures({ runs, replies = [] }: { runs: string[]; replies?: number[] }): Picture[] {
+    const [these, those] = [JSON.stringify(runs), JSON.stringify(replies)];
+    return this.#all(
+      "SELECT * FROM pictures WHERE runId IN (SELECT value FROM json_each(?)) OR replyId IN (SELECT value FROM json_each(?)) OR replyId IN (SELECT id FROM replies WHERE usedBy IN (SELECT value FROM json_each(?))) ORDER BY at, rowid",
+      these, those, these,
+    ).map(toPicture);
+  }
+
+  /** Every one, and whether what it belonged to is gone. */
+  allPictures(): (Picture & { orphan: boolean })[] {
+    return this.#all<any>("SELECT *, (runId IS NOT NULL AND runId NOT IN (SELECT id FROM runs)) OR (replyId IS NOT NULL AND replyId NOT IN (SELECT id FROM replies)) orphan FROM pictures").map((row) => ({ ...toPicture(row), orphan: !!row.orphan }));
   }
 
   // Schedule bookkeeping

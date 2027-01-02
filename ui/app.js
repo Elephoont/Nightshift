@@ -1,6 +1,7 @@
 import { html, render, useEffect, useRef, useState } from "/preact.js";
 import { Markdown } from "/markdown.js";
 import { DaysChart } from "/chart.js";
+import { AddPictures, isOnlyPictures, Pictures, Previews, usePictures } from "/pictures.js";
 import { providerChoiceLabel, providerChoices, providerInfo, runProvider } from "/providers.js";
 import { DAYS, describeStart, parseSchedule, toCron } from "/schedule.js";
 
@@ -94,20 +95,26 @@ async function startRun(id) {
 function ReplyBox({ routineId, about, runId }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const pictures = usePictures((words) => toast(words));
+  const empty = busy || pictures.adding || (!text.trim() && !pictures.list.length);
   const send = async (now) => {
     setBusy(true);
-    const sent = now && runId ? await act("POST", `/runs/${runId}/reply`, { text }) : await act("POST", `/routines/${routineId}/reply`, { text, about, run: now });
+    const what = { text, pictures: pictures.ids };
+    const sent = now && runId ? await act("POST", `/runs/${runId}/reply`, what) : await act("POST", `/routines/${routineId}/reply`, { ...what, about, run: now });
     setBusy(false);
     if (!sent) return;
     setText("");
+    pictures.clear();
     if (now && runId) go(`/runs/${sent.id}`);
     else toast(now ? "Sent. It's running again now." : "Saved. It'll read this at the start of its next run.");
   };
-  return html`<div class="reply">
-    <textarea aria-label="Reply" rows="2" placeholder="Tell it what to do differently, or answer its question" value=${text} onInput=${(e) => setText(e.target.value)}></textarea>
+  return html`<div class="reply" ...${pictures.drop}>
+    <textarea aria-label="Reply" rows="2" placeholder="Tell it what to do differently, or answer its question" value=${text} onInput=${(e) => setText(e.target.value)} onPaste=${pictures.onPaste}></textarea>
+    <${Previews} pictures=${pictures} disabled=${busy} />
     <div class="row">
-      <button disabled=${busy || !text.trim()} onClick=${() => send(true)}>${runId ? "Reply" : "Send and run now"}</button>
-      <button disabled=${busy || !text.trim()} onClick=${() => send(false)}>Save for next run</button>
+      <button disabled=${empty} onClick=${() => send(true)}>${runId ? "Reply" : "Send and run now"}</button>
+      <button disabled=${empty} onClick=${() => send(false)}>Save for next run</button>
+      <${AddPictures} pictures=${pictures} disabled=${busy} />
     </div>
   </div>`;
 }
@@ -253,6 +260,7 @@ function InboxItem({ item, exists, provider = item.provider }) {
     </div>
     ${open && html`<div style=${{ marginTop: "12px" }}>
       ${item.kind === "approval" ? html`<div>${reason}</div><pre>${detail.join("\n\n")}</pre>` : proposal ? html`<${Proposal} item=${item} />` : question && pending ? html`<${Questions} item=${item} />` : html`<${Markdown} text=${item.body} />`}
+      <${Pictures} list=${item.pictures} label="Pictures from the agent" />
       ${item.response && html`<h4>What you said</h4><div style=${{ whiteSpace: "pre-wrap" }}>${item.response}</div>`}
       ${pending && update && html`<h4>What changes</h4><${UpdateFiles} id=${item.about} />
         <p class="small">It's tested first, and installed when no routine is running. If it doesn't start, this version comes back.</p>
@@ -296,6 +304,9 @@ function Inbox({ state }) {
 /** Whether a run is a message on the Chat page, and not on Discord. */
 const inChat = (run) => !!run.thread?.startsWith("app-");
 
+/** What you sent along, and what the agent attached. */
+const bothWays = (pictures = []) => [pictures.filter((p) => p.fromUser), pictures.filter((p) => !p.fromUser)];
+
 /** Where you write to the agent. What you've typed is kept in this tab until you send it. */
 function ChatBox({ id, busy }) {
   const key = `chat ${id ?? "new"}`;
@@ -308,13 +319,16 @@ function ChatBox({ id, busy }) {
     if (now) sessionStorage.setItem(key, now);
     else sessionStorage.removeItem(key);
   };
+  const pictures = usePictures((words) => toast(words), `${key} pictures`);
+  const empty = sending || pictures.adding || (!text.trim() && !pictures.list.length);
   const send = async () => {
-    if (sending || !text.trim()) return;
+    if (empty) return;
     setSending(true);
-    const sent = await act("POST", "/chats", { id: id ?? null, text });
+    const sent = await act("POST", "/chats", { id: id ?? null, text, pictures: pictures.ids });
     setSending(false);
     if (!sent) return;
     write("");
+    pictures.clear();
     if (id) box.current?.focus({ preventScroll: true });
     else go(`/chat/${sent.id}`);
   };
@@ -323,20 +337,24 @@ function ChatBox({ id, busy }) {
     e.preventDefault();
     void send();
   };
-  return html`<div class="ask">
-    <textarea ref=${box} aria-label="Message" rows="3" readOnly=${sending} placeholder=${id ? "Go on" : "Ask something, or say what should happen"} value=${text} onInput=${(e) => write(e.target.value)} onKeyDown=${onKey}></textarea>
-    <div class="row"><button class="main" disabled=${sending || !text.trim()} onClick=${send}>Send</button>${busy && html`<button class="danger" onClick=${() => act("POST", `/chats/${id}/stop`)}>Stop</button>`}<span class="small soft">Shift+Enter starts a new line</span></div>
+  return html`<div class="ask" ...${pictures.drop}>
+    <textarea ref=${box} aria-label="Message" rows="3" readOnly=${sending} placeholder=${id ? "Go on" : "Ask something, or say what should happen"} value=${text} onInput=${(e) => write(e.target.value)} onKeyDown=${onKey} onPaste=${pictures.onPaste}></textarea>
+    <${Previews} pictures=${pictures} disabled=${sending} />
+    <div class="row"><button class="main" disabled=${empty} onClick=${send}>Send</button><${AddPictures} pictures=${pictures} disabled=${sending} />${busy && html`<button class="danger" onClick=${() => act("POST", `/chats/${id}/stop`)}>Stop</button>`}<span class="small soft">Shift+Enter starts a new line</span></div>
   </div>`;
 }
 
 function Turn({ t, state }) {
   const working = active(t);
   const provider = runProvider(t, configuredProvider(t, state));
-  return html`<div class="said">${t.said}</div>
+  const [sent, attached] = bothWays(t.pictures);
+  return html`${!isOnlyPictures(t.said, sent) && html`<div class="said">${t.said}</div>`}
+    <div class="sent"><${Pictures} list=${sent} label="Pictures you sent" /></div>
     ${t.steps.length > 0 && html`<ol class="log">${t.steps.map((e) => html`<${LogEntry} key=${e.id} e=${e} />`)}</ol>`}
     ${t.items.map((i) => html`<${InboxItem} key=${i.id} item=${i} exists=${false} provider=${t.provider} />`)}
     ${t.error && html`<${Problems} list=${[t.error]} />`}
     ${t.answer && html`<${Markdown} text=${t.answer} />`}
+    <${Pictures} list=${attached} label="Pictures from the agent" />
     ${t.changes && html`<${Changes} runId=${t.id} />`}
     <p class="small soft"><${ProviderLabel} provider=${provider} /> · ${(working || t.status !== "succeeded") && html`<${Status} run=${t} /> · `}${working ? "" : `${when(t.endedAt)} · ${took(t)} · ${spent(t)} tokens · `}<a href="#/runs/${t.id}">${working ? "See everything it does" : "What it did"}</a></p>`;
 }
@@ -934,11 +952,12 @@ function RunView({ id, state }) {
   const [r, error] = useData(`/runs/${id}`);
   if (!r) return html`<${Missing} error=${error} />`;
   const resend = async () => {
-    const run = await act("POST", `/runs/${r.continues}/reply`, { text: r.reply });
+    const run = await act("POST", `/runs/${r.continues}/reply`, { text: r.reply, again: id });
     if (run) go(`/runs/${run.id}`);
   };
   const [startedBy, ...note] = (r.trigger === "agent" && r.cause ? r.cause : "").split("\n");
   const provider = runProvider(r, configuredProvider(r, state));
+  const [sent, attached] = bothWays(r.pictures);
   const subagents = r.events.filter((e) => e.kind === "tool" && e.text === "Agent").length;
   const facts =[startedBy ? html`<a href="#/runs/${startedBy}">${TRIGGER.agent}</a>` : r.trigger === "after" && r.cause ? html`<a href="#/runs/${r.cause}">${TRIGGER.after}</a>` : TRIGGER[r.trigger], when(r.createdAt), took(r), html`<${ProviderLabel} provider=${provider} />`, r.provider && provider === r.provider && r.model, `${spent(r)} tokens`, `${r.toolCalls} tool call${r.toolCalls === 1 ? "" : "s"}`, subagents > 0 && `${subagents} subagent${subagents === 1 ? "" : "s"}`, r.blocked && `${r.blocked} refused`];
   return html`<a class="back" href="#/routines/${r.routineId}">${r.routineName}</a>
@@ -947,7 +966,8 @@ function RunView({ id, state }) {
       ${inChat(r) && html`<a class="button main" href="#/chat/${r.thread}">Open the chat</a>`}
     </div>
     <p class="small soft">${facts.filter(Boolean).map((fact, i) => html`${i ? " · " : ""}${fact}`)}</p>
-    ${r.reply && html`<div class="card"><div class="small soft">You replied to <a href="#/runs/${r.continues}">an earlier run</a></div><div style=${{ whiteSpace: "pre-wrap" }}>${r.reply}</div></div>`}
+    ${r.reply && html`<div class="card"><div class="small soft">You replied to <a href="#/runs/${r.continues}">an earlier run</a></div>${!isOnlyPictures(r.reply, sent) && html`<div style=${{ whiteSpace: "pre-wrap" }}>${r.reply}</div>`}<${Pictures} list=${sent} label="Pictures you sent" /></div>`}
+    ${!r.reply && sent.length > 0 && html`<div class="card"><div class="small soft">Pictures you sent</div><${Pictures} list=${sent} label="Pictures you sent" /></div>`}
     ${r.cause && ["spare", "pc", "github", "web", "update", "discord", "chat"].includes(r.trigger) && html`<details class="small"><summary>What started it</summary><pre>${r.cause}</pre></details>`}
     ${note.length > 0 && html`<details class="small" open><summary>The note it got</summary><${Markdown} text=${note.join("\n")} /></details>`}
     ${r.continuedBy && html`<p class="small">You replied to this. <a href="#/runs/${r.continuedBy.id}">${r.continuedBy.headline ?? "See what it did next"}</a></p>`}
@@ -956,7 +976,7 @@ function RunView({ id, state }) {
     ${r.status === "queued" && r.wait && html`<div class="note">It ${waitWords(r.wait)}.</div>`}
     ${retrying(r) && html`<div class="note">${r.carryOn ? "It was cut off halfway and carries on where it was." : "It hasn't done anything yet, so it starts from the beginning."} ${!r.thread && html`<button onClick=${() => startRun(r.routineId)}>Try now</button>`}</div>`}
     ${r.error && html`<${Problems} list=${[r.error]} />`}
-    ${r.summary && html`<div class="card"><${Markdown} text=${r.summary} /></div>`}
+    ${(r.summary || attached.length > 0) && html`<div class="card">${r.summary && html`<${Markdown} text=${r.summary} />`}<${Pictures} list=${attached} label="Pictures from the agent" /></div>`}
     ${r.changes && html`<h2>Changes</h2><${Changes} runId=${id} open=${r.changes === "pending"} />`}
     ${!active(r) && html`<${Edits} runId=${id} />`}
     ${!active(r) && !inChat(r) && r.routineExists && html`<${ReplyBox} routineId=${r.routineId} runId=${id} about=${r.headline ?? "your last report"} />`}

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import readline from "node:readline";
+import type { PictureData } from "./pictures.ts";
 import { type Abilities, AGENT_TOOL, APPROVE_TOOL, MCP_SERVER, ownTool, realPath, SUBAGENT, SUBAGENT_TOOLS } from "./policy.ts";
 import type { Hands } from "./tools.ts";
 import type { Plan, Run } from "./types.ts";
@@ -20,6 +21,8 @@ export interface AgentRequest {
   /** Null for whatever the CLI picks. */
   model: string | null;
   prompt: string;
+  /** Go along with the prompt. Not for Antigravity, whose input only takes text (see agy.ts). */
+  pictures?: PictureData[];
   /** Carry on this conversation instead of starting a new one. */
   resume: string | null;
   can: Abilities;
@@ -271,6 +274,8 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
     request.exe,
     [
       "-p", "--output-format", "stream-json", "--verbose",
+      // Only this kind of input can have pictures in it.
+      ...(request.pictures?.length ? ["--input-format", "stream-json"] : []),
       ...(request.model ? ["--model", request.model] : []),
       ...(request.resume ? ["--resume", sessionId] : ["--session-id", sessionId]),
       "--tools", [...offeredTools(request.can, request.cliTools), ...(files.agents ? [AGENT_TOOL] : [])].join(","),
@@ -404,7 +409,9 @@ export function runClaude(request: AgentRequest, events: AgentEvents): AgentProc
   });
   child.stderr.on("data", (d) => (stderr = (stderr + d).slice(-4_000)));
   child.stdin.on("error", () => {}); // it exited, which is reported below
-  child.stdin.end(request.prompt);
+  child.stdin.end(request.pictures?.length
+    ? `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: request.prompt }, ...request.pictures.map(({ data, mimeType }) => ({ type: "image", source: { type: "base64", media_type: mimeType, data } }))] } })}\n`
+    : request.prompt);
   events.started(sessionId);
 
   const closed = new Promise<{ code: number | null; failed: Error | null }>((resolve) => {

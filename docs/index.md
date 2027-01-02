@@ -13,6 +13,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Command rules](../openspec/specs/command-rules/spec.md) | OpenSpec: how quotes and git's own options count for the rules that allow, ask or refuse a command |
 | [Native CLI tools](../openspec/specs/native-cli-tools/spec.md) | OpenSpec: how a routine's runs on Claude can use Claude Code's own file and web search, when such a search is refused, and when runs on Codex or Antigravity get the web search of that program |
 | [Browser tools](../openspec/specs/browser-tools/spec.md) | OpenSpec: which runs get a browser, how the website rules hold for pages and what they load, which addresses stay closed, what's deleted afterwards, and who sees a screenshot |
+| [Pictures](../openspec/specs/pictures/spec.md) | OpenSpec: which pictures can go with a message, how long they're kept, how each model gets them or who's told if it can't, and which files an agent may attach |
 | [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, and when a run that should fix a failed update is tried again or ends |
 | [Release publishing](../openspec/specs/release-publishing/spec.md) | OpenSpec: what has to be right before a tested version is published on GitHub, how an interrupted one goes on, and how updates from releases are turned on |
 | [Run waits](../openspec/specs/run-waits/spec.md) | OpenSpec: what happens to open approvals and questions when a run ends, how answers and notes reach a run that carries on, when an **Automatic** run that waits for a usage limit can start on another provider, how a waiting run is started early, and how Nightshift tells why it waits |
@@ -26,6 +27,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - Who does the work: [Claude](../README.md#your-claude-plan), [Codex](../README.md#codex-next-to-claude), [Antigravity](../README.md#antigravity-on-your-google-plan) or [Gemini](../README.md#gemini-with-a-google-api-key)
 - [What starts a routine](../README.md#what-starts-a-routine)
 - [Runs that wait](../README.md#runs-that-wait)
+- [Pictures in chats and replies](../README.md#pictures)
 - [Ideas and how hard they are](../README.md#ideas)
 - [Let a routine manage a GitHub repository](../README.md#let-a-routine-manage-a-repository)
 - [Publish a version of Nightshift](../README.md#publish-a-version-of-nightshift)

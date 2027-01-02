@@ -40,6 +40,8 @@ export interface PolicyContext {
   ownSearch?: "OpenAI" | "Google";
   /** If this run has a browser (see browser.ts): the ports on this PC that are Nightshift's own, which it never gets to. */
   browser?: { closed(): number[] };
+  /** Where this run's own screenshots are. It may attach those, although they're in Nightshift's data. */
+  screenshots?: string;
 }
 
 export const MCP_SERVER = "nightshift";
@@ -48,6 +50,9 @@ export const MCP_SERVER = "nightshift";
 const BROWSER_TOOLS = `${MCP_SERVER}__browser_`;
 /** The one that says which page it's about. The others stay with what's open. */
 export const BROWSER_OPEN = `${BROWSER_TOOLS}open`;
+
+/** Shows you a picture file. That gives you what's in it, so it takes the right to read the file. */
+export const ATTACH_TOOL = `${MCP_SERVER}__attach_picture`;
 
 /** What Claude calls the tool that starts a subagent. */
 export const AGENT_TOOL = "Agent";
@@ -361,6 +366,8 @@ export function meaning({ tool, input }: ToolCall): Meaning | null {
       return { does: "command", targets: field(input, "command", ["description", "timeout"]) };
     case "WebFetch":
       return { does: "site", targets: field(input, "url", ["prompt", "offset"]) };
+    case ATTACH_TOOL:
+      return { does: "read", targets: field(input, "path", ["description"]) };
     case BROWSER_OPEN:
       return { does: "site", targets: field(input, "url", ["width", "height", "dark"]) };
     case "Glob":
@@ -663,6 +670,14 @@ export function decide(call: ToolCall, ctx: PolicyContext, bySubagent = false): 
     if (call.tool !== BROWSER_OPEN) return answer("allow", "On a page that your website rules let it open");
     const pages = meaning(call)?.targets;
     return pages ? strictest(pages.map((u) => decideBrowse(u, ctx))) : answer("refuse", "Couldn't read the web address");
+  }
+  if (call.tool === ATTACH_TOOL) {
+    const [file] = meaning(call)?.targets ?? [];
+    if (!file) return answer("refuse", "Couldn't tell which file it wants to attach");
+    const policy = new FilePolicy(ctx);
+    const bad = policy.precheck(file);
+    if (!bad && ctx.screenshots && isInside(path.resolve(ctx.folder, file), ctx.screenshots)) return answer("allow", "A screenshot of this run");
+    return bad ?? policy.check(file, "read");
   }
   if (own && call.tool !== `${MCP_SERVER}__${APPROVE_TOOL}`) return answer("allow", "Nightshift's own tool");
   if (call.tool === AGENT_TOOL && ctx.subagents) return decideSubagent(call.input);

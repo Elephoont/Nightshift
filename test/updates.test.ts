@@ -17,7 +17,7 @@ import { ASSET, trackedReleasePaths } from "../src/release-update.ts";
 import { Runner } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { parseRoutine, Routines } from "../src/store/routines.ts";
-import { ITEMS, smokeReason, testsAtOnce, Updater } from "../src/updates.ts";
+import { ITEMS, nextReleaseLook, smokeReason, testsAtOnce, Updater } from "../src/updates.ts";
 import { skip, startApp } from "./app.ts";
 import { permissions, tempDir, tempPaths, until } from "./helpers.ts";
 import { startMockApi } from "./mock-api.ts";
@@ -458,6 +458,13 @@ test("a release that couldn't be made ready is tried again later, up to 3 times,
   fs.writeFileSync(path.join(app, "package.json"), JSON.stringify({ name: "nightshift-personal", version: "2.0.1" }));
   assert.equal(updater.look().releases.failed, null, "not once it's installed");
   assert.throws(() => updater.retryRelease(), /nothing to try again/);
+});
+
+test("it looks again when a release is to be tried again, and otherwise every 6 hours", () => {
+  const now = Date.now();
+  const hour = 60 * 60_000;
+  assert.equal(nextReleaseLook(now + hour / 2, now), hour / 2 + 1_000);
+  for (const at of [undefined, now - 1, now + 24 * hour]) assert.equal(nextReleaseLook(at, now), 6 * hour);
 });
 
 test("it compares the files that the installer copies", () => {

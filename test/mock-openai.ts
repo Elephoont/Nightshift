@@ -13,6 +13,8 @@ export interface OpenAiRequest {
   results: string;
   /** The pictures among that, as addresses that hold them. */
   pictures: string[];
+  /** Those that came with what the user said. */
+  sent: string[];
 }
 
 export interface MockOpenAi {
@@ -49,7 +51,8 @@ export async function startMockOpenAi(): Promise<MockOpenAi> {
     const body = JSON.parse(raw);
     const messages = asMessages(body.input ?? []);
     const of = (role: string) => messages.filter((m) => m.role === role).map((m) => m.content).join("\n---\n");
-    requests.push({ model: body.model, tools: offeredTo(body), userText: of("user"), results: of("tool"), pictures: (body.input ?? []).flatMap((i: any) => (Array.isArray(i.output) ? i.output : [])).filter((p: any) => p?.type === "input_image").map((p: any) => String(p.image_url)) });
+    const picturesIn = (key: "output" | "content"): string[] => (body.input ?? []).flatMap((i: any) => (Array.isArray(i[key]) ? i[key] : [])).filter((p: any) => p?.type === "input_image").map((p: any) => String(p.image_url));
+    requests.push({ model: body.model, tools: offeredTo(body), userText: of("user"), results: of("tool"), pictures: picturesIn("output"), sent: picturesIn("content") });
     let { step, delay, fail } = decide(messages);
     const items: object[] = [];
     // OpenAI searches by itself while it answers, and goes on in the same answer.

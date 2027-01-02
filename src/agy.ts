@@ -13,6 +13,9 @@
 // Its own subagents stay off as well. A subagent is another Antigravity instead (see subagents.ts). As it makes its
 // calls one after another (seen with 1.6.7), they work one by one.
 //
+// Its input only takes text: with a picture in it, it stops, and "@file" stays text. It does pass on the pictures that
+// one of Nightshift's tools gives back (both seen with 1.6.7), so a run looks at what you sent with view_pictures.
+//
 // What's here comes from Google's documentation. Where that's silent, this stops instead of guessing.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";

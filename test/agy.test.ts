@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { permissions, tempDir, tempPaths, until } from "./helpers.ts";
+import { permissions, png, tempDir, tempPaths, until } from "./helpers.ts";
 import { AgyAccount, AgyUnsafe, agyCliKey, agyDidItself, agyTrouble, canResumeAgy, findAgy, readAgyModels, runAgy, validAgyModel, withoutMentions, withoutSecrets } from "../src/agy.ts";
 import { type AgentEvents, type AgentProcess, ClaudeTrouble } from "../src/claude.ts";
 import { ABOUT } from "../src/codex.ts";
@@ -298,22 +298,24 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
     const routines = new Routines(paths);
     const antigravity = new AgyAccount(paths.antigravity, () => {}, [MOCK]);
     let apiCalls = 0;
+    let sent: string[] = [];
     const account = { state: { missing: false }, refused() {}, worked() {} };
     const runner = new Runner({
       paths, db, routines, antigravity,
       account: account as any,
       url: () => url, geminiKey: () => "mock-key",
-      runGemini: (_request, events, _tools, _homes, key) => {
+      runGemini: (request, events, _tools, _homes, key) => {
         assert.equal(key, "mock-key");
         apiCalls++;
+        sent = (request.pictures ?? []).map((p) => p.data);
         events.reached();
         events.used({ tokensIn: 7, tokensOut: 3, tokensCached: 0 });
         return { finished: Promise.resolve("API finished"), async stop() {} };
       },
     });
-    const queue = (name: string, provider: "auto" | "antigravity" | "gemini", prompt = "Say hi", trigger: "manual" | "schedule" = "manual") => {
+    const queue = (name: string, provider: "auto" | "antigravity" | "gemini", prompt = "Say hi", trigger: "manual" | "schedule" = "manual", pictures: string[] = []) => {
       const { id } = routines.create({ name, provider, folder: root, permissions: permissions(), notify: "never" }, prompt);
-      return runner.queue(id, trigger)!.id;
+      return runner.queue(id, trigger, { pictures })!.id;
     };
     const ended = (id: string) => until("the run to end", () => (db.run(id)!.endedAt ? db.run(id)! : null));
     try {
@@ -324,8 +326,10 @@ describe("with a pretend Antigravity", { skip: windows, timeout: 300_000 }, () =
       const first = await ended(queue("Signed-in plan", "auto"));
       assert.deepEqual([first.status, first.provider, first.tokensIn, first.tokensOut, apiCalls], ["succeeded", "antigravity", 10, 3, 0]);
 
-      const fallback = await ended(queue("Switch before work", "auto", "[[test-quota]]"));
+      const picture = runner.pictures.add(png(1), "one");
+      const fallback = await ended(queue("Switch before work", "auto", "[[test-quota]]", "manual", [picture.id]));
       assert.deepEqual([fallback.status, fallback.provider, fallback.tokensIn, fallback.tokensOut, apiCalls], ["succeeded", "gemini", 7, 3, 1]);
+      assert.deepEqual([sent, runner.pictures.ofRun(fallback.id).map((p) => p.note)], [[png(1).toString("base64")], [null]], "what you sent along goes with it");
       assert.ok(currentPlan(db, Date.now(), "antigravity")?.blockedUntil);
       assert.equal(currentPlan(db, Date.now(), "gemini"), null);
 

@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import { Site, skip as noBrowser } from "./browser-site.ts";
-import { allowing, ASK, EDIT, permissions, tempDir, tempPaths, until } from "./helpers.ts";
+import { allowing, ASK, EDIT, permissions, png, tempDir, tempPaths, until } from "./helpers.ts";
 import { AgyAccount, AgyUnsafe, agyCliKey } from "../src/agy.ts";
 import { agyApproval, probeAgySearch, probeAgySubagents } from "../src/probe.ts";
 import { buildPrompt } from "../src/prompt.ts";
@@ -114,6 +114,22 @@ describe("on a pretend Antigravity", { skip: process.platform !== "win32" && "ne
     assert.match(page.output!, /# Two/);
     assert.match(picture.output!, /Saved as `.*1\.png`.*You can't see it on this provider/);
     assert.match(other.error!, /says exactly 127\.0\.0\.1/);
+  });
+
+  test("a run looks at the pictures in its conversation with a tool, and you hear of one that it didn't open", async (t) => {
+    const f = await fixture(t);
+    const [mine, skipped, other] = ["mine", "skipped", "other"].map((name, n) => f.runner.pictures.add(png(n), `${name}.png`));
+    const create = (name: string, instructions: string) => f.routines.create({ name, folder: f.work, permissions: permissions(), notify: "never", provider: "antigravity" }, instructions).id;
+    const else_ = create("Other", "x");
+    f.runner.pictures.claim([other.id], { routineId: else_, replyId: f.db.addReply(else_, "x", "x") });
+    const id = create("Looks", own("view_pictures", { pictures: [mine.id] }) + own("view_pictures", { pictures: [other.id] }));
+    const run = await f.ended(f.runner.queue(id, "manual", { pictures: [mine.id, skipped.id] })!.id);
+    assert.equal(run.status, "succeeded", run.error ?? "");
+    const { prompt, seen } = JSON.parse(run.summary!);
+    assert.match(prompt, new RegExp(`The user sent 2 pictures with this\\. Look at them with \`[a-z_]*view_pictures\`.*${mine.id}.*${skipped.id}`));
+    assert.deepEqual(seen[0].pictures, [png(0).toString("base64")]);
+    assert.match(seen[1].error, /There's no picture .* in this conversation/);
+    assert.deepEqual(f.runner.pictures.ofRun(run.id).map((p) => p.note), [null, "Antigravity didn't open this picture."]);
   });
 
   test("each works with its own token in its own folder, only gets what's for it, and the limits hold", async (t) => {

@@ -4,6 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { askRoutine } from "./ask.ts";
 import { APP_CHAT, inApp, threadName } from "./chat.ts";
+import { onlyPictures, shown } from "./pictures.ts";
 import type { Runner } from "./runner.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
@@ -47,6 +48,8 @@ export interface Turn extends Pick<Run, "id" | "status" | "notBefore" | "created
   steps: RunEvent[];
   /** Requests that wait for you, its questions, and messages it sent before it was done. */
   items: InboxItem[];
+  /** What you sent along, and what the agent attached. */
+  pictures: ReturnType<typeof shown>;
 }
 
 /** One conversation, oldest message first. Null if there's none with that id in the app. */
@@ -63,14 +66,15 @@ export function readChat(db: Db, id: string): { id: string; title: string; unrea
       steps: endedAt ? [] : db.events(run.id).filter((e) => STEPS.includes(e.kind)).slice(-STEPS_SHOWN),
       // Changed files have a place of their own there.
       items: items.filter((i) => i.runId === run.id && i.kind !== "changes" && (i.answer === "pending" || i.kind === "question" || i.kind === "message")),
+      pictures: shown(db.pictures({ runs: [run.id] })),
     };
   });
   return { id, title: title(runs[0]), unread: unseen(items).length > 0, turns };
 }
 
 /** Passes on what you wrote, in a new conversation if there's no id. Returns the conversation's id. */
-export function sayInChat({ db, routines, runner }: TalkDeps, id: string | null, message: string): string {
-  const text = message.trim();
+export function sayInChat({ db, routines, runner }: TalkDeps, id: string | null, message: string, pictures: string[] = []): string {
+  const text = message.trim() || (pictures.length ? onlyPictures(pictures.length) : "");
   if (!text) throw new ValidationError(["Write something first."]);
   if (text.length > LONGEST) throw new ValidationError([`That's more than ${LONGEST.toLocaleString("en-US")} characters. Save it as a file and say where it is.`]);
   if (id !== null && !readChat(db, id)) throw new ValidationError(["That chat doesn't exist any more."]);
@@ -80,14 +84,14 @@ export function sayInChat({ db, routines, runner }: TalkDeps, id: string | null,
   if (question) {
     if (text.length > LONGEST_ANSWER) throw new ValidationError([`Your answer to the pending question is limited to ${LONGEST_ANSWER.toLocaleString("en-US")} characters.`]);
     const all: Question[] = JSON.parse(question.questions!);
-    if (runner.respond(question.id, all.map(() => ({ chosen: [], other: text })))) {
+    if (runner.respond(question.id, all.map(() => ({ chosen: [], other: text })), pictures)) {
       runner.emit("change");
       return id!;
     }
   }
   if (runner.paused) throw new ValidationError(["Everything is paused. Resume first."]);
   const thread = id ?? `${APP_CHAT}${randomBytes(6).toString("hex")}`;
-  runner.chat(askRoutine(db, routines), thread, text);
+  runner.chat(askRoutine(db, routines), thread, text, pictures);
   return thread;
 }
 

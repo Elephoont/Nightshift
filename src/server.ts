@@ -35,6 +35,7 @@ import { claudeSettings, currentPlan, parseClaudeSettings } from "./settings.ts"
 import type { LoadedRoutine, Routines } from "./store/routines.ts";
 import { Reader, ValidationError } from "./store/validate.ts";
 import { developmentHandoff, DEVELOPMENT_HANDOFF_SETTING } from "./start.ts";
+import { MOST_BYTES, onlyPictures, shown } from "./pictures.ts";
 import { hasShortcut, PLACES, setShortcut } from "./shortcuts.ts";
 import { listChats, markChatRead, readChat, sayInChat, stopChat } from "./talk.ts";
 import { templates } from "./templates.ts";
@@ -212,7 +213,7 @@ export function createServer(d: ServerDeps): Hono {
       runs: d.db.recentRuns(100).map(({ summary: _, ...run }) => run),
       /** Runs that aren't at work yet or right now. Only some can be started early: not ones that only need room or your answer. */
       waits: d.runner.active().flatMap(({ run, wait }) => (wait ? [{ id: run.id, routineId: run.routineId, routineName: run.routineName, ...wait, needsAnswer: run.status === "waiting", canTry: run.status === "queued" && !!run.notBefore && !run.thread && !d.runner.paused }] : [])),
-      inbox: d.db.inbox().map((item) => ({ ...item, provider: item.runId ? d.db.run(item.runId)?.provider ?? null : null })),
+      inbox: d.db.inbox().map((item) => ({ ...item, provider: item.runId ? d.db.run(item.runId)?.provider ?? null : null, pictures: item.runId && ["report", "changes"].includes(item.kind) ? shown(d.runner.pictures.ofRun(item.runId).filter((p) => !p.fromUser)) : [] })),
     }),
   );
   app.put("/api/paused", async (c) => {
@@ -294,13 +295,21 @@ export function createServer(d: ServerDeps): Hono {
     d.routines.setMemory(c.req.param("id"), String((await body(c)).memory ?? ""));
     return ok(c);
   });
+  /** What you wrote and the pictures with it. Either will do. */
+  const message = (text: unknown, ids: unknown): { text: string; pictures: string[] } => {
+    const pictures = d.runner.pictures.chosen(ids);
+    const words = typeof text === "string" ? text.trim().slice(0, 10_000) : "";
+    if (!words && !pictures.length) throw new ValidationError(["Write something first."]);
+    return { text: words || onlyPictures(pictures.length), pictures };
+  };
   app.post("/api/routines/:id/reply", async (c) => {
     const id = c.req.param("id");
     if (!d.routines.load(id)) throw missing("routine");
-    const { text, about, run } = await body(c);
-    if (typeof text !== "string" || !text.trim()) throw new ValidationError(["Write something first."]);
-    d.db.addReply(id, String(about ?? "your last report").slice(0, 200), text.trim().slice(0, 10_000));
+    const { text, about, run, pictures } = await body(c);
+    const said = message(text, pictures);
+    // The run only reads its notes after this, and if it can't start, you still have what you wrote.
     if (run === true) runNow(id);
+    d.runner.pictures.claim(said.pictures, { routineId: id, replyId: d.db.addReply(id, String(about ?? "your last report").slice(0, 200), said.text) });
     return ok(c);
   });
 
@@ -309,13 +318,44 @@ export function createServer(d: ServerDeps): Hono {
     const run = d.db.run(c.req.param("id"));
     if (!run) throw missing("run");
     const next = d.db.continuationOf(run.id);
-    return c.json({ ...run, wait: d.runner.waitOf(run), added: JSON.parse(run.added ?? "[]"), events: d.db.events(run.id), routineExists: d.routines.load(run.routineId) !== null, continuedBy: next && { id: next.id, headline: next.headline } });
+    return c.json({ ...run, wait: d.runner.waitOf(run), added: JSON.parse(run.added ?? "[]"), pictures: shown(d.runner.pictures.ofRun(run.id)), events: d.db.events(run.id), routineExists: d.routines.load(run.routineId) !== null, continuedBy: next && { id: next.id, headline: next.headline } });
   });
   app.post("/api/runs/:id/reply", async (c) => {
-    const { text } = await body(c);
-    if (typeof text !== "string" || !text.trim()) throw new ValidationError(["Write something first."]);
+    const { text, pictures, again } = await body(c);
     if (d.runner.paused) throw new ValidationError(["Everything is paused. Resume first."]);
-    return c.json({ id: d.runner.reply(c.req.param("id"), text.trim().slice(0, 10_000)).id });
+    // "again" is the run that got this before, so the pictures go along once more.
+    const copies = typeof again === "string" ? d.runner.pictures.again(again) : undefined;
+    try {
+      const said = message(text, copies ?? pictures);
+      return c.json({ id: d.runner.reply(c.req.param("id"), said.text, said.pictures).id });
+    } finally {
+      for (const id of copies ?? []) d.runner.pictures.drop(id); // does nothing once they're sent
+    }
+  });
+
+  // Pictures in conversations. The body is the file itself, so nothing about it has to be believed.
+  app.post("/api/pictures", async (c) => {
+    const tooBig = () => new ValidationError([`That picture is too big. The limit is ${(MOST_BYTES / 1_000_000).toFixed(1)} MB.`]);
+    if (Number(c.req.header("content-length") ?? 0) > MOST_BYTES) throw tooBig();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for await (const part of c.req.raw.body ?? []) {
+      if ((size += part.length) > MOST_BYTES) throw tooBig();
+      parts.push(part);
+    }
+    return c.json(shown([d.runner.pictures.add(Buffer.concat(parts), c.req.query("name") ?? "")])[0]);
+  });
+  app.get("/api/pictures/:id", (c) => {
+    const picture = d.runner.pictures.serve(c.req.param("id"));
+    if (!picture) return c.json({ problems: ["That picture isn't there any more."] }, 404);
+    c.header("Content-Type", picture.type);
+    c.header("Cache-Control", "private, max-age=86400, immutable");
+    c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    return c.body(new Uint8Array(picture.data));
+  });
+  app.delete("/api/pictures/:id", (c) => {
+    d.runner.pictures.drop(c.req.param("id"));
+    return c.json({ ok: true });
   });
   app.post("/api/runs/:id/stop", async (c) => {
     await d.runner.stop(c.req.param("id"));
@@ -339,9 +379,9 @@ export function createServer(d: ServerDeps): Hono {
   // Chat
   app.get("/api/chats", (c) => c.json({ chats: listChats(d.db) }));
   app.post("/api/chats", async (c) => {
-    const { id, text } = await body(c);
+    const { id, text, pictures } = await body(c);
     if (typeof text !== "string" || (id !== null && typeof id !== "string")) throw new ValidationError(["Send a text, and the id of a chat or null."]);
-    return c.json({ id: sayInChat(d, id, text) });
+    return c.json({ id: sayInChat(d, id, text, d.runner.pictures.chosen(pictures)) });
   });
   app.get("/api/chats/:id", (c) => {
     const found = readChat(d.db, c.req.param("id"));
@@ -642,6 +682,7 @@ export function createServer(d: ServerDeps): Hono {
     "/app.js": "ui/app.js",
     "/markdown.js": "ui/markdown.js",
     "/paths.js": "ui/paths.js",
+    "/pictures.js": "ui/pictures.js",
     "/schedule.js": "ui/schedule.js",
     "/chart.js": "ui/chart.js",
     "/providers.js": "ui/providers.js",

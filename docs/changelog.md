@@ -2,6 +2,25 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.56
+
+Source only for now. Its full preinstall tests and installation aren't confirmed yet. It includes the changes listed under 1.18.55, which was never installed. Only tests have changed since then, not the app.
+
+- The browser test for pictures no longer waits forever if its browser is gone before it answers, and its cleanup has a time limit. That's the likely reason why the tests of 1.18.55 ran until their time limit, but it isn't proven. A new test covers it. See [the page test](../test/pictures-page.test.ts).
+- The tests for provider names know the parts of the page that show pictures. Without that, three of them failed on the source of 1.18.55. What they check is the same. See [the tests](../test/provider-labels.test.ts).
+
+## 1.18.55
+
+Source only. This version failed preinstall testing and was not installed. Its changes are part of 1.18.56.
+
+- You can send pictures to an agent: in a chat, a reply to a report, a note for the next run or an answer to a question. Press **Add pictures**, or paste or drop them. Up to 5 PNG, JPEG or WebP pictures go with a message, also without words, and large ones are made smaller first. This doesn't work through Discord yet. See [Pictures](../README.md#pictures), [`ui/pictures.js`](../ui/pictures.js), [`src/pictures.ts`](../src/pictures.ts), [the page test](../test/pictures-page.test.ts) and [the pictures spec](../openspec/specs/pictures/spec.md).
+- Claude, Codex and Gemini get the pictures in the message. Antigravity only takes words there, so its agent opens them with the new tool `view_pictures`. A run can only open pictures from its own conversation. If a model can't see a picture, the agent is told not to guess what's on it, and a line under the picture tells you. The line also says if Antigravity didn't open one. The tests use pretend models, and no real model has been sent a picture this way yet. See [`src/runner.ts`](../src/runner.ts) and [the tests](../test/pictures.test.ts).
+- An agent can show you up to 10 picture files in a run with the new tool `attach_picture`. The routine's rules for reading files decide about each one, and a rule that asks also asks here. Screenshots that the run took in its own browser don't need that, and those of other runs are refused. Nightshift copies the file, so the picture stays if the original is deleted. See [`src/policy.ts`](../src/policy.ts).
+- Pictures show small in the chat, in the inbox and on the run's page. Select one to see it larger or save it.
+- Pictures are kept in the folder `pictures` in Nightshift's data, for as long as the run or note they belong to. Ones you add but don't send are deleted after about a day, and those of a deleted routine after 30 days. If you remove Nightshift and choose to delete your data, they go too. See [`scripts/uninstall.ps1`](../scripts/uninstall.ps1).
+- If Nightshift restarts before a GitHub release is due to be tried again, it now looks for it on time. Before, that could be up to 6 hours late. See [`src/updates.ts`](../src/updates.ts) and [the tests](../test/updates.test.ts).
+- If you write a note and start the run with it right away, but the run can't start, the note isn't saved for a later run. What you wrote stays in the box. Before, it was saved anyway. See [`src/server.ts`](../src/server.ts).
+
 ## 1.18.54
 
 It includes the changes listed under 1.18.53 and 1.18.52, which were never installed.

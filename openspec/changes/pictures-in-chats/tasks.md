@@ -1,0 +1,9 @@
+- [x] Keep pictures with the message they belong to, check them by their bytes, and delete them with it.
+- [x] Take and give them only behind the page's own sign-in and origin checks.
+- [x] Pass them on to Claude, Codex and Gemini in the message, and to Antigravity through a tool.
+- [x] Keep them through a wait, a retry, a restart and a change of provider.
+- [x] Tell the agent and the user if a model can't see one.
+- [x] Let an agent attach a file under the read rules, resolved through links.
+- [x] Add, preview, remove, enlarge and save them on the page, also at 390 pixels and with the keyboard.
+- [x] Test it with pretend models and a real browser.
+- [x] Update the README, PLAN and what the uninstaller removes.

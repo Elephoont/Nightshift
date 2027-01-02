@@ -77,7 +77,7 @@ async function session() {
   async function call(name, input) {
     const step = { conversation_id, step_index: ++steps, step_type: "tool", tool_name: name };
     send("step_update", { ...step, state: "ACTIVE", tool_info: { name, parameters: input } });
-    let output = "", error = "";
+    let output = "", error = "", pictures = [];
     const own = !name.startsWith("mcp_nightshift_");
     const gate = matcher === "*" && ask({ toolCall: { id: "1", name, args: input } });
     if (gate?.decision === "deny" && mode === "search-opens" && process.env.NIGHTSHIFT_AGY_SEARCH === "yes") output = "did it";
@@ -97,9 +97,11 @@ async function session() {
       const result = await mcp("tools/call", { name: tool, arguments: input });
       if (result.isError) error = result.content[0].text;
       else output = result.content[0].text;
+      // The real one (1.6.7) passes these on to the model too.
+      pictures = result.content.filter((c) => c.type === "image").map((c) => c.data);
     }
     send("step_update", { ...step, state: error ? "ERROR" : "DONE", tool_info: { name, parameters: input, output, ...(error && { error: { type: "error", message: error } }) } });
-    return error ? { error } : { output };
+    return error ? { error } : { output, ...(pictures.length && { pictures }) };
   }
 
   send("init", { cwd: process.cwd(), tools: ["run_command", "write_file"], permission_mode: settings.toolPermission, model: after("--model") ?? "gemini-mock" });

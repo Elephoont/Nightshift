@@ -185,6 +185,21 @@ legend + * { clear: both; }
 .ask .row { margin-top: 8px; }
 .turn ~ .ask { position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); }
 
+/* Pictures in conversations */
+.pictures, .previews { list-style: none; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; margin: 10px 0; padding: 0; }
+.pictures li { max-width: 100%; min-width: 0; }
+.pictures .is-note { color: var(--warn); max-width: 320px; margin-top: 4px; }
+.picture { padding: 0; max-width: 100%; overflow: hidden; line-height: 0; background: var(--sunk); cursor: zoom-in; }
+.picture img { max-width: 100%; height: auto; }
+.sent .pictures { justify-content: flex-end; margin: 0 0 14px; }
+.previews { margin: 8px 0 0; }
+.previews li { position: relative; }
+.previews img { display: block; height: 64px; max-width: 120px; object-fit: cover; border: 1px solid var(--line); border-radius: 6px; background: var(--sunk); }
+.previews button { position: absolute; top: -6px; right: -6px; width: 24px; height: 24px; padding: 0; line-height: 1; border-radius: 50%; }
+.viewer { max-width: min(1400px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); }
+.viewer::backdrop { background: rgb(0 0 0 / 0.6); }
+.viewer img { display: block; max-width: 100%; max-height: calc(100vh - 150px); margin: 0 auto; background: var(--sunk); }
+
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(560px, calc(100vw - 32px)); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 8px; z-index: 5; }
 
 @media (max-width: 720px) {

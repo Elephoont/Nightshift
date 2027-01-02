@@ -1,6 +1,7 @@
 // The tools a running agent can call, served to it over MCP (JSON-RPC on HTTP).
 import { MODELS, type Wanted } from "./create.ts";
 import { DIFFICULTIES, MEANING } from "./difficulty.ts";
+import { ATTACHED_PER_RUN, MOST_PICTURES, type PictureData } from "./pictures.ts";
 import { APPROVE_TOOL } from "./policy.ts";
 import { parseQuestions } from "./questions.ts";
 import { ValidationError } from "./store/validate.ts";
@@ -18,7 +19,9 @@ export interface Tool {
 export interface WithImage {
   text: string;
   /** In base64. */
-  image?: { data: string; mimeType: string };
+  image?: PictureData;
+  /** The rest, if there are several. */
+  more?: PictureData[];
 }
 export type Output = string | WithImage;
 
@@ -42,7 +45,11 @@ export interface RunTools {
   /** The routines this one has created. */
   created?(): string;
   /** Asks the user, and waits for the answer. */
-  ask?(questions: Question[]): Promise<string>;
+  ask?(questions: Question[]): Promise<Output>;
+  /** Shows pictures of its own conversation, by id. Missing if there are none, or if its model can't see them. */
+  view?(ids: string[]): Output;
+  /** Copies a picture file into the conversation, for the user. */
+  attach?(file: string, description: string): string;
   /** Tells the user something before the run is over. */
   message?(title: string, text: string): string;
   /** Installs a new version of Nightshift, or asks the user to. Missing unless this routine may do that. */
@@ -76,8 +83,8 @@ export interface Hands {
 
 /** An answer the way MCP wants it. */
 const contentOf = (output: Output): object[] => {
-  const { text, image }: WithImage = typeof output === "string" ? { text: output } : output;
-  return [{ type: "text", text }, ...(image ? [{ type: "image", ...image }] : [])];
+  const { text, image, more = [] }: WithImage = typeof output === "string" ? { text: output } : output;
+  return [{ type: "text", text }, ...(image ? [image, ...more] : []).map((i) => ({ type: "image", ...i }))];
 };
 
 export const text = (description: string) => ({ type: "string", description });
@@ -180,6 +187,18 @@ const MESSAGE = {
   inputSchema: { type: "object", properties: { title: text("What it's about in one line, under 100 characters."), message: text("The message, in Markdown. Keep it short.") }, required: ["title", "message"] },
 };
 
+const VIEW = {
+  name: "view_pictures",
+  description: "Look at pictures of this conversation, such as what the user sent. Your instructions list their ids.",
+  inputSchema: { type: "object", properties: { pictures: { type: "array", minItems: 1, maxItems: MOST_PICTURES, items: { type: "string" }, description: "Their ids." } }, required: ["pictures"] },
+};
+
+const ATTACH = {
+  name: "attach_picture",
+  description: `Show the user a picture file, such as a screenshot or a chart you made. It appears with your report and is copied, so the file can go afterwards. PNG, JPEG or WebP, up to ${ATTACHED_PER_RUN} in a run. It needs the same permission as reading that file.`,
+  inputSchema: { type: "object", properties: { path: text("The full path of the file."), description: text("What's on it, in a sentence. It's read out to people who can't see it.") }, required: ["path", "description"] },
+};
+
 const UPDATE = {
   name: "install_update",
   description: "Install Nightshift from its source folder, once your changes there are finished. Nightshift takes a copy of the source as it is now, runs its tests and installs it when no routine is running, so not before this run is over. If anything goes wrong, the version that's running stays. Your next run is told how it went.",
@@ -265,6 +284,12 @@ async function callTool(name: string, args: any, run: RunTools): Promise<Output>
   if (name === "list_routines" && run.created) return run.created();
   if (name === "ask_user" && run.ask) return run.ask(parseQuestions(args?.questions));
   if (name === "message_user" && run.message) return run.message(required(args, "title"), required(args, "message"));
+  if (name === "view_pictures" && run.view) {
+    const ids = args?.pictures;
+    if (!Array.isArray(ids) || !ids.length || ids.length > MOST_PICTURES || !ids.every((id) => typeof id === "string")) throw new ValidationError([`"pictures" must be a list of 1 to ${MOST_PICTURES} ids.`]);
+    return run.view(ids);
+  }
+  if (name === "attach_picture" && run.attach) return run.attach(required(args, "path"), required(args, "description"));
   if (name === "install_update" && run.update) return run.update(required(args, "notes"));
   if (name === "start_routine" && run.start) return run.start(required(args, "name"), required(args, "note"), args.wait_for_limit === true, { idea: args.idea === undefined || args.idea === null ? null : whole(args, "idea", null, Number.MAX_SAFE_INTEGER), difficulty: optional(args, "difficulty"), why: optional(args, "difficulty_why") });
   if (name === "raise_difficulty" && run.raise) return run.raise(required(args, "difficulty"), required(args, "why"));
@@ -292,7 +317,7 @@ export async function handleMcp(message: any, run: RunTools, gate?: Gate, hands?
           ...(hands?.tools ?? []),
           ...[
             ...TOOLS, ...run.connected.map(({ run: _, ...tool }) => tool), ...(run.browser ?? []).map(({ run: _, ...tool }) => tool),
-            ...(run.create ? CREATE_TOOLS : []), ...(run.ask ? [ASK] : []), ...(run.message ? [MESSAGE] : []), ...(run.update ? [UPDATE] : []), ...(run.start ? START_TOOLS : []), ...(run.raise ? [RAISE] : []),...(gate ? [APPROVE] : []),
+            ...(run.create ? CREATE_TOOLS : []), ...(run.ask ? [ASK] : []), ...(run.message ? [MESSAGE] : []), ...(run.view ? [VIEW] : []), ...(run.attach ? [ATTACH] : []), ...(run.update ? [UPDATE] : []), ...(run.start ? START_TOOLS : []), ...(run.raise ? [RAISE] : []),...(gate ? [APPROVE] : []),
           ].filter((tool) => !hands?.only || hands.only.includes(tool.name)),
         ],
       });

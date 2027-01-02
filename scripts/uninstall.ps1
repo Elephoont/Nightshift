@@ -39,7 +39,7 @@ try {
   foreach ($file in 'nightshift.cmd', 'nightshift.ico', 'current.txt', 'uninstall.ps1') { Remove-Item -LiteralPath (Join-Path $Root $file) -Force -ErrorAction SilentlyContinue }
   if (-not (Get-ChildItem -LiteralPath $Root -Force)) { Remove-Item -LiteralPath $Root }
   if ($RemoveData -and (Test-Path -LiteralPath (Join-Path $data 'nightshift.db'))) {
-    foreach ($name in 'routines', 'trash', 'sandboxes', 'homes', 'copies', 'undo', 'updates', 'backups', 'secrets', 'claude', 'codex', 'antigravity', 'browsers', 'screenshots', 'nightshift.db', 'nightshift.db-wal', 'nightshift.db-shm', 'nightshift.log', 'nightshift.log.old', 'about-me.md', 'ui-token') {
+    foreach ($name in 'routines', 'trash', 'sandboxes', 'homes', 'copies', 'undo', 'updates', 'backups', 'secrets', 'claude', 'codex', 'antigravity', 'browsers', 'screenshots', 'pictures', 'nightshift.db', 'nightshift.db-wal', 'nightshift.db-shm', 'nightshift.log', 'nightshift.log.old', 'about-me.md', 'ui-token') {
       $at = Join-Path $data $name
       if (Test-Path -LiteralPath $at) { Remove-Item -LiteralPath $at -Recurse -Force }
     }

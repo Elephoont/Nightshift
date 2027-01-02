@@ -78,12 +78,18 @@ test("routine form evaluates provider labels for new, edit and copy", () => {
 
 const appSource = readFileSync(new URL("../ui/app.js", import.meta.url), "utf8");
 
+const bothWays = appSource.match(/^const bothWays = (.+);\r?$/m);
+assert.ok(bothWays, "bothWays source");
+
 function component(name: string, bindings: Record<string, unknown>) {
   const source = appSource.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"));
   assert.ok(source, name);
   return runInNewContext(`(${source[0]})`, {
     html: String.raw, useState: (value: unknown) => [typeof value === "function" ? value() : value],
     useRef: () => ({}), useEffect: () => {},
+    // No pictures here. What the page does with them is in pictures-page.
+    usePictures: () => ({ list: [], ids: [], adding: false }), isOnlyPictures: () => false, bothWays: runInNewContext(bothWays![1]),
+    Pictures: "Pictures", Previews: "Previews", AddPictures: "AddPictures",
     ProviderLabel: "ProviderLabel", ...bindings,
   });
 }

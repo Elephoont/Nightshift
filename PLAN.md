@@ -22,6 +22,8 @@ See [README.md](README.md) to use it.
 | Watching servers | PCs at home report to Nightshift. Servers on the internet are asked over SSH. | A server on the internet can't reach your PC, and opening your router for it isn't worth it. |
 | Text from GitHub | Only from people who work on the repository, unless you say otherwise | An issue from a stranger can hold instructions meant for the agent. |
 | A browser for runs | The Chrome or Edge on the PC, controlled over a pipe, with a proxy of its own per run (`src/browser.ts`) | No extra package, and no port that another program could use to control it. The proxy sees every connection a page makes, looks the name up itself and connects only to an address it checked. |
+| Pictures | Files in the data folder under names of their own, with a row that says which message they belong to (`src/pictures.ts`). Their type comes from their bytes. No SVG. | The page only ever gets them by id, and an agent only those of its own conversation, so sending one gives no access to any folder. An SVG can hold scripts. |
+| Pictures on Antigravity | The agent opens them with Nightshift's `view_pictures` | Version 1.6.7 refuses pictures in a message, but passes on what a tool gives back. |
 | Port | 4848 | The default. `NIGHTSHIFT_PORT` changes it. |
 
 ## Where to add things

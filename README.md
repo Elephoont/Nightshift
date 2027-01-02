@@ -231,7 +231,18 @@ On the **Chat** page you can ask the agent to find a file, run a command, look s
 - **While it works** you see its latest steps. **Stop** ends that, and what you wrote after it.
 - **If you go on with something else,** you get a notification once the answer is there, if it took a minute or more.
 - **On Discord** you don't hear about these chats, except for messages the agent sends you directly. Say `inbox` to the bot to answer a request from there. If you've set up a log in your server, it lists these runs too.
-- To have it look at a file, give its path. You can't attach one.
+- **[Pictures](#pictures)** can go along with what you write. To have it look at another file, give its path.
+
+## Pictures
+
+You can send pictures to the agent, and it can show you some. This works in a chat, in the reply box of a report and on a run's page, but not through Discord yet.
+
+- **To send some,** press **Add pictures**, paste them or drop them on the box. Up to 5 PNG, JPEG or WebP pictures go with a message, also without words. Large ones are made smaller first.
+- **Claude, Codex and Gemini** get them in the message. **Antigravity** only takes words in a message, so there the agent opens them with a tool.
+- **If the model can't see one,** the agent is told not to guess what's on it, and a line under the picture tells you. This happens with a Codex model that takes no pictures. Gemini models before version 3 only see pictures that come with a message, not ones in an answer to a question. If Antigravity didn't open a picture, it says that too.
+- **The agent can attach up to 10 pictures in a run,** such as a chart or a screenshot it took. It needs your permission to read that file, so a rule that asks or refuses goes for this too. Screenshots from its own [browser](#a-browser-for-a-routine) are always fine, and those of other runs never.
+- **Select a picture** to see it larger and to save it.
+- **They're kept** in `pictures\` in Nightshift's data folder, for as long as the run or note they belong to. Pictures you add but don't send are deleted after about a day, and those of a deleted routine after 30 days. Each program also keeps what it was sent with its own conversations.
 
 ## Ideas
 
@@ -263,7 +274,7 @@ The skill tells Claude when a routine is the right thing for what you ask, and t
 
 ## Replies
 
-Every report has a reply box.
+Every report has a reply box, which also takes [pictures](#pictures).
 
 - **Reply** carries on that run straight away. The agent still has the whole conversation. If the routine has since moved to another folder, or Claude has cleared the conversation out, it starts fresh with your reply instead.
 - **Save for next run** leaves a note that the next run reads first.
@@ -482,6 +493,7 @@ Everything of Nightshift's is in its data folder: `%LOCALAPPDATA%\Nightshift`, o
 | `undo\` | Files as they were before a run changed them directly, for 30 days |
 | `browsers\` | What a run's [browser](#a-browser-for-a-routine) keeps while it's open. It's deleted when the run ends. |
 | `screenshots\` | Screenshots that runs took with it, for 30 days |
+| `pictures\` | [Pictures](#pictures) that you sent or an agent attached |
 | `trash\` | Deleted routines, and the versions of files that applying or undoing a run's changes replaced |
 | `secrets\` | Your Discord and GitHub tokens and your Gemini key, which Windows encrypts for your account on this PC, and the SSH key for your servers. After moving to another PC you enter the tokens and the Gemini key again. |
 | `backups\` | The database from before each update |
