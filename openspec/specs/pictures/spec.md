@@ -69,7 +69,7 @@ Nightshift SHALL pass on pictures that the user attaches on Discord, in direct m
 
 ### Requirement: Send attached pictures with their report
 
-What an agent attached SHALL follow its report on Discord, with its description, only where that report goes and only when it goes. The server log and the overview SHALL only say how many there are.
+What an agent attached SHALL follow its report, its changes notice, or its own end-of-run problem message (failed, hit a limit or cut off) on Discord, once, with its description, only where that message goes and only when it goes, and never follow-up notices for the same run. The server log and the overview SHALL only say how many there are.
 
 #### Scenario: The connection fails halfway
 

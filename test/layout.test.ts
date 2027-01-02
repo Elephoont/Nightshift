@@ -126,4 +126,32 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   await page.look(`location.hash = "#/runs/run-5"`);
   await has("the log", `!!document.querySelector('main input[type="checkbox"]') && location.hash === "#/runs/run-5" && !document.querySelector("select.answer")`);
   assert.deepEqual(await looks('input[type="checkbox"]', ...boxes), box);
+
+  // Today's tiles count from the whole database, ignore yesterday, match their filtered lists, and update on change.
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  const more = new DatabaseSync(path.join(data, "nightshift.db"));
+  more.exec("PRAGMA busy_timeout=5000");
+  const insert = more.prepare("INSERT INTO runs (id, routineId, routineName, trigger, status, model, createdAt, endedAt, provider, headline) VALUES (?, 'even', 'Even', 'manual', ?, '', ?, ?, 'claude', 'Done')");
+  insert.run("yday-ok", "succeeded", midnight - 1, midnight - 1);
+  insert.run("yday-bad", "failed", midnight - 1, midnight - 1);
+  const statuses = [...Array(65).fill("succeeded"), ...Array(40).fill("failed"), ...Array(3).fill("limit"), ...Array(2).fill("interrupted"), "stopped"];
+  statuses.forEach((status, i) => insert.run(`today-${i}`, status, midnight + i, midnight + i));
+  await page.look(`location.hash = "#/runs"`);
+  await has("the Runs tiles", `document.querySelector("main h1")?.textContent === "Runs" && document.querySelectorAll(".tile").length === 4`);
+  const tileText = (label: string) => page.look(`[...document.querySelectorAll(".tile")].find((t) => t.textContent.includes(${JSON.stringify(label)})).querySelector("b").textContent.trim()`);
+  const clickTile = (label: string) => page.look(`[...document.querySelectorAll(".tile")].find((t) => t.textContent.includes(${JSON.stringify(label)})).click()`);
+  await app.api("PUT", "/paused", { paused: true });
+  await has("updated finished tile", `[...document.querySelectorAll(".tile")].find((t) => t.textContent.includes("Finished today"))?.querySelector("b")?.textContent.trim() === "65"`);
+  assert.deepEqual([await tileText("Finished today"), await tileText("Didn't finish today")], ["65", "45"]);
+  const finished = await app.api("GET", `/runs?kind=finished&from=${midnight}`);
+  const trouble = await app.api("GET", `/runs?kind=trouble&from=${midnight}`);
+  assert.deepEqual([finished.total, trouble.total], [65, 45]);
+  await clickTile("Finished today");
+  await has("filtered finished list", `document.querySelector(".pager")?.textContent.includes("of 65")`);
+  await clickTile("Didn't finish today");
+  await has("filtered trouble list", `document.querySelectorAll("table.rows tbody tr:not(.group)").length === 45`);
+  insert.run("today-extra", "succeeded", midnight + 500, midnight + 500);
+  more.close();
+  await app.api("PUT", "/paused", { paused: false });
+  await has("live tile update", `[...document.querySelectorAll(".tile")].find((t) => t.textContent.includes("Finished today"))?.querySelector("b")?.textContent.trim() === "66"`);
 });

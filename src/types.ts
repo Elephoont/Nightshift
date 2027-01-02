@@ -351,6 +351,8 @@ export interface Idea {
   queuedAt: number | null;
   /** The run that was last started for it from the board. */
   startedRun: string | null;
+  /** The numbers of the ideas that have to be done before it, as JSON. Null if there are none. */
+  needs: string | null;
 }
 
 /** Who would do an idea, and how far that is, for its card on the board. */
@@ -361,7 +363,7 @@ export interface IdeaWork {
   can: "start" | "queue" | null;
   /** Why it can't start this moment, in a sentence. */
   why: string | null;
-  /** Its place among what's queued for the same worker, from 1. */
+  /** Its place among what's queued for the same worker, from 1. Null if it isn't queued, or waits for another idea. */
   place: number | null;
   /** The run that was last started for it, and why that one waits if it does. */
   run: { id: string; status: RunStatus; wait: Wait | null } | null;

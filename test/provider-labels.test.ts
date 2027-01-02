@@ -160,7 +160,10 @@ test("the Runs page lists what waits, why and until when, and what can start ear
   assert.ok(answer.includes('href="#/inbox">Answer') && !answer.includes("Try now"));
   assert.equal(waits({ waits: [] }), null);
   const runs = component("Runs", { Waits: "Waits", RunTable: "RunTable", useData: () => [null], URLSearchParams, RUN_KINDS: [], PAGE: 50, providerChoices, providerInfo });
-  assert.match(runs({ state: { runs: [], routines: [], waits: [wait] } }), /<Waits waits=/);
+  const page = runs({ state: { runs: [], runsToday: { finished: 120, trouble: 5 }, routines: [], waits: [wait] } });
+  assert.match(page, /<Waits waits=/);
+  assert.match(page, />120<\/b><span class="small soft">Finished today</);
+  assert.match(page, />5<\/b><span class="small soft">Didn't finish today</);
 });
 
 test("web chat uses neutral composer copy and attributes each recorded turn", () => {

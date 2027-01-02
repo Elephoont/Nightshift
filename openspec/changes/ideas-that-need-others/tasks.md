@@ -1,0 +1,4 @@
+- [x] Save what an idea needs, and refuse circles, unknown numbers and more than 10.
+- [x] Refuse taking or starting it early, and let the queue and agents' starts go past it.
+- [x] Set it in the form and in a conversation, and show it on the cards, in the agents' list and on Discord.
+- [ ] Verify the full preinstall and restart of 1.18.70.

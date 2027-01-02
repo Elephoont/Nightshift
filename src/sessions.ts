@@ -47,7 +47,9 @@ export interface DigestRequest {
 
 export function pastSessions(request: DigestRequest): Promise<string> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { digest: request } });
+    // What a browser may open says nothing about files, and a function in it can't be copied to a worker.
+    const { browser: _, ...ctx } = request.ctx;
+    const worker = new Worker(new URL(import.meta.url), { workerData: { digest: { ...request, ctx } satisfies DigestRequest } });
     const timer = setTimeout(() => {
       resolve("Reading your past sessions took too long and was stopped. Ask for fewer days.");
       void worker.terminate();

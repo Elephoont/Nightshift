@@ -472,6 +472,8 @@ h2.section { margin: 8px 0 var(--gap); }
 .column .item > :first-child { flex-basis: 180px; }
 .column .item > .status { display: none; }
 .column .row button { padding: 4px 9px; font-size: 13px; }
+ul.needs, .needs ul { margin: 0 0 4px; padding-left: 18px; }
+ul.needs { margin-bottom: 14px; overflow-wrap: anywhere; }
 .list .head h1 { flex-basis: 100px; }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--pad); align-items: start; }
 .two > div > h2:first-child { margin-top: 0; }

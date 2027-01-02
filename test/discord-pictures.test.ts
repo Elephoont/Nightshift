@@ -39,6 +39,7 @@ interface Attempt {
   request: AgentRequest;
   tools: RunTools;
   done(words?: string): void;
+  fail(error?: string): void;
 }
 
 async function fixture(t: TestContext, { onlyAway = false } = {}) {
@@ -65,7 +66,7 @@ async function fixture(t: TestContext, { onlyAway = false } = {}) {
     runGemini: (request, events, tools) => {
       const over = Promise.withResolvers<string>();
       events.started("session");
-      attempts.push({ request, tools, done: (words = "Done") => over.resolve(words) });
+      attempts.push({ request, tools, done: (words = "Done") => over.resolve(words), fail: (error = "It broke") => over.reject(new Error(error)) });
       return { finished: over.promise, stop: async () => over.resolve("") };
     },
   };
@@ -87,7 +88,7 @@ async function fixture(t: TestContext, { onlyAway = false } = {}) {
   const said = (channel = "77") => mock.sent.filter((m) => m.channel === channel);
   const work = tempDir();
   return {
-    mock, db, routines, runner, create, ask, said,
+    mock, db, routines, runner, discord, paths, create, ask, said,
     attempt: (n: number) => until(`attempt ${n}`, () => attempts[n - 1], 30_000),
     attempts,
     /** What the model got with its message. */
@@ -364,5 +365,155 @@ describe("from an agent to you", { concurrency: true, timeout: 180_000 }, () => 
     await f.message("that it may not", thread, /^A map\n\nI may not attach files here, so it's only in Nightshift\.$/);
     await pause(SETTLE);
     assert.deepEqual([f.said(thread).length, f.said().length], [4, 0], "it stays in the thread");
+  });
+
+  test("picking between matching routines delivers note and pictures once, refuses stale or missing ones, and keeps plain buttons", async (t) => {
+    const f = await fixture(t);
+    f.db.setSetting("discordServer", "null");
+    const one = f.create("Git one");
+    const two = f.create("Git two");
+    const question = () => f.mock.sent.filter((m) => m.channel === "77" && m.content === "Which one?");
+    f.mock.say("run git: first note", { attachments: [f.mock.attach("one.png", png(1))] });
+    const firstQ = await until("first question", () => question()[0]);
+    assert.equal(f.kept(), 1, "picture is kept until picked");
+    const [b1One, b1Two] = firstQ.buttons.map((b) => b.custom_id);
+    assert.match(b1One, new RegExp(`^run:${one}:`));
+    assert.match(b1Two, new RegExp(`^run:${two}:`));
+
+    f.mock.say("run git: second note", { attachments: [f.mock.attach("two.png", png(2))] });
+    const secondQ = await until("second question", () => question()[1]);
+    const b2Two = secondQ.buttons.find((b) => b.label === "Git two")!.custom_id;
+
+    // Pick the first question's routine: gets its own note and picture once.
+    f.mock.press(b1One);
+    const a1 = await f.attempt(1);
+    assert.match(a1.request.prompt, /first note/);
+    assert.doesNotMatch(a1.request.prompt, /second note/);
+    assert.deepEqual(f.got(a1), [base64(png(1))]);
+    a1.done("First done");
+    await f.message("first done", "77", /First done/);
+
+    // Second press or other button from the same question starts nothing.
+    const countAfterFirst = f.attempts.length;
+    f.mock.press(b1One);
+    f.mock.press(b1Two);
+    await until("stale messages", () => f.said().filter((m) => m.content.includes("isn't waiting any more")).length === 2);
+    assert.equal(f.attempts.length, countAfterFirst);
+
+    // Missing picture file on disk refuses to start silently without it.
+    f.mock.say("run git: third note", { attachments: [f.mock.attach("three.png", png(3))] });
+    const thirdQ = await until("third question", () => question()[2]);
+    const pic3 = f.db.allPictures().find((p) => p.name === "three.png")!;
+    fs.rmSync(path.join(f.paths.pictures, `${pic3.id}.png`));
+    f.mock.press(thirdQ.buttons[0].custom_id);
+    await f.message("missing picture notice", "77", /pictures for that note aren't there any more/);
+    assert.equal(f.attempts.length, countAfterFirst);
+
+    // After restart, pending picks are gone and pressing an older button starts nothing.
+    f.discord.start();
+    await until("back online", () => f.discord.state.status === "online", 30_000);
+    f.mock.press(b2Two);
+    await until("restart stale notice", () => f.said().filter((m) => m.content.includes("isn't waiting any more")).length === 3);
+    assert.equal(f.attempts.length, countAfterFirst);
+
+    // Plain run buttons from "routines" keep working without notes.
+    f.mock.say("routines");
+    const list = await f.message("routines list", "77", /Press one to start it/);
+    const plain = list.buttons.find((b) => b.label === "Git two")!.custom_id;
+    assert.equal(plain, `run:${two}`);
+    f.mock.press(plain);
+    const a2 = await f.attempt(2);
+    assert.deepEqual(f.got(a2), []);
+    a2.done("Plain done");
+    await f.message("plain done", "77", /Plain done/);
+  });
+
+  test("attached pictures follow a failed run's own problem message once, never other problems, and the log only counts them", async (t) => {
+    const f = await fixture(t);
+    const run = f.runner.queue(f.create("Draws"), "manual")!;
+    const a = await f.attempt(1);
+    f.attach(run, 1, "Failure chart");
+    a.fail("Boom");
+    const problem = await f.message("problem message", "77", /\*\*Draws failed\*\*/);
+    assert.match(problem.content, /Boom/);
+    await until("picture after problem", () => f.said().some((m) => m.picture));
+    assert.deepEqual(arrived(f.said().filter((m) => m.picture)), [shown(1, "Failure chart")]);
+    const entry = await f.message("log entry", LOG, /, 1 picture/);
+    assert.ok(!entry.file && f.said(LOG).every((m) => !m.picture));
+
+    // Follow-up problem items tied to the same run must not send the picture again.
+    const ended = f.db.run(run.id)!;
+    f.db.addInbox(ended, "problem", "Draws is paused", "Paused after 3 runs in a row didn't finish.");
+    f.db.addInbox(ended, "problem", "The update of Nightshift wasn't fixed", "Ended before it could do anything: Boom");
+    f.runner.emit("change");
+    await f.message("paused notice", "77", /\*\*Draws is paused\*\*/);
+    await f.message("update notice", "77", /\*\*The update of Nightshift wasn't fixed\*\*/);
+    await pause(SETTLE);
+    assert.equal(f.said().filter((m) => m.picture).length, 1);
+  });
+
+  for (const [breaks, what] of [["before", "never arrived"], ["after", "arrived, but its answer was lost"]] as const) {
+    test(`server log retries when an entry ${what}, without duplicates`, async (t) => {
+      const f = await fixture(t);
+      await pause(SETTLE);
+      const fromPosts = f.mock.posts;
+      const run1 = f.runner.queue(f.create("Logged one"), "manual")!;
+      const a1 = await f.attempt(1);
+      const run2 = f.runner.queue(f.create("Logged two"), "manual")!;
+      const a2 = await f.attempt(2);
+      // First entry succeeds and advances discordLogged; second breaks.
+      f.mock.breaks.push(null, breaks);
+      a1.done("First log");
+      await until("first logged", () => f.said(LOG).some((m) => m.content.includes("First log")), 30_000);
+      a2.done("Second log");
+      await until("broken try", () => f.mock.posts >= fromPosts + 2, 30_000);
+      await until("retried second", () => f.said(LOG).some((m) => m.content.includes("Second log")) && f.mock.posts >= fromPosts + 3, 40_000);
+      await pause(SETTLE);
+      assert.equal(f.said(LOG).filter((m) => m.content.includes("First log")).length, 1);
+      assert.equal(f.said(LOG).filter((m) => m.content.includes("Second log")).length, 1);
+      assert.equal(f.mock.posts, fromPosts + 3);
+      assert.ok(f.db.run(run1.id)!.endedAt && f.db.run(run2.id)!.endedAt);
+    });
+  }
+
+  test("server log stops when its channel is gone, and does not retry after close or server change", async (t) => {
+    const f = await fixture(t);
+    await pause(SETTLE);
+    // Turning the bot off stops a pending retry.
+    f.mock.breaks.push("before");
+    const r1 = f.runner.queue(f.create("Closed one"), "manual")!;
+    (await f.attempt(1)).done("After close");
+    await until("first broken try", () => f.mock.posts === 1, 30_000);
+    f.discord.close();
+    await pause(17_000);
+    assert.equal(f.mock.posts, 1);
+    assert.ok(f.db.run(r1.id)!.endedAt);
+
+    // Changing the server off stops a pending retry too.
+    f.discord.start();
+    await until("back online", () => f.discord.state.status === "online", 30_000);
+    await pause(SETTLE);
+    const postsBeforeSwap = f.mock.posts;
+    f.mock.breaks.push("before");
+    const r2 = f.runner.queue(f.create("Swapped one"), "manual")!;
+    (await f.attempt(2)).done("After swap");
+    await until("broken before swap", () => f.mock.posts === postsBeforeSwap + 1, 30_000);
+    await f.discord.useServer("");
+    await pause(17_000);
+    assert.equal(f.mock.posts, postsBeforeSwap + 1);
+    assert.ok(f.db.run(r2.id)!.endedAt);
+
+    // A channel that's gone still stops the log without retrying.
+    f.mock.guild.channels = f.mock.guild.channels.filter((c) => c.id !== LOG);
+    f.db.setSetting("discordServer", JSON.stringify({ id: "900", name: "My place", channel: LOG }));
+    const postsBeforeGone = f.mock.posts;
+    const r3 = f.runner.queue(f.create("Gone one"), "manual")!;
+    (await f.attempt(3)).done("Gone log");
+    await f.message("log stopped", "77", /can't write to the log in \*\*My place\*\*/);
+    assert.match(f.discord.state.logProblem ?? "", /Unknown Channel/);
+    await pause(17_000);
+    assert.equal(f.mock.posts, postsBeforeGone + 1, "one DM after the 404, no retry");
+    assert.equal(f.said().filter((m) => /can't write to the log/.test(m.content)).length, 1);
+    assert.ok(f.db.run(r3.id)!.endedAt);
   });
 });

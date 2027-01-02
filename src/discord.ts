@@ -4,13 +4,13 @@
 // made the bot. It does so in direct messages, and in one channel that you can pick for chatting with
 // the agent (see chat.ts). In a server that you pick, it keeps a log of everything that happened, and
 // routines that may do so can change that server (see guild.ts).
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { askRoutine } from "./ask.ts";
 import { boardOn, boardText, limitsText, waitLine } from "./board.ts";
 import { type ChatChannel, chatChannel, chatText, inApp, linkTo, splitAnswer, threadName } from "./chat.ts";
 import { type Attachment, isPicture, loadPictures } from "./discord-files.ts";
 import { accessOf, checkCall, isAdministrator, type SentFile, type ServerAccess, type ServerCall } from "./guild.ts";
-import { IDEAS, readIdea, saveIdea } from "./ideas.ts";
+import { IDEAS, readIdea, saveIdea, waitsFor } from "./ideas.ts";
 import { type Presence, presenceOf, type Seen } from "./pc.ts";
 import { onlyPictures, type Picture } from "./pictures.ts";
 import { inWords, reach } from "./reach.ts";
@@ -234,6 +234,11 @@ class Refused extends Error {
 
 /** Whether the same request may well work a little later: the connection failed, or Discord is busy or broken. */
 const passing = (e: unknown): boolean => !(e instanceof Refused) || e.status === 429 || e.status >= 500;
+/** Keeps Discord's nonce within its 25-character limit while matching the same entry on retry. */
+const logKey = (kind: string, value: string | number) => `log-${kind}-${createHash("sha256").update(String(value)).digest("hex").slice(0, 18)}`;
+/** Whether an inbox item is the run's own end-of-run problem, not a later notice such as pausing the routine. */
+const isRunProblem = (item: InboxItem, run: Run | null): boolean =>
+  !!run?.endedAt && item.kind === "problem" && ["failed", "limit", "interrupted"].includes(run.status) && item.title === `${run.routineName} ${run.status === "limit" ? "hit a limit" : run.status === "interrupted" ? "was cut off" : "failed"}`;
 
 export class Discord implements ServerAccess {
   readonly #d: DiscordDeps;
@@ -271,6 +276,8 @@ export class Discord implements ServerAccess {
   #saying: Promise<void> = Promise.resolve();
   /** For inbox items that the connection failed on halfway: how many of their messages arrived, and where. */
   readonly #half = new Map<number, { channel: string; sent: number }>();
+  /** Notes and pictures waiting for you to pick which routine to start. Kept only in memory. */
+  readonly #picks = new Map<string, { note: string; pictures: string[]; routines: string[] }>();
   /** Runs in conversations that wait for their provider, and until when. You're told once. */
   readonly #told = new Map<string, number>();
   #channel = "";
@@ -297,6 +304,7 @@ export class Discord implements ServerAccess {
 
   close(): void {
     this.#turn++;
+    for (const id of [...this.#picks.keys()]) this.#dropPick(id);
     clearInterval(this.#beat);
     clearInterval(this.#ticker);
     clearTimeout(this.#again);
@@ -918,7 +926,7 @@ export class Discord implements ServerAccess {
       const links = files.filter((f) => !taken.has(f)).map(linkTo);
       await then([words, ...links].filter(Boolean).join("\n") || onlyPictures(ids.length), ids);
     } finally {
-      for (const id of ids) pictures.drop(id); // only does something if it wasn't sent
+      for (const id of ids) if (!this.#kept(id)) pictures.drop(id); // only does something if it wasn't sent or kept for a pick
     }
     if (missed.length) await say({ text: `The agent only got a link to ${missed.length === 1 ? "one of your pictures" : `${missed.length} of your pictures`}:\n${missed.join("\n")}` }).catch((e) => this.#trouble(e));
   }
@@ -981,12 +989,26 @@ export class Discord implements ServerAccess {
     return this.#d.runner.pictures.attachedBy(runId).map((picture) => ({ text: picture.name, picture, quiet: true }));
   }
 
+  #kept(pictureId: string): boolean {
+    for (const pick of this.#picks.values()) if (pick.pictures.includes(pictureId)) return true;
+    return false;
+  }
+
+  #dropPick(id: string): void {
+    const pick = this.#picks.get(id);
+    if (!pick) return;
+    this.#picks.delete(id);
+    for (const picture of pick.pictures) this.#d.runner.pictures.drop(picture);
+  }
+
   /**
    * Sends an inbox item and the pictures that came with it. With a "key", the next try goes on where the connection failed,
    * so nothing is lost or comes twice.
    */
   async #sendItem(channel: string, item: InboxItem, posts: Post[], key = ""): Promise<void> {
-    const all = [...posts, ...(item.runId && ["report", "changes"].includes(item.kind) ? this.#attached(item.runId) : [])];
+    const run = item.runId ? this.#d.db.run(item.runId) : null;
+    const withPictures = !!item.runId && (["report", "changes"].includes(item.kind) || isRunProblem(item, run));
+    const all = [...posts, ...(withPictures ? this.#attached(item.runId) : [])];
     const half = key ? this.#half.get(item.id) : undefined;
     const from = half?.channel === channel ? half.sent : 0;
     const turn = this.#turn;
@@ -1166,19 +1188,26 @@ export class Discord implements ServerAccess {
     if (command === "server") return this.#useNamed(which);
     if (command === "board") return this.#useBoardNamed(which.trim());
     if (command === "chat") return this.#useChatNamed(which.trim().replace(/^#/, ""));
-    if (command === "run") return this.#pick(which, "run", (r) => this.#run(r.id, note, pictures));
+    if (command === "run") return this.#pick(which, "run", (r) => this.#run(r.id, note, pictures), note || pictures.length ? { note, pictures } : undefined);
     if (command === "stop") return this.#stop(which);
     runner.setPaused(command === "pause");
     runner.emit("change");
     return { text: command === "pause" ? "Everything is paused. Runs in progress will finish. Say **resume** to go on." : "Going on again." };
   }
 
-  #pick(which: string, command: string, then: (r: Routine) => Post): Post {
+  #pick(which: string, command: string, then: (r: Routine) => Post, waiting?: { note: string; pictures: string[] }): Post {
     const routines = this.#routines();
     const picked = routines.find((r) => r.id === which);
     const found = picked ? [picked] : findRoutine(which, routines);
     if (found.length === 1) return then(found[0]);
-    if (found.length > 1 && found.length <= 10) return command === "run" ? { text: "Which one?", buttons: found.map((r) => ({ id: `run:${r.id}`, label: r.name })) } : { text: `Which one? ${found.map((r) => r.name).join(", ")}` };
+    if (found.length > 1 && found.length <= 10) {
+      if (command !== "run") return { text: `Which one? ${found.map((r) => r.name).join(", ")}` };
+      if (!waiting) return { text: "Which one?", buttons: found.map((r) => ({ id: `run:${r.id}`, label: r.name })) };
+      if (this.#picks.size >= 50) this.#dropPick(this.#picks.keys().next().value!);
+      const id = randomBytes(6).toString("hex");
+      this.#picks.set(id, { ...waiting, routines: found.map((r) => r.id) });
+      return { text: "Which one?", buttons: found.map((r) => ({ id: `run:${r.id}:${id}`, label: r.name })) };
+    }
     return { text: which ? "I don't know a routine with that name. Say **routines** to see them. If that was meant for the agent, start with **ask**." : `Which one? Say **${command}** and its name, or **routines** to see them.` };
   }
 
@@ -1204,7 +1233,7 @@ export class Discord implements ServerAccess {
     const run = woken ?? runner.queue(id, "discord");
     if (!run) throw new ValidationError(["It's already running."]);
     this.#asked(run.id);
-    if (note) runner.pictures.claim(pictures, { routineId: id, replyId: db.addReply(id, "this run", note.slice(0, 10_000)) });
+    if (note || pictures.length) runner.pictures.claim(pictures, { routineId: id, replyId: db.addReply(id, "this run", (note || onlyPictures(pictures.length)).slice(0, 10_000)) });
     const wait = runner.waitOf(run);
     if (wait) return { text: `**${run.routineName}** hasn't started yet. It ${waitLine(wait)}.${note ? " It gets your note then." : ""}` };
     return { text: `Started **${run.routineName}**${woken ? ", which was waiting" : ""}. You'll hear how it went.` };
@@ -1281,7 +1310,7 @@ export class Discord implements ServerAccess {
     const { db } = this.#d;
     const all = db.ideas();
     const now = [...all.filter((i) => i.status === "taken"), ...all.filter((i) => i.status === "open")];
-    const lines = now.slice(0, IDEAS_SHOWN).map((i) => `- **${i.id}** ${i.title.length > 100 ? `${i.title.slice(0, 97)}...` : i.title}${i.status === "taken" ? ` (${i.takenName} has it)` : i.queuedAt ? " (queued)" : ""}`);
+    const lines = now.slice(0, IDEAS_SHOWN).map((i) => `- **${i.id}** ${i.title.length > 100 ? `${i.title.slice(0, 97)}...` : i.title}${i.status === "taken" ? ` (${i.takenName} has it)` : i.queuedAt ? " (queued)" : ""}${i.status === "open" && waitsFor(db, i) ? ". It needs another idea first" : ""}`);
     const waiting = db.inbox().filter((i) => i.kind === "idea" && i.answer === "pending");
     const text = [
       lines.length ? `On your board:\n${lines.join("\n")}${now.length > lines.length ? `\nAnd ${now.length - lines.length} more.` : ""}` : "There's nothing open on your board. Say **idea** and then what should be done to add something.",
@@ -1304,7 +1333,7 @@ export class Discord implements ServerAccess {
 
   async #pressed(d: any): Promise<void> {
     const answer = (type: number, data?: object) => this.#respond(d, type, data);
-    const [first, choice] = String(d.data?.custom_id ?? "").split(":");
+    const [first, choice, pick] = String(d.data?.custom_id ?? "").split(":");
     const { db, runner } = this.#d;
     const thread: string = d.guild_id ? d.channel_id : "";
     const say = async (post: Post) => void (await (thread ? this.#put(thread, post) : this.#send(post)));
@@ -1326,7 +1355,20 @@ export class Discord implements ServerAccess {
     }
     if (first === "run") {
       await answer(6);
-      return this.#send(this.#run(choice, ""));
+      if (pick === undefined) return this.#send(this.#run(choice, ""));
+      const pending = this.#picks.get(pick);
+      if (!pending || !pending.routines.includes(choice)) return this.#send({ text: "That note isn't waiting any more (it was already used, or Nightshift restarted), so nothing started. Send the command again." });
+      if (pending.pictures.length) {
+        try {
+          runner.pictures.chosen(pending.pictures);
+        } catch {
+          this.#dropPick(pick);
+          return this.#send({ text: "The pictures for that note aren't there any more, so nothing started. Send the command again." });
+        }
+      }
+      const post = this.#run(choice, pending.note, pending.pictures);
+      this.#picks.delete(pick);
+      return this.#send(post);
     }
     const item = db.inboxItem(Number(first));
     if (!item) return void (await answer(6));
@@ -1357,7 +1399,7 @@ export class Discord implements ServerAccess {
       clearTimeout(this.#retry);
       this.#retry = setTimeout(() => this.#soon(), RETRY).unref();
     };
-    this.#timer = setTimeout(() => (this.#sending = this.#sending.then(() => this.#chats()).catch(failed).then(() => this.#sync()).catch(failed).then(() => this.#log()).catch((e) => this.#trouble(e))), 500);
+    this.#timer = setTimeout(() => (this.#sending = this.#sending.then(() => this.#chats()).catch(failed).then(() => this.#sync()).catch(failed).then(() => this.#log()).catch(failed)), 500);
   }
 
   /** Puts what's new in the log in your server: how every run went, and the rest of your inbox. */
@@ -1379,19 +1421,20 @@ export class Discord implements ServerAccess {
       return !!run?.endedAt && (i.kind === "report" || i.kind === "changes" || (i.kind === "problem" && !!run.error && i.body.includes(run.error)));
     };
     const all = [
-      ...runs.map((r) => ({ at: r.endedAt!, post: () => this.#logRun(r), done: () => save(0, r.endedAt!) })),
-      ...items.filter((i) => !said(i)).map((i) => ({ at: i.at, post: () => this.#logItem(i), done: () => save(i.id, 0) })),
+      ...runs.map((r) => ({ at: r.endedAt!, key: logKey("r", r.id), post: () => this.#logRun(r), done: () => save(0, r.endedAt!) })),
+      ...items.filter((i) => !said(i)).map((i) => ({ at: i.at, key: logKey("i", i.id), post: () => this.#logItem(i), done: () => save(i.id, 0) })),
     ].sort((a, b) => a.at - b.at);
-    const put = (post: Post) => this.#put(server.channel, post);
+    const put = (post: Post, key: string) => this.#put(server.channel, post, key);
     try {
-      if (all.length > LOG_AT_ONCE) await put({ text: `${plural(all.length - LOG_AT_ONCE, "older entry").replace(/entrys$/, "entries")} left out. Nightshift's own page has everything.` });
+      if (all.length > LOG_AT_ONCE) await put({ text: `${plural(all.length - LOG_AT_ONCE, "older entry").replace(/entrys$/, "entries")} left out. Nightshift's own page has everything.` }, logKey("s", `${from.inbox}:${from.at}`));
       for (const entry of all.slice(-LOG_AT_ONCE)) {
         if (turn !== this.#turn || this.server?.channel !== server.channel) return;
-        await put(entry.post());
+        await put(entry.post(), entry.key);
         entry.done();
       }
     } catch (e) {
-      if (!this.#isGone(e) || turn !== this.#turn) throw e;
+      if (turn !== this.#turn || this.server?.channel !== server.channel) return;
+      if (!this.#isGone(e)) throw e;
       return this.#logStopped(server, e);
     }
     if (items.length || runs.length) save(Math.max(0, ...items.map((i) => i.id)), Math.max(0, ...runs.map((r) => r.endedAt!)));
