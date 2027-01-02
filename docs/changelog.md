@@ -2,9 +2,18 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.69
+
+It includes the changes listed under 1.18.68, which was never installed.
+
+- The pages are rebuilt to use the whole screen, by AustinVosler in [#23](https://github.com/Elephoont/Nightshift/pull/23). Every page has the same bar at the top, and **Ctrl+K** finds pages, settings, routines, chats and recent runs. **Inbox** and **Chat** show the list, the message and its details beside each other. **Ideas** is a board with filters, **Routines** is a table you can sort and filter, and **Settings** has sections, a search and one bar to save what you changed. See [`ui/app.js`](../ui/app.js), [`ui/kit.js`](../ui/kit.js) and [the test in a real browser](../test/layout.test.ts).
+- **Runs** has filters and pages of 50. See [`src/server.ts`](../src/server.ts).
+- **Check for updates** under **Settings**, **Updates** looks for a release right away, also while automatic updates are off. Looking never installs anything. **Install** takes the version you saw, and if another one came out meanwhile, it says so and installs nothing. See [GitHub release updates](../README.md#github-release-updates), [`src/updates.ts`](../src/updates.ts) and [the tests](../test/updates.test.ts).
+- A suggested routine shows its instructions and what it may do on the page where you approve it.
+
 ## 1.18.68
 
-Source only for now. Its full preinstall tests and installation aren't confirmed yet.
+Never installed or released on its own. Its changes are in 1.18.69.
 
 - You can plan the ideas board by talking. In a chat in the app or a conversation on Discord, say for example *do 13 first, then 10, and queue 22*. The agent can order, start and queue open ideas and take them out of the queue, if its routine has the connection **Ideas board**. The tests call these tools directly, and no real model has used them yet. See [Ideas](../README.md#ideas), [`src/ideas.ts`](../src/ideas.ts), [the tests](../test/ideas-talk.test.ts) and [the ideas board spec](../openspec/specs/ideas-board/spec.md).
 - The ideas you name go to the top in that order, and the rest keep theirs. If a number is unknown, in the list twice or not an open idea, the order stays as it was, and the agent is told which number is wrong.
