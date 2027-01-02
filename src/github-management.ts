@@ -4,7 +4,8 @@ import { describeRelease, GitHubError, type KeptRelease, publishRelease } from "
 import { forkOwner, sameRepo, type Standing } from "./role.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
-import type { PullToTake } from "./take-in.ts";
+import type { PullInLine } from "./pull-line.ts";
+import type { PullConflict, PullToTake } from "./take-in.ts";
 import type { TakenIn } from "./updates.ts";
 
 export const GITHUB_MANAGE = "github-manage";
@@ -230,19 +231,29 @@ export interface GitHubHands {
   /** What this Nightshift is for. Asked again right before a merge. */
   standing?(): Standing;
   takeIn?: TakesIn;
+  /** What the user said yes to before. Only set by Nightshift itself, when the turn of that pull request has come. */
+  agreed?: PullToTake;
 }
 
-/** Takes pull requests into the source that versions are made from (see takeIn in updates.ts). */
+/** Takes pull requests into the source that versions are made from (see pull-line.ts and takeIn in updates.ts). */
 export interface TakesIn {
   /** The repository that the source comes from. */
   origin(): string | null;
-  /** Throws if it can't be done now. */
+  /** Throws if this Nightshift can't do that. */
   may(repo: string): void;
   /** Throws unless the source is level with this commit, the newest on main. */
   checkLevel(main: string): Promise<void>;
-  /** Only with the user's yes for exactly this commit. Gives what to tell the agent. */
-  start(pull: PullToTake, token: string): Promise<string>;
+  /** What to tell the agent if this commit is on its way already, or null. */
+  known(pull: number, sha: string): string | null;
+  /** Notes that the user is being asked about this commit, until what it gives is called. */
+  asks(pull: number, sha: string): () => void;
+  /**
+   * Only with the user's yes for exactly this commit. Starts it, or has it wait for its turn. Gives what to tell the
+   * agent. "tell" tells the author about a conflict, and gives a sentence about that.
+   */
+  start(pull: PullToTake, token: string, tell: (conflict: PullConflict) => Promise<string>): Promise<string>;
   taken(): TakenIn[];
+  waiting(): PullInLine[];
 }
 
 interface Account {
@@ -346,7 +357,7 @@ export async function manageGitHubRepo(
         body: upload ? new Uint8Array(upload) : body && JSON.stringify(body),
       });
     } catch {
-      throw new Error("GitHub could not be reached. Check GitHub before retrying a write.");
+      throw new GitHubError("GitHub could not be reached. Check GitHub before retrying a write.", 0);
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
@@ -419,18 +430,18 @@ export async function manageGitHubRepo(
   };
 
   /** Everything an agent writes on a pull request goes through here: it's marked and counted. */
-  const write = async (kind: "c" | "r", pull: number, send: (signed: (body: string) => string) => Promise<unknown>): Promise<unknown> => {
+  const write = async (kind: "c" | "r", pull: number, text: string, send: (signed: string) => Promise<unknown>): Promise<unknown> => {
     if (!hands.posts) throw new Error("Nightshift can't count what agents write on pull requests here, so nothing was posted.");
     const place = await hands.posts.reserve(repo, pull, {
       userWrote: (since) => userWrote(pull, since),
       askForMore: async (times) => !!(await hands.confirm?.(
         `write more on pull request #${pull}`, `Nightshift's agents have written ${times} times in a row on this pull request, and you haven't written there since. With your yes they can do so up to ${times} times more.`,
-        { repository: repo, "pull request": `https://github.com/${repo}/pull/${pull}`, "what it wants to write now": field(args.body, "body", MAX_SIGNED) },
+        { repository: repo, "pull request": `https://github.com/${repo}/pull/${pull}`, "what it wants to write now": text },
       )),
     });
     let made: Written | null;
     try {
-      made = await send(sign) as Written | null;
+      made = await send(sign(text)) as Written | null;
     } catch (error) {
       // Only if GitHub itself said no. Otherwise it may be there.
       if (error instanceof GitHubError && error.status >= 400 && error.status < 500) place.undo();
@@ -443,6 +454,48 @@ export async function manageGitHubRepo(
     const body = field(args.body, "body", MAX_SIGNED);
     if (!body.trim()) throw new Error("It needs a text, in body.");
     return body;
+  };
+
+  /**
+   * The files that both a pull request and its base have changed, for a conflict that GitHub has found. GitHub doesn't
+   * say where it is, and nothing is fetched for that before the user's yes. Null if it can't be found out.
+   */
+  const changedOnBoth = async (pull: number, head: string, base: string): Promise<string[] | null> => {
+    try {
+      const names = (files: unknown) => (files as { filename?: unknown; previous_filename?: unknown }[]).flatMap((f) => [f.filename, f.previous_filename]).filter((n): n is string => typeof n === "string");
+      const { files } = await request(`${root}/compare/${head}...${encodeURIComponent(base)}`) as { files?: unknown };
+      const onBase = new Set(names(files));
+      const both = new Set(names(await request(`${root}/pulls/${pull}/files?per_page=${SHOWN_FILES}`)).filter((n) => onBase.has(n)));
+      return both.size ? [...both] : null;
+    } catch {
+      return null;
+    }
+  };
+  /** Tells the author of a pull request about a conflict with its base, once for each commit. Gives a sentence about that, and never throws. */
+  const tellConflict = async (pull: number, head: string, base: string, files: string[] | null): Promise<string> => {
+    const { posts } = hands;
+    if (posts?.wasTold(repo, pull, head)) return "Its author was told about this commit's conflict already, so nothing more was posted.";
+    const shown = (files ?? []).slice(0, 50).map((name) => `- \`${oneLine(name, 500).replaceAll("`", "'")}\``);
+    const more = (files?.length ?? 0) - shown.length;
+    const text = [
+      `This pull request can't be taken in yet, because commit ${head.slice(0, 7)} conflicts with \`${base}\`.${shown.length ? " Both sides changed:" : " GitHub shows where, at the end of this page."}`,
+      ...(shown.length ? [[...shown, ...(more > 0 ? [`- and ${more} more`] : [])].join("\n")] : []),
+      `To catch up, go to your branch in your clone and run these. Here \`upstream\` is this repository:`,
+      `\`\`\`\ngit fetch upstream\ngit merge upstream/${base}\n\`\`\``,
+      "Then solve the conflict, run the tests and push the branch. This is only posted once for each commit.",
+    ].join("\n\n");
+    let sent = false;
+    try {
+      await write("c", pull, text, (signed) => {
+        posts!.setTold(repo, pull, head, (sent = true));
+        return request(`${root}/issues/${pull}/comments`, "POST", { body: signed });
+      });
+      return "Its author was told so in a comment on the pull request.";
+    } catch (error) {
+      // If GitHub didn't answer, it may be there.
+      if (sent && error instanceof GitHubError && error.status >= 400 && error.status < 500) posts!.setTold(repo, pull, head, false);
+      return `Its author couldn't be told on GitHub: ${error instanceof Error ? error.message : "it didn't work."}`;
+    }
   };
 
   /** Someone else's code, or from who knows where, is only merged once the user has said yes to exactly this commit. */
@@ -591,8 +644,7 @@ export async function manageGitHubRepo(
       const issue = await request(`${root}/issues/${on}`) as { number?: unknown; pull_request?: unknown } | null;
       if (issue?.number !== on) throw new Error("GitHub did not return that issue or pull request.");
       if (!issue.pull_request) return post(body);
-      const text = prText();
-      return write("c", on, (signed) => post(signed(text)));
+      return write("c", on, prText(), post);
     }
     case "update_comment": {
       const path = `${root}/issues/comments/${number(args.comment)}`;
@@ -612,7 +664,7 @@ export async function manageGitHubRepo(
       const pull = await readPull(on);
       checkHead(pull, head);
       if (event === "REQUEST_CHANGES" && pull.user?.id === await ownId()) throw new Error("GitHub doesn't let an account request changes on its own pull request. Use the event comment.");
-      return write("r", on, (signed) => request(`${root}/pulls/${on}/reviews`, "POST", { commit_id: head, event, body: signed(text) }));
+      return write("r", on, text, (signed) => request(`${root}/pulls/${on}/reviews`, "POST", { commit_id: head, event, body: signed }));
     }
     case "create_pull": {
       if (args.draft !== undefined && typeof args.draft !== "boolean") throw new Error("Invalid GitHub draft flag.");
@@ -654,23 +706,43 @@ export async function manageGitHubRepo(
       const { takeIn } = hands;
       if (!takeIn) throw new Error("This copy of Nightshift can't take in pull requests.");
       takeIn.may(repo);
-      const pull = await readPull(on);
-      checkHead(pull, head);
-      const { default_branch: main } = (await request(root) ?? {}) as { default_branch?: unknown };
-      const base = branch(main);
-      if (pull.base?.ref !== base) throw new Error(`Pull request #${on} goes into ${oneLine(pull.base?.ref)} and not into ${base}, so it can't be taken in.`);
-      const newest = (await request(`${root}/branches/${encodeURIComponent(base)}`) as { commit?: { sha?: unknown } } | null)?.commit?.sha;
-      await takeIn.checkLevel(sha(newest));
-      const reason = "This puts someone's code into the source of your Nightshift. It's tested and installed then, so it runs with everything your Windows account can do, and it goes into the releases that other PCs install.";
-      await askToMerge(pull, head, "with the source on this PC, then tested and installed", { reason }, "take in");
-      takeIn.may(repo); // the user may have changed that while it waited
-      const token = access()?.token;
-      if (!token) throw new Error("GitHub management was turned off meanwhile, so nothing was taken in.");
-      const { user } = pull;
-      const author = typeof user?.login === "string" && /^[\w-]+(\[bot\])?$/.test(user.login) ? user.login : "unknown";
-      return takeIn.start({ repo, number: on, sha: head, title: oneLine(pull.title), author, authorId: typeof user?.id === "number" ? user.id : null, base }, token);
+      const { agreed } = hands;
+      const known = agreed ? null : takeIn.known(on, head);
+      if (known) return known;
+      const asked = agreed ? () => {} : takeIn.asks(on, head);
+      try {
+        const pull = await readPull(on);
+        checkHead(pull, head);
+        const { default_branch: main } = (await request(root) ?? {}) as { default_branch?: unknown };
+        const base = branch(main);
+        if (pull.base?.ref !== base) throw new Error(`Pull request #${on} goes into ${oneLine(pull.base?.ref)} and not into ${base}, so it can't be taken in.`);
+        if (agreed && agreed.base !== base) throw new Error(`Pull request #${on} goes into ${base} now, and the user said yes when it went into ${agreed.base}, so nothing was taken in.`);
+        if (!agreed && pull.mergeable === false) {
+          const both = await changedOnBoth(on, head, base);
+          throw new Error(`Pull request #${on} conflicts with ${base} on GitHub, so it can't be taken in yet. The user wasn't asked.${both ? ` Both sides changed: ${both.slice(0, 20).map((n) => oneLine(n, 500)).join(", ")}${both.length > 20 ? ` and ${both.length - 20} more` : ""}.` : ""} ${await tellConflict(on, head, base, both)}`);
+        }
+        const newest = (await request(`${root}/branches/${encodeURIComponent(base)}`) as { commit?: { sha?: unknown } } | null)?.commit?.sha;
+        await takeIn.checkLevel(sha(newest));
+        const reason = "This puts someone's code into the source of your Nightshift. It's tested and installed then, so it runs with everything your Windows account can do, and it goes into the releases that other PCs install. If something else is changing the source or being installed, it waits for that first.";
+        if (!agreed) await askToMerge(pull, head, "with the source on this PC, then tested and installed", { reason }, "take in");
+        takeIn.may(repo); // the user may have changed that while it waited
+        const token = access()?.token;
+        if (!token) throw new Error("GitHub management was turned off meanwhile, so nothing was taken in.");
+        const { user } = pull;
+        const author = typeof user?.login === "string" && /^[\w-]+(\[bot\])?$/.test(user.login) ? user.login : "unknown";
+        return await takeIn.start(
+          { repo, number: on, sha: head, title: oneLine(pull.title), author, authorId: typeof user?.id === "number" ? user.id : null, base }, token,
+          async ({ onMain }) => (onMain ? tellConflict(on, head, base, onMain.length ? onMain : null) : ""),
+        );
+      } finally {
+        asked();
+      }
     }
-    case "list_taken_in": return hands.takeIn?.taken().filter((t) => sameRepo(t.repo, repo)) ?? [];
+    case "list_taken_in": {
+      const { takeIn } = hands;
+      const here = <T extends { repo: string }>(all: T[] = []) => all.filter((t) => sameRepo(t.repo, repo));
+      return { waiting: here(takeIn?.waiting()), takenIn: here(takeIn?.taken()) };
+    }
     case "ready_pull": {
       const pull = number(args.number);
       if (pull > 2_147_483_647) throw new Error("Invalid GitHub pull request number.");

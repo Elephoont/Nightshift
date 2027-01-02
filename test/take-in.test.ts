@@ -14,127 +14,14 @@ import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
 import { checkLevel, mergePull, originOf, type PullToTake, settleMerge, writeMerge } from "../src/take-in.ts";
-import { type AskedBy, Updater } from "../src/updates.ts";
+import { Updater } from "../src/updates.ts";
 import { tempDir, tempPaths, until } from "./helpers.ts";
-
-const repo = "me/app";
-const ME = { id: 1, login: "me" };
-const FRIEND = { id: 2, login: "Friend" };
-const git = (at: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", "-c", "core.safecrlf=false", "-c", "core.symlinks=false", ...args], { cwd: at, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-const LINES = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
-const code = (change: Record<number, string> = {}, end = "\n") => LINES.map((line, i) => change[i + 1] ?? line).join(end) + end;
-const PASSES = 'import { test } from "node:test";\ntest("fine", () => {});\n';
-
-/** Every file of a folder except Git's own, with what's in it. */
-function everything(root: string): Record<string, string> {
-  return Object.fromEntries((fs.readdirSync(root, { recursive: true, encoding: "utf8" })).filter((n) => !/^\.git(\\|\/|$)/.test(n) && fs.statSync(path.join(root, n)).isFile()).sort().map((n) => [n.replaceAll("\\", "/"), fs.readFileSync(path.join(root, n), "latin1")]));
-}
-
-/** A source folder that's level with main and has work that isn't committed, its GitHub, and a friend's clone. */
-function world() {
-  const base = tempDir();
-  const [source, remote, friend] = ["source", "remote.git", "friend"].map((n) => path.join(base, n));
-  const write = (root: string, name: string, text: string) => {
-    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
-    fs.writeFileSync(path.join(root, name), text);
-  };
-  const manifest = { name: "nightshift-personal", version: "1.0.0" };
-  write(source, "package.json", `${JSON.stringify(manifest, null, 2)}\n`);
-  write(source, "package-lock.json", `${JSON.stringify({ ...manifest, packages: { "": manifest } }, null, 2)}\n`);
-  write(source, ".gitignore", "server-watch/watch.json\nnode_modules/\n");
-  write(source, "scripts/setup.ps1", "exit 0\n");
-  write(source, "test/a.test.ts", PASSES);
-  write(source, "src/code.ts", code());
-  write(source, "src/windows.ts", code());
-  write(source, "docs/guide.md", code());
-  git(source, "init", "-q", "-b", "main");
-  git(source, "add", ".");
-  git(source, "commit", "-qm", "First");
-  const first = git(source, "rev-parse", "HEAD");
-  // Main goes on, so a branch from the first commit is stale.
-  write(source, "src/later.ts", "later\n");
-  git(source, "add", ".");
-  git(source, "commit", "-qm", "Second");
-  git(base, "clone", "-q", "--bare", source, remote);
-  git(base, "clone", "-q", remote, friend);
-  // Work that isn't committed, a new file, a private one, and one with the line ends of Windows.
-  write(source, "src/code.ts", code({ 2: "my own work" }));
-  write(source, "src/new.ts", "mine\n");
-  write(source, "server-watch/watch.json", "private");
-  write(source, "src/windows.ts", code({ 3: "mine too" }, "\r\n"));
-  return {
-    base, source, remote, friend, first, write,
-    main: git(source, "rev-parse", "HEAD"),
-    /** The friend's branch with these files, as pull request 7. Null deletes one. */
-    pull(files: Record<string, string | null>, from = "origin/main", more?: () => void): PullToTake {
-      git(friend, "checkout", "-q", "--detach", from);
-      for (const [name, text] of Object.entries(files)) text === null ? fs.rmSync(path.join(friend, name)) : write(friend, name, text);
-      git(friend, "add", "-A", "-f");
-      more?.();
-      git(friend, "commit", "-qm", "A friend's change");
-      git(friend, "push", "-qf", "origin", "HEAD:refs/pull/7/head");
-      return { repo, number: 7, sha: git(friend, "rev-parse", "HEAD"), title: "Add a thing", author: "Friend", authorId: 2, base: "main" };
-    },
-  };
-}
-type World = ReturnType<typeof world>;
+import { code, everything, fakeGitHub, git, ME, nightshift, PASSES, repo, world } from "./take-in-world.ts";
 
 const windows = { skip: process.platform !== "win32", timeout: 300_000 };
 /** These mostly wait for Git and PowerShell, so a few run side by side, at the end of this file. */
 const gitTests: [string, (t: TestContext) => Promise<void>][] = [];
 const gitTest = (name: string, body: (t: TestContext) => Promise<void>) => gitTests.push([name, body]);
-
-/** An installed Nightshift with that source, whose installer only notes that it was asked. */
-function nightshift(t: TestContext, w: World, { role = "main" }: { role?: string } = {}) {
-  const addApp = (name: string, version: string) => {
-    const app = path.join(w.base, name);
-    w.write(app, "package.json", JSON.stringify({ name: "nightshift-personal", version }));
-    for (const part of ["evidence", "progress"]) w.write(app, `src/preinstall-${part}.mjs`, fs.readFileSync(path.join(APP_ROOT, "src", `preinstall-${part}.mjs`), "utf8"));
-    fs.mkdirSync(path.join(app, "runtime", "node"), { recursive: true });
-    fs.copyFileSync(process.execPath, path.join(app, "runtime", "node", "node.exe"));
-    fs.mkdirSync(path.join(app, "node_modules"));
-    return app;
-  };
-  const paths = tempPaths();
-  const db = new Db(paths.db);
-  setStanding(db, role, repo);
-  const routines = new Routines(paths);
-  const runner = new Runner({ paths, db, routines, githubToken: () => "secret-token", geminiKey: () => "mock-gemini-key", url: () => "http://127.0.0.1:9" } as RunnerDeps);
-  const installs: { folder: string; files: Record<string, string>; fails: () => void }[] = [];
-  const open: Updater[] = [];
-  const start = (app: string) => {
-    const updater = new Updater({
-      paths, db, runner, routines, app, source: w.source, installed: true, remote: w.remote,
-      install: (folder) => new Promise((done) => installs.push({ folder, files: everything(w.source), fails: () => done(1) })),
-    });
-    open.push(updater);
-    return (runner.updater = updater);
-  };
-  const first = start(addApp("app-1", "1.0.0"));
-  t.after(async () => {
-    for (const u of open) u.close();
-    await runner.shutdown();
-    db.close();
-  });
-  const by: AskedBy = null;
-  return {
-    paths, db, routines, runner, installs, by, updater: first,
-    /** As if the installer had put the new version in place of this one. */
-    restartAs(version: string, app = "app-2"): Updater {
-      for (const u of open) u.close();
-      const updater = start(addApp(app, version));
-      updater.started();
-      return updater;
-    },
-    restart(): Updater {
-      for (const u of open) u.close();
-      const updater = start(path.join(w.base, "app-1"));
-      updater.started();
-      return updater;
-    },
-    folders: () => fs.readdirSync(path.join(paths.data, "updates")),
-  };
-}
 
 gitTest("a stale branch goes in next to work that isn't committed, and survives the next own version", async (t) => {
   const w = world();
@@ -145,7 +32,7 @@ gitTest("a stale branch goes in next to work that isn't committed, and survives 
   assert.equal(version, "1.0.1");
   assert.deepEqual(files, ["docs/guide.md", "package-lock.json", "package.json", "src/code.ts", "src/theirs.ts", "src/windows.ts", "test/b.test.ts"]);
   assert.deepEqual(everything(w.source), before, "nothing changes before the tests have passed");
-  assert.throws(() => n.updater.mayTakeIn(repo), /being installed already/);
+  await assert.rejects(n.updater.takeIn(pull, "", n.by), /being installed already/, "one at a time");
 
   const { folder, files: written } = await until("it to install", () => n.installs[0]);
   assert.equal(written["src/code.ts"], code({ 2: "my own work", 20: "from a friend" }));
@@ -301,6 +188,16 @@ gitTest("after a crash halfway the source is as it was, or complete if the versi
   assert.equal(fs.existsSync(path.join(w.source, "src/theirs.ts")), false);
   w.write(w.source, "src/code.ts", before["src/code.ts"]);
   assert.deepEqual(settleMerge(dir, false), []);
+  // And the notice doesn't say that nothing of it is there.
+  await half();
+  w.write(w.source, "src/code.ts", "changed by someone\n");
+  job("waiting");
+  n.restart();
+  const [{ body }] = n.db.inbox();
+  assert.match(body, /parts of it may still be in the source[\s\S]*left as they are: src\/code\.ts/);
+  assert.doesNotMatch(body, /isn't in the source now/);
+  w.write(w.source, "src/code.ts", before["src/code.ts"]);
+  assert.deepEqual(settleMerge(dir, false), []);
   // A file that changed since the merge stops it before the first one is written.
   await merge();
   w.write(w.source, "src/code.ts", "changed just now\n");
@@ -334,27 +231,13 @@ gitTest("bringing an old checkout level changes no file, and then a pull request
 // What agents may do, by what this Nightshift is for
 
 const shaA = "a".repeat(40);
-/** A pretend GitHub with pull request 7 by a friend. */
-function fakeGitHub(sha: string, main: string, change: object = {}) {
-  const fake = {
-    sent: [] as string[], pull: { number: 7, title: "Add a thing", state: "open", merged: false, mergeable: true, changed_files: 1, commits: 1, user: FRIEND as object, head: { sha, label: "Friend:thing", repo: { full_name: "Friend/app" } }, base: { ref: "main" }, ...change },
-    send: (async (url, init) => {
-      const at = new URL(String(url)).pathname.replace(`/repos/${repo}`, "");
-      if ((init?.method ?? "GET") !== "GET") return fake.sent.push(at), Response.json({ merged: true });
-      const answers: Record<string, unknown> = { "": { default_branch: "main" }, "/user": ME, "/branches/main": { commit: { sha: main } }, "/pulls/7": fake.pull, "/pulls/7/files": [{ filename: "src/a.ts", status: "modified", additions: 3, deletions: 1 }], "/pulls/7/commits": [{ sha, author: ME, commit: {} }] };
-      return at in answers ? Response.json(answers[at]) : new Response("{}", { status: 404 });
-    }) as typeof fetch,
-  };
-  return fake;
-}
-
 test("a friend's pull request only goes in with a yes for the commit that's there then", async () => {
   const db = new Db(tempPaths().db);
   setStanding(db, "main", repo);
   const started: PullToTake[] = [];
   let level = true;
   const takeIn: TakesIn = {
-    origin: () => repo, may: () => {}, taken: () => [],
+    origin: () => repo, may: () => {}, taken: () => [], waiting: () => [], known: () => null, asks: () => () => {},
     checkLevel: async () => {
       if (!level) throw new Error("isn't level");
     },

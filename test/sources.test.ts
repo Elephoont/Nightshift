@@ -241,8 +241,10 @@ test("the contributor's template may do what it says, asks before a push, and ca
   const named = [...new Set([...t.instructions.matchAll(/`((?:git|npm) [^`]+)`/g)].map(([, command]) => command))];
   assert.ok(named.length >= 8, named.join(", "));
   for (const command of named.filter((c) => c !== "git add")) assert.equal(answers(command), /^(git push|npm)/.test(command) ? "ask" : "allow", command);
-  for (const command of ["git add src/role.ts test/take-in.test.ts", 'git commit -m "Add a button (and a test)"', "git switch my-feature", "git log --oneline -5 upstream/main", "git diff upstream/main", "git show HEAD"]) assert.equal(answers(command), "allow", command);
+  for (const command of ["git add src/role.ts test/take-in.test.ts", 'git commit -m "Add a button (and a test)"', "git switch feature/my-change", "git switch main", "git switch -c another-name", "git log --oneline -5 upstream/main", "git diff upstream/main", "git show HEAD"]) assert.equal(answers(command), "allow", command);
   for (const command of ["git push --force", "git push -f", "git push origin my-feature --force-with-lease", "git push origin -f my-feature", "git push origin +my-feature", 'git -C . push "--force"', "git reset --hard", "git reset --hard upstream/main", "git reset -q --hard", "git switch --discard-changes main", "git switch --forc main", "git switch -f main"]) assert.equal(answers(command), "refuse", command);
+  // -C would move a branch that's there, and -c only makes a new one. Rules that restrict don't see the difference on Windows.
+  for (const command of ["git switch -C feature/my-change", "git switch -C main upstream/main", "git switch feature/a -C feature/b", 'git switch feature/a "-C" feature/b', "git switch feature/a -qC feature/b", "git switch -qC feature/b", "git switch -c x -C feature/b", "git -C . switch -C feature/b", "git checkout -B feature/b", "git branch -f feature/b main", "git switch someone-elses"]) assert.notEqual(answers(command), "allow", command);
   for (const command of ["git push", "git push upstream main", "git push origin --delete my-feature", "git reset", "git clean -fd", "git checkout .", "git rebase main", "git diff --output=x.txt", "npm publish", "gh pr merge 7"]) assert.equal(answers(command), "ask", command);
 });
 

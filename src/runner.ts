@@ -13,7 +13,7 @@ import { hasGemini, runGemini, showsPictures } from "./gemini.ts";
 import { canResumeCodex, CODEX_MISSING, type CodexAccount, codexSignIn, findCodex, runCodex } from "./codex.ts";
 import { PROGRAM, type Paths, readFile } from "./config.ts";
 import { CONNECTIONS } from "./connections.ts";
-import { githubManagementAccess, type TakesIn } from "./github-management.ts";
+import { githubManagementAccess } from "./github-management.ts";
 import { aboutRole, standing } from "./role.ts";
 import { GitHubPosts } from "./github-posts.ts";
 import { CONTROL, type Controls } from "./control.ts";
@@ -259,6 +259,11 @@ export class Runner extends EventEmitter<{ change: [] }> {
     this.#pump();
   }
 
+  /** Starts what can start, when something that runs wait for may have changed. */
+  goOn(): void {
+    this.#pump();
+  }
+
   /** Clears an automatic pause and gives the routine a clean failure count. */
   resume(routineId: string): void {
     this.#d.db.unpause(routineId);
@@ -458,11 +463,16 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (this.paused) return wait("waits until everything is resumed");
     if (run.notBefore && run.notBefore > now) return wait(this.#waitsFor(run), run.notBefore);
     if (this.#held || (run.trigger === "agent" && this.updater?.busy)) return wait("waits for the update of Nightshift");
+    const pull = this.#waitsForPull(run);
+    if (pull) return wait(pull);
     if (run.thread) {
       if (this.#d.db.activeRuns().find((r) => r.thread === run.thread)?.id !== run.id) return wait("waits for an earlier message in its conversation");
     } else if (this.#isFull()) return wait("waits for other runs to finish");
     return wait("is about to start");
   }
+
+  /** An accepted pull request goes before runs that may change the source of Nightshift too (see pull-line.ts). */
+  #waitsForPull = (run: Run): string | null => this.updater?.pulls?.holdsBack(run) ?? null;
 
   #waitsFor(run: Run): string {
     let [kind, provider] = (run.waitFor ?? "").split(":") as [string, Provider];
@@ -905,27 +915,6 @@ export class Runner extends EventEmitter<{ change: [] }> {
     return byItself ? `Version ${version} is on its way. ${next}` : `Version ${version} is in the user's inbox. Nothing happens until they approve it, so mention it in your report and don't wait. ${next}`;
   }
 
-  /** For a run that takes a friend's pull request into Nightshift's source. */
-  #takesIn(run: Run): TakesIn | undefined {
-    const { db } = this.#d;
-    const { updater } = this;
-    return updater ? {
-      origin: () => updater.origin,
-      may: (repo) => updater.mayTakeIn(repo),
-      checkLevel: (main) => updater.checkLevel(main),
-      taken: () => updater.takenIn,
-      start: async (pull, token) => {
-        const { id, version, files } = await updater.takeIn(pull, token, { runId: run.id, routineId: run.routineId });
-        const what = `pull request #${pull.number} by ${pull.author}`;
-        const list = files.map((f) => `- \`${f}\``).join("\n");
-        db.addInbox(run, "update", `${run.routineName} is taking in ${what}, as Nightshift ${version}`, `${pull.title}\n\nYou said yes to commit ${pull.sha}. It fits the source as it is now, and is being tested with it. The source only changes if the tests pass. It changes ${plural(files.length, "file")}:\n\n${list}`, { about: id, answer: "allowed" });
-        db.addEvent(run.id, "note", `Merged ${what} with the source, to be tested as Nightshift ${version}`, `${pull.sha}\n\n${list}`);
-        this.emit("change");
-        return `It fits the source, and is being tested as version ${version}. If the tests pass, it's written to the source and installed when no routine is running. That can't be before this run is over, so finish as usual. Your next run is told how it went. Nothing goes onto the main branch before that, and don't merge the pull request on GitHub.`;
-      },
-    } : undefined;
-  }
-
   // Files that runs changed directly
 
   /** What a run changed outside a copy, and what can be undone. */
@@ -1208,7 +1197,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const notBefore = startTime(this.planFor(target, rating), wait);
     const next = this.queue(target.id, "agent", { cause: startCause(run.id, note), notBefore, ...(rating && { rating: JSON.stringify(rating) }) });
     if (!next) throw new ValidationError([`"${target.name}" is already running or about to, so it wasn't started again.`]);
-    const when = notBefore ? `when the 5-hour limit has started again, at ${new Date(notBefore).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : this.updater?.busy ? "after the update of Nightshift" : "now";
+    const when = notBefore ? `when the 5-hour limit has started again, at ${new Date(notBefore).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : this.updater?.busy ? "after the update of Nightshift" : this.#waitsForPull(next) ? "after a pull request that's to be taken in first" : "now";
     db.addEvent(run.id, "note", `Started "${target.name}", ${when}`, note);
     if (rating) db.addEvent(run.id, "note", `Difficulty for "${target.name}": ${inShort(rating, "you")}`);
     this.emit("change");
@@ -1312,6 +1301,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (run.notBefore && run.notBefore > now && !this.#quotaReady(run)) continue;
       // Routines that keep starting each other would keep an update waiting forever. It goes first, and they go on in the new version.
       if (run.trigger === "agent" && this.updater?.busy) continue;
+      if (this.#waitsForPull(run)) continue;
       if (run.notBefore) {
         const loaded = routines.load(run.routineId);
         if (loaded?.ok && !loaded.routine.enabled && RETRIED.includes(run.trigger)) {
@@ -1554,7 +1544,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       }
       db.updateRun(run.id, { folder, model: model ?? "default" });
       const { connections } = routine;
-      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), confirm: (wants, reason, input) => confirm(reason, input, wants, "your GitHub repository"), standing: () => standing(db), takeIn: this.#takesIn(run) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
+      active.tools.connected = CONNECTIONS.filter((c) => connections.includes(c.id)).flatMap((c) => c.tools({ githubManagement: githubAccess, githubHands: { posts: new GitHubPosts(db), confirm: (wants, reason, input) => confirm(reason, input, wants, "your GitHub repository"), standing: () => standing(db), takeIn: this.updater?.pulls?.hands({ runId: run.id, routineId: run.routineId }) }, keptRelease: this.updater ? (version) => this.updater!.keptRelease(version) : undefined, rules: real, runSessions: () => db.sessionIds(), history: db, active: () => this.active(), logFile: paths.log, discord: this.discord, thread: run.thread, from: run.routineName, confirm: (reason, input, wants) => confirm(reason, input, wants, "your Discord server"), controls: this.controls, asker: { run, confirm: (wants, reason, input) => confirm(reason, input, wants) }, ideas: { db, routines, run, changed: () => this.emit("change") } })).map((tool) => ({
         ...tool,
         // They look at your own folder, so a path in the copy means the same one there.
         run: (args) => tool.run(copy && tool.name !== "github_request" ? Object.fromEntries(Object.entries(args ?? {}).map(([k, v]) => [k, typeof v === "string" && path.isAbsolute(v) && isInside(v, folder) ? path.join(real.folder, path.relative(folder, path.resolve(v))) : v])) : args),

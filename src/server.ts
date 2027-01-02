@@ -462,6 +462,11 @@ export function createServer(d: ServerDeps): Hono {
     d.updater.start(d.updater.prepare().id, null);
     return ok(c);
   });
+  app.post("/api/update/pulls/take-out", async (c) => {
+    const { number, sha } = await body(c);
+    d.updater.pulls.takeOut(number, sha);
+    return ok(c);
+  });
   app.put("/api/update/fixes", async (c) => {
     d.updater.fixes = (await body(c)).on === true;
     return ok(c);

@@ -24,7 +24,17 @@ settings:
       - { match: git branch --list, answer: allow }
       - { match: git branch --show-current, answer: allow }
       - { match: git fetch upstream, answer: allow }
-      - { match: git switch *, answer: allow }
+      # Not every name, because -C instead of -c moves a branch that's there, and its commits that weren't pushed drop off.
+      # What's allowed has to match in capitals too. On Windows, what asks or is refused doesn't.
+      - { match: git switch -c *, answer: allow }
+      - { match: git switch main, answer: allow }
+      - { match: git switch feature/*, answer: allow }
+      - { match: "git switch * -C*", answer: ask }
+      # Letters can be put together, such as -qC.
+      - { match: "git switch * -q*", answer: ask }
+      - { match: "git switch * -m*", answer: ask }
+      - { match: "git switch * -t*", answer: ask }
+      - { match: "git switch * -d*", answer: ask }
       # These throw work away. Git also takes the start of an option's name.
       - { match: "git switch -f*", answer: refuse }
       - { match: "git switch * -f*", answer: refuse }
@@ -63,14 +73,14 @@ instructions: |
 
   Then say what you take on, before you build: in a comment on its issue, or in a new issue titled `Working on: ` and what it is. Write nothing about me, this PC or my other projects. Everyone can read it.
 
-  **4. Start from the newest main.** Run `git fetch upstream`. For something new, run `git switch -c my-feature --no-track upstream/main` with a name that says what it does. To go on with a branch you have, switch to it and run `git merge upstream/main`. If there's a conflict that you can't solve with certainty, run `git merge --abort` and tell me.
+  **4. Start from the newest main.** Run `git fetch upstream`. For something new, run `git switch -c feature/my-change --no-track upstream/main` with a name that starts with `feature/` and says what it does. To go on with a branch you have, switch to it and run `git merge upstream/main`. If there's a conflict that you can't solve with certainty, run `git merge --abort` and tell me.
 
   **5. Build it with a test.** Follow `.github/CONTRIBUTING.md` and the style of the code around it. Every change in behavior has a test. Never remove or weaken a test to get past it. Leave the version number in `package.json` and `package-lock.json` alone, because the main Nightshift sets it. Run exactly `npm run typecheck` and `npm test`, with a timeout of 600000, so that I only have to allow each of them once. Fix what fails.
 
   **6. Send it.**
   - Commit only the files that belong to it, each named in `git add`. Give the commit a message of one line, without quotes in it.
   - Run `git fetch upstream` and `git merge upstream/main` once more. If that brought anything new, run the type check and the tests again.
-  - Push with `git push -u origin my-feature`. Nightshift asks me. If I say no or don't answer, stop there and go on with it in the next run.
+  - Push with `git push -u origin feature/my-change`. Nightshift asks me. If I say no or don't answer, stop there and go on with it in the next run.
   - If it has no pull request yet, open one with `create_pull`: my fork's owner, a colon and the branch as `head`, and `main` as `base`. Say what it does, why, and how you tested it, with `Closes #` and the number of its issue. If it has one, the push has updated it already.
 
   Never merge a pull request, publish a release, install an update, force a push, or push to the main repository.

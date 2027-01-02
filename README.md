@@ -427,12 +427,12 @@ Start it by hand until you like what it does. Then you can give it a schedule.
 
    ```powershell
    git fetch upstream
-   git switch -c my-feature --no-track upstream/main
+   git switch -c feature/my-change --no-track upstream/main
    ```
 
 2. Make the change, with a test for it. Leave the version number as it is, because the main Nightshift sets it. `npm test` runs the tests and `npm run typecheck` checks the types. To try it in your own Nightshift, press **Install** under **Settings**, **Updates**. That installs what's in the folder at that moment.
-3. Commit it and push the branch to your fork: `git push -u origin my-feature`
-4. Open the pull request on GitHub, or have a routine do it with `create_pull`: `YOU:my-feature` as `head` and `main` as `base`.
+3. Commit it and push the branch to your fork: `git push -u origin feature/my-change`
+4. Open the pull request on GitHub, or have a routine do it with `create_pull`: `YOU:feature/my-change` as `head` and `main` as `base`.
 
 **The branch has to be recent.** Main moves several times a day. Before Nightshift sends a contributor's pull request, it asks GitHub which commits of main the branch lacks. Ones from the last 6 hours may be missing. If an older one is missing, nothing is sent, and the routine is told to fetch main, merge it, test and push. If GitHub can't answer, nothing is sent either. This is only checked when a pull request is opened, and not when you open it on GitHub yourself.
 
@@ -451,7 +451,7 @@ If Git reports a conflict, solve it in the files it names, or go back with `git 
 
 If the pull request can't be opened:
 
-- **It has to come from its fork:** the head needs your name in front, as `YOU:my-feature`.
+- **It has to come from its fork:** the head needs your name in front, as `YOU:feature/my-change`.
 - **It's some commits behind main:** run the two commands above on your branch, test it, push it and try again.
 - **GitHub doesn't know the branch:** it isn't pushed to your fork yet, or its name is different there.
 - **Nightshift couldn't check whether it's recent enough:** the message says why, such as GitHub being out of reach. Try again later.
@@ -463,17 +463,40 @@ If the pull request can't be opened:
 This is for the one Nightshift whose source folder new versions come from. That folder usually has work in it that isn't committed yet, so a merge on GitHub wouldn't reach it, and the next version would undo it. Instead, a routine that manages the repository uses `take_in_pull`:
 
 1. It asks you, with the title, author, files and commit. Nothing of the pull request is fetched or run before your yes. After it, its code runs with everything your Windows account can do, and goes into your releases.
-2. Nightshift fetches exactly that commit and merges it with the source as it is now, in a Git folder of its own.
-3. It gives the result the next version number and runs all tests on a copy.
-4. Once they've passed and no routine is running, it writes the changes to the source folder and installs the version. If you or a routine changed the source meanwhile, it merges and tests again first, 3 times at most.
+2. If something else is changing the source, the pull request [waits in line](#when-its-turn-comes). Otherwise it goes on at once.
+3. Nightshift fetches exactly that commit and merges it with the source as it is now, in a Git folder of its own.
+4. It gives the result the next version number and runs all tests on a copy.
+5. Once they've passed and no routine is running, it writes the changes to the source folder and installs the version. If you or a routine changed the source meanwhile, it merges and tests again first, 3 times at most.
 
-The inbox then names the pull request, and the line that credits its author in the commit on main. `list_taken_in` gives routines the same. Main and the pull request on GitHub aren't changed by this.
+The inbox then names the pull request, and the line that credits its author in the commit on main. `list_taken_in` gives routines the same, and what's still waiting. Main and the pull request on GitHub aren't changed by this.
 
 - **If something goes wrong, the source stays as it was:** after a conflict, which names the files, a failed test, a failed installation or a crash halfway. No routine is started to fix it, because that's up to the author.
 - **More commits need a new yes.** So does another try after a failure.
 - **It refuses** changes to `.gitignore`, `.gitattributes` and `.gitmodules`, links, submodules, and files that Git ignores on your PC, such as `server-watch/watch.json`.
-- **It needs** [this Nightshift to be the main one](#what-this-nightshift-is-for), Git 2.38 or newer, and a source folder that's level with main.
+- **It needs** [this Nightshift to be the main one](#what-this-nightshift-is-for), Git 2.38 or newer, and a source folder that's [level with main](#bring-the-source-folder-level-with-main).
 - **`merge_pull` refuses** someone else's pull request to that repository and points here.
+
+#### When its turn comes
+
+You can say yes at any time, also while a routine is building something. The pull request then waits, and gets in by itself:
+
+- **These go first:** a run that's at work and may change the source, with the update it asks for, and the fix of an update that failed.
+- **These wait for it:** runs that haven't begun and may change the source without asking you, or may update Nightshift. The Runs page says so. All other routines run as usual, and so do your conversations.
+- **If what goes first waits for hours itself,** such as for a usage limit, other routines go on meanwhile.
+- **Everything is checked again at its turn.** If the pull request was closed or has new commits, or the routine may no longer manage the repository, it isn't taken in, and the inbox says why.
+- **It waits 3 days at most.** If GitHub can't be reached, it's tried again every 10 minutes.
+- **A restart or an update doesn't lose it.** Your yes is kept, but never the token.
+
+**Settings**, **Updates** lists what waits and for what. **Take out** there takes back your yes, until its tests begin.
+
+#### When it conflicts
+
+The source stays as it was, and you're told which files conflict.
+
+- **With main too:** the author gets one comment for that commit, with the files and what to do. If GitHub already reports the conflict, you aren't asked about the pull request at all.
+- **Only with work that isn't published yet:** the author isn't told, because they can't see that work. Try again after the next release.
+
+#### Bring the source folder level with main
 
 **Level with main** means that the folder's Git is at the newest commit of main. Work on top of it that isn't committed is fine. If it's behind, do this while nothing is running or being installed. Replace `SOURCE` with the folder:
 

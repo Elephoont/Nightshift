@@ -24,6 +24,18 @@ export interface PullToTake {
   base: string;
 }
 
+/** Both sides changed the same lines. "onMain" is null if that's only with work that isn't on main, which the author can't see. */
+export class PullConflict extends ValidationError {
+  /** The files that conflict with main on GitHub too, and only those that the pull request itself changes. */
+  readonly onMain: string[] | null;
+  constructor(pull: PullToTake, files: string[], onMain: string[] | null) {
+    super([`Pull request #${pull.number} conflicts with the source as it is now, so nothing was changed. Both changed the same lines in: ${list(files)}. ${onMain
+      ? `It conflicts with ${pull.base} on GitHub too, so its author has to merge ${pull.base} into it and solve that.`
+      : `That's with work on this PC that isn't on ${pull.base} yet, so its author can't solve it and isn't asked to. It can be tried again once ${pull.base} has that version.`}`]);
+    this.onMain = onMain;
+  }
+}
+
 /** One file that the merge changes. The hashes are of the file as it is on this PC. Null means that it isn't there. */
 interface Changed {
   path: string;
@@ -240,9 +252,19 @@ export async function mergePull(dir: string, source: string, pull: PullToTake, t
   }
   await run(["fast-import", "--quiet", "--force", "--date-format=raw"], { input: Buffer.concat(parts.map((p) => (typeof p === "string" ? Buffer.from(p) : p))) });
 
-  const { code, out } = await run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", SOURCE, pull.sha], { fine: [0, 1] });
-  const [tree, ...conflicts] = out.toString().split("\0").filter(Boolean);
-  if (code) throw new ValidationError([`Pull request #${pull.number} conflicts with the source as it is now, so nothing was changed. Both changed the same lines in: ${list([...new Set(conflicts)])}. Its author has to merge main into it and solve that. If main doesn't have the newest version yet, that comes first.`]);
+  const mergeWith = async (ours: string) => {
+    const { code, out } = await run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, pull.sha], { fine: [0, 1] });
+    const [tree, ...conflicts] = out.toString().split("\0").filter(Boolean);
+    return { tree, conflicts: code ? [...new Set(conflicts)] : null };
+  };
+  const { tree, conflicts } = await mergeWith(SOURCE);
+  if (conflicts) {
+    const withMain = (await mergeWith(MAIN)).conflicts;
+    if (!withMain) throw new PullConflict(pull, conflicts, null);
+    const from = (await run(["merge-base", MAIN, pull.sha], { fine: [0, 1] })).out.toString().trim();
+    const theirs = new Set(from ? (await run(["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, pull.sha])).out.toString().split("\0") : []);
+    throw new PullConflict(pull, conflicts, withMain.filter((name) => theirs.has(name)));
+  }
 
   const rows = (await run(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", `${SOURCE}^{tree}`, tree])).out.toString().split("\0").filter(Boolean);
   const entries = Array.from({ length: rows.length / 2 }, (_, i) => {

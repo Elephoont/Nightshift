@@ -1173,14 +1173,21 @@ function UpdateSettings({ version, handoff, routines }) {
     setBusy(false);
   };
   const save = async () => (await act("PUT", "/update/source", { folder })) && (setFolder(null), toast("Saved."));
+  const takeOut = async (p) => confirm(`Take pull request #${p.number} out of the line? To take it in after all, a routine has to ask you again.`) && (await act("POST", "/update/pulls/take-out", { number: p.number, sha: p.sha })) && toast("Taken out.");
   const n = u.files.length;
   return html`<h2>Updates</h2>
     <div class="card item"><div>
         <div class="title">${u.stage ? "Updating" : u.problem ? "Can't update from here" : n ? `Version ${u.version} is ready to install` : "Up to date"}</div>
-        <div class="small soft">${u.stage ? STAGES[u.stage] : (u.problem ?? (n ? `You have ${version}. ${n} file${n === 1 ? " is" : "s are"} different in the source folder.` : `Version ${version}, the same as in the source folder.`))}</div>
+        <div class="small soft">${u.taking ? `Taking in pull request #${u.taking.number} by ${u.taking.author}. ` : ""}${u.stage ? STAGES[u.stage] : (u.problem ?? (n ? `You have ${version}. ${n} file${n === 1 ? " is" : "s are"} different in the source folder.` : `Version ${version}, the same as in the source folder.`))}</div>
         ${n > 0 && !u.stage && html`<details class="small"><summary>Which files</summary>${u.files.map((f) => html`<div><code>${f}</code></div>`)}</details>`}
       </div>
       ${n > 0 && !u.stage && html`<button class="main" disabled=${busy} onClick=${install}>${busy ? "Starting..." : "Install"}</button>`}</div>
+    ${u.pulls.length > 0 && html`<h3>Pull requests in line</h3>
+      <p class="small soft">You said yes to these. Each gets in by itself when its turn comes, and is checked again then.</p>
+      ${u.pulls.map((p) => html`<div class="card item" key=${p.sha}><div>
+          <div class="title">#${p.number} ${p.title}</div>
+          <div class="small soft">By ${p.author}, commit <code>${p.sha.slice(0, 7)}</code>. ${p.state}</div>
+        </div><button aria-label=${`Take out pull request #${p.number}`} onClick=${() => takeOut(p)}>Take out</button></div>`)}`}
     <${Check} checked=${u.fixes} set=${(on) => act("PUT", "/update/fixes", { on })} label="Start a routine when an update fails, to fix it" hint="The routine that sent the update, or one that may update Nightshift if you started it. It tries at most 3 times in a row, and uses tokens like any other run." />
     ${(handoff.unlimited || (from && to)) && html`<${Check} checked=${handoff.unlimited} set=${(on) => act("PUT", "/update/development-handoff", { on })} label="Remove the 24-hour start cap for the development handoff" hint=${`${from?.name ?? handoff.from} can start ${to?.name ?? handoff.to} beyond six starts in 24 hours. This still requires permission to start the routine.`} />`}
     <${Field} label="Source folder" hint="New versions come from here. Leave empty for the folder Nightshift was installed from."><input class="mono" value=${folder ?? u.source ?? ""} onInput=${(e) => setFolder(e.target.value)} /><//>

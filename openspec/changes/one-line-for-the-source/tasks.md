@@ -1,0 +1,7 @@
+- [x] Keep accepted pull requests in line, and hold back runs that may change the source.
+- [x] Check everything again at the turn, and give up after 3 days with a notice.
+- [x] Tell conflicts with main and with unpublished work apart, and comment once per commit.
+- [x] Show the line under Settings, Updates, and let the user take one out.
+- [x] Test the order, restarts, a failed update, and that nothing waits for itself.
+- [ ] Verify the full preinstall and restart of 1.18.65.
+- [ ] Take in a real pull request.

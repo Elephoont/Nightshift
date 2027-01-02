@@ -80,6 +80,34 @@ On the main Nightshift, a pull request SHALL only get into the source after the 
 - **WHEN** it changes Git's own settings files, or has links, submodules or a file that the source ignores
 - **THEN** it's refused, and nothing changes
 
+### Requirement: Let one change into the source at a time
+
+The user SHALL be able to accept a pull request at any time. An accepted one SHALL wait while a run that may change the source without asking is at work, while an update is on its way, and while a failed update is being fixed. Runs that haven't begun and may change the source SHALL wait for it and say so, except in conversations. Other runs SHALL go on. If what it waits for sleeps itself, such as for a usage limit, no run SHALL be held back. At its turn, the role, the routine's access, the pull request's state, base and head SHA and the source folder SHALL be checked again. The line SHALL survive a restart and SHALL NOT hold a token. After 3 days without a turn, or if a check fails, the pull request SHALL leave the line with a notice that says why. The user SHALL be able to take it out until its tests begin. The same commit SHALL NOT be queued or asked about twice.
+
+#### Scenario: Accepted while a feature is being built
+
+- **WHEN** the user accepts a pull request while one run changes the source and another is queued
+- **THEN** the first run finishes and its update is installed, then the pull request is taken in, and then the queued run starts
+
+#### Scenario: It changed while it waited
+
+- **WHEN** the pull request gets a new commit or is closed before its turn
+- **THEN** nothing of it is taken in, and the notice says why
+
+#### Scenario: Nightshift restarts
+
+- **WHEN** Nightshift restarts while a pull request waits or is being tested
+- **THEN** it's still in line and the user isn't asked again, but tests that were cut off 3 times aren't started again
+
+### Requirement: Tell the author about a conflict once
+
+A conflict SHALL change nothing and name the files to the user. If the pull request conflicts with main too, its author SHALL get one comment per head SHA, which SHALL count towards the limits for agents' posts and only name files of the pull request. If it only conflicts with work that isn't published, the author SHALL NOT be told. If GitHub reports the conflict beforehand, the user SHALL NOT be asked.
+
+#### Scenario: A conflict with unpublished work
+
+- **WHEN** the pull request fits main but not the source
+- **THEN** nothing is posted on GitHub, and the notice says that it can be tried again later
+
 ### Requirement: Know what this Nightshift is for
 
 Nightshift SHALL be for use only, a contributor's or the main one, and only the user SHALL set that. A new database SHALL start as use only. An older one SHALL stay without a role and be asked once. Without a role, pull requests SHALL NOT be taken in, and someone else's pull request to the repository of its own source SHALL NOT be merged on GitHub. Only the main one or one without a role SHALL publish releases. A copy that isn't the main one SHALL NOT merge into the main repository through the GitHub tool.

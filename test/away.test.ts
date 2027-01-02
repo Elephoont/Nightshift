@@ -293,17 +293,15 @@ describe("direct messages when the connection fails", { concurrency: true, timeo
 function fakeWatcher() {
   const folder = tempDir();
   const [script, says, starts] = ["watch.cjs", "says.json", "starts.txt"].map((n) => path.join(folder, n));
-  const say = (what: object | "stop") => {
-    fs.writeFileSync(`${says}.new`, JSON.stringify(what));
-    fs.renameSync(`${says}.new`, says); // so it's never read half written
-  };
+  // In place, because Windows refuses to rename over a file while the watcher reads it. It skips what's half written.
+  const say = (what: object | "stop") => fs.writeFileSync(says, JSON.stringify(what));
   say({ idle: 0, locked: false, running: [], crashes: [] });
   fs.writeFileSync(script, `const fs = require("node:fs");
 fs.appendFileSync(${JSON.stringify(starts)}, "x");
 process.stdin.resume().on("end", () => process.exit(0));
 setInterval(() => {
   let text;
-  try { text = fs.readFileSync(${JSON.stringify(says)}, "utf8"); } catch { return; }
+  try { JSON.parse((text = fs.readFileSync(${JSON.stringify(says)}, "utf8"))); } catch { return; }
   if (text === '"stop"') { console.error("It broke"); process.exit(1); }
   console.log(text);
 }, 50);`);

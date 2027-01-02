@@ -17,6 +17,7 @@ import { killTree } from "./claude.ts";
 import { APP_ROOT, INSTALLED, type Paths, PROGRAM, readFile, SOURCE } from "./config.ts";
 import { lineDiff } from "./diff.ts";
 import { parseGitHubRepo } from "./github-management.ts";
+import { type FromLine, type PullInLine, PullLine } from "./pull-line.ts";
 import type { KeptRelease } from "./release-publish.ts";
 import { ALSO, ASSET, buildRelease, ITEMS, MAX_FILES, newer, readReleaseAsset, releasePaths, releaseUpdate, SMOKE, stageRelease, trackedReleasePaths } from "./release-update.ts";
 import { updateFailureDetails } from "./prompt.ts";
@@ -81,7 +82,7 @@ interface Job {
   smokeReason?: string;
   tracked?: string[];
   /** The pull request that this version takes in, and the folder in "updates" with the merge (see take-in.ts). */
-  takes?: PullToTake & { folder: string };
+  takes?: PullToTake & FromLine & { folder: string };
 }
 
 /** What only counts for one copy, if the source changed and a new one has to be tested. */
@@ -139,6 +140,8 @@ export interface UpdaterDeps {
   db: Db;
   runner: Runner;
   routines: Routines;
+  /** To look at a pull request again when its turn comes. */
+  githubToken?: () => string | null;
   /** These four are only given by tests. The first is how long the tests of an update may take, in ms. */
   testLimit?: number;
   app?: string;
@@ -266,8 +269,12 @@ export class Updater {
   readonly #d: UpdaterDeps;
   readonly #app: string;
   #job: Job | null = null;
-  /** A pull request is being fetched and merged, so there's no job yet. */
-  #merging = false;
+  /** The pull request that's being fetched and merged, so there's no job yet. */
+  #merging: PullToTake | null = null;
+  /** The routine that's to fix a failed update, until its run is queued. */
+  #fixComing: string | null = null;
+  /** Pull requests that the user said yes to, until their turn comes. */
+  readonly pulls: PullLine;
   #child: ChildProcess | null = null;
   #closed = false;
   #releaseTimer?: NodeJS.Timeout;
@@ -276,7 +283,10 @@ export class Updater {
   constructor(deps: UpdaterDeps) {
     this.#d = deps;
     this.#app = deps.app ?? APP_ROOT;
+    this.pulls = new PullLine({ db: deps.db, routines: deps.routines, runner: deps.runner, updater: this, githubToken: deps.githubToken, data: deps.paths.data });
     deps.runner.on("change", this.#fixAgain);
+    // After that one, so the fix of a failed update is there already when this looks whose turn it is.
+    deps.runner.on("change", this.pulls.look);
   }
 
   get #folder(): string {
@@ -293,7 +303,16 @@ export class Updater {
   }
 
   get busy(): boolean {
-    return this.#job !== null || this.#merging;
+    return this.#job !== null || this.#merging !== null;
+  }
+
+  /** The pull request that's being merged, tested or installed now. */
+  get taking(): PullToTake | null {
+    return this.#job ? (this.#job.takes ?? null) : this.#merging;
+  }
+
+  get fixComing(): string | null {
+    return this.#fixComing;
   }
 
   /** What this Nightshift is for. */
@@ -420,12 +439,12 @@ export class Updater {
   }
 
   /** For the Settings page. */
-  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string; upstream: string; origin: string | null }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null } } {
+  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string; upstream: string; origin: string | null }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null }; taking: { number: number; author: string } | null; pulls: PullInLine[] } {
     const last = JSON.parse(this.#d.db.setting("releaseCheck") || "null") as ReleaseLook | null;
     const { source, origin } = this;
     // In a contributor's clone, origin is their fork, and the main repository goes by the name upstream.
     const upstream = (source && originOf(source, "upstream")) ?? this.releases.repo;
-    const base = { source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: origin ?? this.releases.repo, upstream, origin }, releases: { ...this.releases, last, failed: this.#failedRelease() } };
+    const base = { source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: origin ?? this.releases.repo, upstream, origin }, releases: { ...this.releases, last, failed: this.#failedRelease() }, taking: this.#job?.takes ? { number: this.#job.takes.number, author: this.#job.takes.author } : null, pulls: this.pulls.list() };
     try {
       const source = this.#check();
       return { ...base, version: versionOf(source), files: compare(this.#app, source).map((f) => f.path), problem: null };
@@ -458,13 +477,12 @@ export class Updater {
     }
   }
 
-  /** Throws if this Nightshift can't take in pull requests of this repository now. */
+  /** Throws if this Nightshift can't take in pull requests of this repository. One that may only has to wait for its turn. */
   mayTakeIn(repo: string): void {
     const { role, repo: main } = this.standing;
     if (role !== "main") throw new ValidationError([`${role ? "This isn't the main Nightshift" : "It hasn't been chosen yet what this Nightshift is for"}, and only the main one takes in pull requests. Only the user can change that, under Settings, Updates.`]);
     if (!sameRepo(main, repo)) throw new ValidationError([`The main repository is ${main}, so only its pull requests can be taken in.`]);
     this.#check();
-    if (this.busy) throw new ValidationError(["An update is being installed already. Take in the pull request after that."]);
   }
 
   /** Throws unless the source folder's Git is at this commit, which is the newest on main. */
@@ -474,15 +492,18 @@ export class Updater {
 
   /**
    * Merges a pull request with the source in a folder of its own, and then tests and installs that like any update.
-   * The source itself only changes once the tests have passed. Call it only with the user's yes for this commit.
+   * The source itself only changes once the tests have passed. Call it only with the user's yes for this commit, and
+   * when it's its turn (see pull-line.ts). "check" throws if it isn't wanted any more once it's merged.
    */
-  async takeIn(pull: PullToTake, token: string, by: AskedBy): Promise<{ id: string; version: string; files: string[] }> {
+  async takeIn(pull: PullToTake & FromLine, token: string, by: AskedBy, check: () => void = () => {}): Promise<{ id: string; version: string; files: string[] }> {
     this.mayTakeIn(pull.repo);
+    if (this.busy) throw new ValidationError(["An update is being installed already. Take in the pull request after that."]);
     const folder = `take-in-${stamp()}-${randomBytes(4).toString("hex")}`;
-    this.#merging = true;
+    this.#merging = pull;
     try {
       const merged = await this.#merge(pull, folder, token);
       if (this.#closed) throw new ValidationError(["Nightshift was closed."]);
+      check();
       const id = this.#stage(folder, merged);
       try {
         this.start(id, by, undefined, { ...pull, folder });
@@ -495,7 +516,7 @@ export class Updater {
       this.discard(folder);
       throw e;
     } finally {
-      this.#merging = false;
+      this.#merging = null;
       if (!this.#job && !this.#closed) this.#d.runner.release(); // what waited for this can start
     }
   }
@@ -549,6 +570,7 @@ export class Updater {
   /** Tests and installs a copy. It goes on by itself, and the inbox gets the outcome. "release" says which one it is, if it's from GitHub, and "takes" which pull request is in it. */
   start(id: string, by: AskedBy, release?: string, takes?: Job["takes"]): void {
     if (this.#job) throw new ValidationError([`Version ${this.#job.version} is being installed already. Wait until that's done.`]);
+    if (this.#merging && !takes) throw new ValidationError([`Pull request #${this.#merging.number} is being merged with the source right now. Wait until it's installed.`]);
     const folder = this.#at(id);
     if (!fs.existsSync(folder)) throw new ValidationError(["That update isn't there any more. Ask for it again."]);
     const job: Job = { id, version: versionOf(folder), stage: "checking", by, app: path.basename(this.#app), release, takes };
@@ -561,7 +583,7 @@ export class Updater {
       this.#job = null;
       this.#d.db.setSetting("updating", "");
       this.discard(job.id);
-      this.#tell(job, false, left + e.message, true);
+      this.#tell(job, false, left + e.message, { broken: true, left: !!left });
       this.#d.runner.emit("change");
       this.#d.runner.release();
     });
@@ -854,8 +876,12 @@ export class Updater {
       tryWords(n),
       updateFailureDetails(notice),
     ].join("\n\n");
+    const over = () => {
+      runner.off("change", start);
+      this.#fixComing = null;
+    };
     const start = () => {
-      if (this.#closed || (this.#job && !this.#job.release)) return void runner.off("change", start); // another update of the source is on its way already
+      if (this.#closed || (this.#job && !this.#job.release)) return over(); // another update of the source is on its way already
       try {
         const run = runner.queue(routine.id, "update", { cause });
         if (!run) return; // it's still busy, so try again when something changes
@@ -863,8 +889,9 @@ export class Updater {
       } catch (e) {
         console.error(`Couldn't start "${routine.name}" to fix the update:`, e);
       }
-      runner.off("change", start);
+      over();
     };
+    this.#fixComing = routine.id;
     // Let #tell record the outcome before a fix run is queued.
     runner.on("change", start);
     return { routineId: routine.id, words: `${routine.name} is started to fix it, try ${n} of ${FIXES}. You can turn that off under Settings.` };
@@ -915,13 +942,17 @@ export class Updater {
     if (runner.drop(last.runId, `Nightshift ${job.version} was installed from GitHub, so the failed update to ${last.version} that this run was for doesn't need fixing any more.`)) db.setSetting("fixingUpdate", "");
   }
 
-  #tell(job: Job, worked: boolean, text: string, broken = false): void {
+  /** "left" means that the source couldn't be finished or put back, which the text then begins with. "again" means that its pull request is back in line. */
+  #tell(job: Job, worked: boolean, text: string, { broken = false, left = false, again = false } = {}): void {
     const { db } = this.#d;
     const run = job.by && db.run(job.by.runId);
     const title = worked ? `Nightshift ${job.version} is installed` : `Nightshift ${job.version} wasn't installed`;
+    const failedBefore = db.setting("sourceFailed");
     if (job.takes) text = worked
-      ? `It has ${aboutPull(job.takes)}, which is in the source now. ${text} The commit of this version on main has to name its author: ${creditOf(job.takes)}`
-      : `It would have taken in ${aboutPull(job.takes)}, which isn't in the source now. To try again, it has to be taken in again, with a new yes. ${text}`;
+      ? `It has ${aboutPull(job.takes)}, ${left ? "but the source doesn't have all of it" : "which is in the source now"}. ${text} The commit of this version on main has to name its author: ${creditOf(job.takes)}`
+      : `It would have taken in ${aboutPull(job.takes)}, ${left ? "and parts of it may still be in the source" : "which isn't in the source now"}. ${again ? "Your yes still counts, so it's tried again by itself." : "To try again, it has to be taken in again, with a new yes."} ${broken && failedBefore ? `The source had failed as version ${failedBefore} before that, without the pull request, so it may not be the cause. ` : ""}${text}`;
+    if (worked) db.setSetting("sourceFailed", "");
+    else if (broken && !job.release && !job.takes) db.setSetting("sourceFailed", job.version);
     if (job.testEvidence) text = `${text}\n\nUpdate attempt ${job.id}\n${job.testEvidence}`;
     if (worked && job.testsPassed && job.sourceDigest) {
       text += `\nSource provenance: attempt ${job.id}, version ${job.version}, preinstall passed, manifest SHA-256 ${job.sourceDigest}.`;
@@ -960,17 +991,25 @@ export class Updater {
         db.transaction(() => {
           if (retained) db.setSetting("latestReleaseEvidence", retained);
           if (job.takes) {
-            const { folder: _, authorId: __, base: ___, ...pull } = job.takes;
-            db.setSetting("takenIn", JSON.stringify([{ ...pull, credit: creditOf(job.takes), version: job.version, at: Date.now() } satisfies TakenIn, ...this.takenIn].slice(0, 20)));
+            const { repo, number, sha, title, author } = job.takes;
+            db.setSetting("takenIn", JSON.stringify([{ repo, number, sha, title, author, credit: creditOf(job.takes), version: job.version, at: Date.now() } satisfies TakenIn, ...this.takenIn].slice(0, 20)));
           }
-          this.#tell(job, true, `${left}${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`);
+          this.#tell(job, true, `${left}${tested}It was installed and is running now. ${noTests}The version before it is still in ${path.join(PROGRAM, job.app)}.`, { left: !!left });
           db.setSetting("updating", "");
         });
         if (job.release) this.#replaceFix(job);
       } else {
-        db.setSetting("updating", "");
-        if (job.stage !== "installing") this.#tell(job, false, left || "Nightshift was closed before it got to that. Nothing has changed.");
-        else this.#tell(job, false, `${left}The version you had is running again.\n\n${this.#said()}`, true);
+        // A pull request whose tests were cut off gets another turn, because the yes for it still counts.
+        let again = false;
+        db.transaction(() => {
+          if (job.takes && job.by && !left && job.stage !== "installing") {
+            const { folder: _, ...pull } = job.takes;
+            again = this.pulls.putBack(pull, job.by);
+          }
+          db.setSetting("updating", "");
+        });
+        if (job.stage !== "installing") this.#tell(job, false, left || "Nightshift was closed before it got to that. Nothing has changed.", { left: !!left, again });
+        else this.#tell(job, false, `${left}The version you had is running again.\n\n${this.#said()}`, { broken: true, left: !!left });
       }
       this.#d.runner.emit("change");
     }
@@ -1048,6 +1087,8 @@ export class Updater {
   close(): void {
     this.#closed = true;
     this.#d.runner.off("change", this.#fixAgain);
+    this.#d.runner.off("change", this.pulls.look);
+    this.pulls.close();
     clearTimeout(this.#releaseTimer);
     this.#releaseStop.abort();
     if (this.#child) killTree(this.#child);

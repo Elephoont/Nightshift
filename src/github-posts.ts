@@ -37,6 +37,8 @@ interface Kept {
   reset: number;
   /** When the user last didn't allow more, so that they aren't asked again and again. */
   refused: number;
+  /** Commits whose conflict the author has been told about, newest last. */
+  told?: string[];
 }
 
 export interface PostChecks {
@@ -68,6 +70,15 @@ export class GitHubPosts {
   /** Also if someone who may edit comments took out the mark. */
   has(repo: string, pull: number, key: string): boolean {
     return this.#read(this.#name(repo, pull)).posts.some((p) => p.key === key);
+  }
+
+  /** Whether the author knows that this commit has a conflict. */
+  wasTold(repo: string, pull: number, sha: string): boolean {
+    return !!this.#read(this.#name(repo, pull)).told?.includes(sha);
+  }
+
+  setTold(repo: string, pull: number, sha: string, told: boolean): void {
+    this.#change(this.#name(repo, pull), (kept) => void (kept.told = [...(kept.told ?? []).filter((s) => s !== sha), ...(told ? [sha] : [])].slice(-KEPT)));
   }
 
   /** Takes a place for one post, or throws. The place counts until "undo", which is only for a post that surely isn't there. */

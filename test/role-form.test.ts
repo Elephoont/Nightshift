@@ -71,6 +71,33 @@ test("an installation that hasn't chosen yet says so, and saves what you choose"
   await has("the fork again", `(${fork})?.value === "friend/app"`);
 });
 
+test("the pull requests in line are shown with the reason, and can be taken out", { skip: exe ? false : "needs Chrome or Edge", timeout: 180_000 }, async (t) => {
+  const data = path.join(tempDir(), "data");
+  fs.mkdirSync(data, { recursive: true });
+  const db = new Db(makePaths(data).db);
+  db.setSetting("paused", "yes"); // so the run that's in the way stays there
+  db.addRun({ routineId: "gone", routineName: "Nightly work", trigger: "update", model: "m" });
+  const pull = (number: number, title: string) => ({ pull: { repo: "me/app", number, sha: String(number).repeat(40), title, author: "Friend", authorId: 2, base: "main" }, by: { runId: "x", routineId: "gone" }, at: Date.now(), cutOff: 0 });
+  db.setSetting("pullLine", JSON.stringify([pull(7, "Add a button"), pull(8, `A-long-title-${"without-a-space-".repeat(12)}`)]));
+  db.close();
+  const app = await startApp(data);
+  t.after(() => void app.child.kill());
+  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings`);
+  const text = "document.body.innerText";
+  await until("the line", () => page.look(`${text}.includes("Pull requests in line")`).catch(() => null), 30_000);
+  const all = await page.look(text) as string;
+  assert.match(all, /#7 Add a button\s+By Friend, commit 7777777\. Waits: Nightly work fixes a failed update first\./);
+  assert.match(all, /commit 8888888\. Waits for #7, which goes first\./);
+  const button = (n: number) => `document.querySelector('[aria-label="Take out pull request #${n}"]')`;
+  for (const width of [1_280, 390]) {
+    await page.size(width, 900);
+    await page.look(`${button(7)}.scrollIntoView({ block: "center" })`);
+    assert.ok((await page.look("document.documentElement.scrollWidth - innerWidth")) <= 0, `nothing sticks out at ${width}`);  }
+  await page.look(`(window.confirm = () => true, ${button(7)}.click())`);
+  await until("it to be gone", () => page.look(`!${button(7)} && !!${button(8)}`), 30_000);
+  assert.deepEqual((await app.api("GET", "/update")).pulls.map((p: { number: number }) => p.number), [8]);
+});
+
 test("a contributor from before there were forks is asked for it", { skip: exe ? false : "needs Chrome or Edge", timeout: 180_000 }, async (t) => {
   const data = path.join(tempDir(), "data");
   fs.mkdirSync(data, { recursive: true });
