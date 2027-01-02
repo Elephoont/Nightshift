@@ -4,8 +4,6 @@ Versions here are versions of the source. Being listed doesn't mean that a versi
 
 ## 1.18.62
 
-Source only for now. Its full preinstall tests and installation aren't confirmed yet.
-
 - On the main Nightshift, a routine that manages its repository can take someone else's pull request into the source that new versions are made from, with the new operation `take_in_pull`. It asks you first, and your yes only counts for the commit you were shown. Nothing of the pull request is fetched or run before that. Nightshift then merges it with the source as it is, including work that isn't committed, and tests the result as the next version. Only if the tests pass and no routine is running does it write to the source and install. The tests use temporary repositories and a pretend GitHub, and no real pull request has been taken in yet. See [Take in a pull request](../README.md#take-in-a-pull-request), [`src/take-in.ts`](../src/take-in.ts), [`src/updates.ts`](../src/updates.ts), [the tests](../test/take-in.test.ts) and [the pull request collaboration spec](../openspec/specs/pull-request-collaboration/spec.md).
 - The source folder has to be a Git checkout at the newest commit of main, or Nightshift refuses before it asks you. It never changes that folder's Git itself. The README has the steps to bring it level. It also refuses links, submodules, changes to Git's own settings files and files that Git ignores on your PC.
 - After a conflict, a failed test, a failed installation or a crash, the source stays or goes back as it was, and no routine is started to fix it. Files that someone else changed meanwhile are left alone and named. If the source changes during the tests, Nightshift merges and tests again, 3 times at most.
