@@ -39,7 +39,10 @@ describe("the end of a browser", { skip, concurrency: 2, timeout: 120_000 }, () 
     await assert.rejects(slow, /run is ending/);
     const took = Date.now() - began;
     assert.ok(took < 15_000, `it took ${took} ms`);
-    assert.deepEqual([fs.readdirSync(own), await running(name)], [[], 0]);
+    assert.deepEqual(fs.readdirSync(own), []);
+    // Windows can still list a program for a moment after it was ended. One that stays is a fault.
+    let left = 0;
+    await until(() => `its programs to be gone, ${left} left`, async () => (left = await running(name)) === 0, 10_000);
     await assert.rejects(b.use("open", { url: at("/") }), /run is ending/);
   });
 
