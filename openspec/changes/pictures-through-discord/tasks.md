@@ -1,0 +1,6 @@
+- [x] Load attached pictures safely, and say what was left out (`test/discord-pictures.test.ts`)
+- [x] Pass them on from every place the user can write, in order, without leaving copies (`test/discord-pictures.test.ts`)
+- [x] Send what an agent attached with its report, also when held, retried or refused (`test/discord-pictures.test.ts`)
+- [x] Only count them in the log and the overview (`test/discord-pictures.test.ts`)
+- [x] Update the README and PLAN
+- [ ] Try it with the real Discord

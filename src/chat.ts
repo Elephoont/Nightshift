@@ -19,9 +19,12 @@ export const inApp = (thread: string | null | undefined): boolean => !!thread?.s
 
 const QUOTED = 4_000;
 
+/** A file that the agent only gets a link to. */
+export const linkTo = (file: { filename?: string; url?: string }): string => `[Attached: ${file.filename}, ${file.url}]`;
+
 /** What you wrote, for Claude: your words, links to what you attached, and the message you replied to. Empty if there's nothing. */
 export function chatText(message: any, bot: string, owner: string): string {
-  const wrote = (m: any) => [String(m.content ?? "").trim(), ...(m.attachments ?? []).map((a: any) => `[Attached: ${a.filename}, ${a.url}]`)].filter(Boolean).join("\n");
+  const wrote = (m: any) => [String(m.content ?? "").trim(), ...(m.attachments ?? []).map(linkTo)].filter(Boolean).join("\n");
   const text = wrote(message);
   const before = message.referenced_message;
   const quoted = before ? wrote(before).slice(0, QUOTED) : "";

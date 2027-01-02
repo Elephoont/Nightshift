@@ -400,7 +400,8 @@ function startCodex(request: CodexRequest, events: AgentEvents, part: string | n
       // Does nothing if the turn had already ended in some way.
       over.reject(new Error("Stopped."));
     }
-    await Promise.all([server.stop(), crew.stop()]);
+    // Subagents first: ending a program can take seconds on a busy PC, and theirs may have a command running.
+    await Promise.all([crew.stop(), server.stop()]);
   }
 
   return { finished: run(), stop, hands };

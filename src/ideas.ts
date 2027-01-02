@@ -2,7 +2,11 @@
 // take one that fits their task. What a routine suggests waits for your yes, and until then no routine can take
 // it. Routines can't change an idea's words afterwards, so what you approved is what gets done. An idea is taken
 // by one routine at a time, and says which run did it once it's done.
+//
+// You can also start a run for an idea from the board, or queue it for when its routine is free (see startIdea in
+// runner.ts). Only you can, and the order of the open ones is yours too.
 import { checkRating, DIFFICULTIES, inFull as ratingInFull, inShort, MEANING, raise, readRating } from "./difficulty.ts";
+import { ownTool } from "./policy.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
 import { ValidationError } from "./store/validate.ts";
@@ -87,7 +91,43 @@ export function setIdea(db: Db, id: number, status: unknown): void {
   if (status !== "open" && status !== "done" && status !== "dropped") throw new ValidationError(["An idea can be open, done or dropped."]);
   if (idea.status === "suggested" && status === "done") throw new ValidationError(["Approve or drop it first."]);
   move(db, idea, status, status === "open" ? { takenBy: null, takenName: null, runId: null } : {});
+  // What came of an earlier try doesn't matter any more once you open it again. A run that's still at it does.
+  if ((idea.status === "done" || idea.status === "dropped") && idea.startedRun && isOver(db, idea.startedRun)) db.forgetIdeaRun(id);
 }
+
+const isOver = (db: Db, runId: string): boolean => ((run) => !run || run.endedAt !== null)(db.run(runId));
+
+/** The run that's busy with an idea or about to be: one you started from the board, or one that a routine started for it. */
+export function runFor(db: Db, idea: Idea): Run | null {
+  return db.activeRuns().find((r) => r.id === idea.startedRun || r.id === idea.runId || readRating(r.rating)?.idea === idea.id) ?? null;
+}
+
+export const MOVES = ["up", "down", "top"] as const;
+
+/** Gives an open idea another place in your order. At the end of the list already, it stays where it is. */
+export function rankIdea(db: Db, id: number, where: unknown): void {
+  const idea = find(db, id);
+  if (!MOVES.includes(where as (typeof MOVES)[number])) throw new ValidationError(["An idea can move up, down or to the top."]);
+  if (idea.status !== "open") throw new ValidationError([`Idea ${id} ${CANT[idea.status]}, and only open ones have a place in the order.`]);
+  const all = db.ideas();
+  const open = all.filter((i) => i.status === "open");
+  const at = open.findIndex((i) => i.id === id);
+  if (where === "top") {
+    // Before taken ones too, because those get their place back if they're given back.
+    if (at > 0) db.rankIdea(id, Math.min(...all.map((i) => i.rank ?? Infinity)) - 1);
+    return;
+  }
+  const other = open[at + (where === "up" ? -1 : 1)];
+  if (!other) return;
+  db.transaction(() => {
+    db.rankIdea(id, other.rank!);
+    db.rankIdea(other.id, idea.rank!);
+  });
+}
+
+/** What a run that's started for an idea is told. It's the idea as it is at that moment. */
+export const ideaTask = (idea: Idea): string =>
+  `The user picked this idea from their board and had you started for it, so it's what this run is for. Go by your own rules and instructions for how you work, and leave other work for another run. Take it first with \`${ownTool("claim_idea")}\` and the number ${idea.id}. If you can't take it, somebody else has it or the user changed their mind, so don't do it and say so in your report. Hand it in with \`${ownTool("finish_idea")}\` once it's really done, or give it back with \`${ownTool("release_idea")}\` and say what's left.\n\n${inFull(idea)}`;
 
 /** Your answer to one that a routine suggested. Returns false if you'd decided already. */
 export function decideIdea(db: Db, id: number, yes: boolean): boolean {
@@ -149,12 +189,13 @@ function list({ db, routines, run }: IdeaContext): string {
   const mine = (i: Idea) => i.status === "taken" && i.takenBy === run.routineId;
   const meant = (i: Idea) => (!i.routineId ? "" : i.routineId === run.routineId ? " (meant for you)" : ` (only for ${nameOf(i.routineId)})`);
   const rated = (i: Idea) => ((r) => (r ? ` [${inShort(r, "the user")}]` : ""))(readRating(i.rating));
+  const started = (i: Idea) => (i.queuedAt ? " (queued by the user, so a run for it starts by itself)" : !i.startedRun || i.startedRun === run.id || isOver(db, i.startedRun) ? "" : " (the user started a run for it, so leave it to that one)");
   const excerpt = (i: Idea) => (i.about ? `\n  ${clip(oneLine(i.about), EXCERPT)}` : "");
   const section = (title: string, ideas: Idea[], line: (i: Idea) => string, max: number) => (ideas.length ? [`${title}\n${ideas.slice(0, max).map((i) => `- ${i.id}: ${line(i)}`).join("\n")}${ideas.length > max ? `\nAnd ${ideas.length - max} more.` : ""}`] : []);
   const of = (status: IdeaStatus) => all.filter((i) => i.status === status);
   const parts = [
     ...section("You took these and haven't handed them in:", all.filter(mine), (i) => `${i.title}${rated(i)}${excerpt(i)}`, OPEN_SHOWN),
-    ...section("Open. The user wants these done:", of("open"), (i) => `${i.title}${meant(i)}${rated(i)}${excerpt(i)}`, OPEN_SHOWN),
+    ...section("Open. The user wants these done, in this order:", of("open"), (i) => `${i.title}${meant(i)}${rated(i)}${started(i)}${excerpt(i)}`, OPEN_SHOWN),
     ...section("Taken by others:", of("taken").filter((i) => !mine(i)), (i) => `${i.title} ("${i.takenName}")${rated(i)}`, OPEN_SHOWN),
     ...section("Waiting for the user's approval, so leave them alone:", of("suggested"), (i) => `${i.title}${rated(i)}`, OPEN_SHOWN),
     ...section("Done:", of("done"), (i) => i.title, PAST_SHOWN),
@@ -203,6 +244,7 @@ function claim(ctx: IdeaContext, id: number): string {
   if (mine && busyElsewhere(ctx, idea)) throw new ValidationError([`Another run of yours is working on idea ${id} right now, so leave it to that one.`]);
   if (!mine && idea.status !== "open") throw new ValidationError([`Idea ${id} ${CANT[idea.status]}, so you can't take it.`]);
   if (!mine && idea.routineId && idea.routineId !== run.routineId) throw new ValidationError([`The user meant idea ${id} for another routine, so you can't take it.`]);
+  if (!mine && idea.startedRun && idea.startedRun !== run.id && !isOver(db, idea.startedRun)) throw new ValidationError([`The user started another run for idea ${id}, so leave it to that one.`]);
   // This only works if it's still as it was a moment ago, so two can't both get it.
   if (!db.changeIdea(id, idea.status, { status: "taken", takenBy: run.routineId, takenName: run.routineName, runId: run.id })) throw new ValidationError([`Somebody else just took idea ${id}.`]);
   db.addEvent(run.id, "note", `Took idea ${id}: ${idea.title}`, idea.about || null);
@@ -258,7 +300,7 @@ export function ideaTools({ ideas }: { ideas?: IdeaContext | null }): Tool[] {
   return [
     {
       name: "list_ideas",
-      description: "The user's ideas board: what's open, taken, done and dropped. Give a number to read all of one idea.",
+      description: "The user's ideas board: what's open, in the order the user wants it done, and what's taken, done and dropped. Give a number to read all of one idea.",
       inputSchema: { type: "object", properties: { idea: { type: "integer", description: "Only this one, in full. Leave out for the whole board." } } },
       run: (args) => use((ctx) => (args?.idea === undefined || args.idea === null ? list(ctx) : look(ctx, number(args)))),
     },

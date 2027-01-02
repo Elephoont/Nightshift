@@ -235,7 +235,7 @@ On the **Chat** page you can ask the agent to find a file, run a command, look s
 
 ## Pictures
 
-You can send pictures to the agent, and it can show you some. This works in a chat, in the reply box of a report and on a run's page, but not through Discord yet.
+You can send pictures to the agent, and it can show you some. This works in a chat, in the reply box of a report, on a run's page and [through Discord](#discord).
 
 - **To send some,** press **Add pictures**, paste them or drop them on the box. Up to 5 PNG, JPEG or WebP pictures go with a message, also without words. Large ones are made smaller first.
 - **Claude, Codex and Gemini** get them in the message. **Antigravity** only takes words in a message, so there the agent opens them with a tool.
@@ -248,6 +248,12 @@ You can send pictures to the agent, and it can show you some. This works in a ch
 
 The **Ideas** page is a board of things that a routine could do some day. Add one there, or say `idea` and what should be done to the bot on [Discord](#discord). A second line becomes the description.
 
+- **To have an idea done,** press one of these on its card. The card says which routine gets it: the one it's meant for, or else **Ask Claude**. That routine gets the idea as it's written at that moment, and no more access than it has.
+  - **Start** does it now, like **Run now**. It's there when that routine is free.
+  - **Queue** starts it by itself once the routine is free and your plan has room. Queued ideas start one at a time for each routine, from the top of the board down. They wait while everything is paused or an update is being installed, and they survive a restart. **Take out of the queue** undoes it.
+  - **The card shows how far it is:** its place in the queue, what it waits for, the run that's at work, or how that run ended. If a run ends without finishing the idea, it isn't started again by itself. If the routine had taken the idea, press **Take it back** first to start it again.
+  - **An idea never gets two runs at once,** also if you press twice or have two pages open. What you queued goes before what another agent wants to start that routine for. A routine that doesn't see the board can't be started for an idea.
+- **The order is yours.** Move open ideas with **↑**, **↓** and **To the top**. New ones go to the end. Routines and `ideas` on Discord show them in that order too.
 - **Routines with the connection Ideas board** see it, and can take an open idea that fits their task when a run has room for it. They still only do what their rules allow. **Ask Claude** has the connection from the start. For other routines you turn it on.
 - **Only one routine can have an idea.** Once it's taken, others can't take it until it's given back, or you press **Take it back**. A routine that you delete lets go of its ideas. You can also mean an idea for one routine only.
 - **What routines suggest waits for your approval,** in your inbox and on the board. No routine can take it before that. A routine can have 5 suggestions waiting. You don't get a notification or a direct message for these unless you've chosen to get everything. Say `ideas` to the bot to see and approve them there.
@@ -312,6 +318,13 @@ Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/s
 **A log in your server.** Say `server` to the bot, or pick a server under **Settings**. It makes a channel called `nightshift-log` that only you and the bot can see, as long as nobody else is an administrator there. Every run and everything else from your inbox goes there. Your direct messages then only get what needs you, problems, messages from routines and answers to what you asked. If the bot may not make channels yet, it gives you a link that makes it an administrator of that server.
 
 **A live overview.** Say `board` to the bot, or turn it on under **Settings**. One message stays pinned in the log's channel and shows what's running or waiting to start and why, what waits for you, what comes next, the latest results and how much of each plan is used. It never asks Antigravity for a new report just for this, so an older one is shown with its age. Nightshift keeps it up to date by itself, within about 10 seconds, and it uses no tokens. If you delete it, it comes back. `board off` removes it.
+
+**Pictures, both ways.** Attach up to 5 PNG, JPEG or WebP pictures to what you write, also without words. This works in the channel for chatting, in its threads and in direct messages: with a question, a reply to a report, an answer, or a note after `run`.
+
+- Each can have 3.7 MB, because Discord's pictures aren't made smaller first. If one can't go along, your words still do. The bot says which one and why, and the agent only gets a link to it. Other files are always links.
+- Pictures that an agent attaches come right after its answer or report, each with its description and without a sound. They only go where the report goes. The log and the overview just say how many there are.
+- If Discord doesn't take one, the bot says so, and you find it in Nightshift.
+- In a server, the bot has to be allowed to attach files. An administrator is.
 
 **Files on your phone.** Ask the agent for a file from your PC, and it sends it to the thread you're in or to your direct messages, up to 10 MB. Any routine with **Your Discord server** turned on can do that, 10 times a run at most. It can only send what it may read, and asks you first where its rules say so.
 

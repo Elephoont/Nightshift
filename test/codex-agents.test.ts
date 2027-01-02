@@ -115,13 +115,15 @@ describe("on the real Codex", { skip, concurrency: 2, timeout: 300_000 }, () => 
     });
 
     test("stopping the run ends a subagent's command", async () => {
-      const file = at("late.txt");
-      const id = await create("Halted", agent("Sleeper", `MARK-SLEEP ${sub("PowerShell", { command: `Start-Sleep 6; Set-Content -LiteralPath '${file}' x` })} <<say:late>>`), { permissions: permissions({ otherCommands: "allow" }) });
+      // The command goes on as soon as it's told to, which only happens once the run is over. So it doesn't matter how long stopping takes.
+      const [started, go, file] = ["started.txt", "go.txt", "late.txt"].map(at);
+      const id = await create("Halted", agent("Sleeper", `MARK-SLEEP ${sub("PowerShell", { command: `Set-Content -LiteralPath '${started}' x; while (-not (Test-Path -LiteralPath '${go}')) { Start-Sleep -Milliseconds 100 }; Set-Content -LiteralPath '${file}' x` })} <<say:late>>`), { permissions: permissions({ otherCommands: "allow" }) });
       const { id: runId } = await app.api("POST", `/routines/${id}/run`);
-      await until("the command to start", async () => steps(await app.api("GET", `/runs/${runId}`), "tool").includes("Sleeper: PowerShell"));
+      await until("the command to start", () => fs.existsSync(started));
       await app.api("POST", `/runs/${runId}/stop`);
-      assert.equal((await app.ended(runId, 8_000)).status, "stopped");
-      await new Promise((r) => setTimeout(r, 7_000));
+      assert.equal((await app.ended(runId)).status, "stopped");
+      fs.writeFileSync(go, "");
+      await new Promise((r) => setTimeout(r, 3_000));
       assert.ok(!fs.existsSync(file));
       assert.equal(theirs("MARK-SLEEP").length, 1);
     });

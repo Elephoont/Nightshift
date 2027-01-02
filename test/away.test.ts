@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import { Discord, type DiscordSettings } from "../src/discord.ts";
 import { PcEvents, presenceOf, type Seen } from "../src/pc.ts";
+import { Pictures } from "../src/pictures.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
 import type { InboxKind, PcTrigger, Run, Trigger } from "../src/types.ts";
@@ -34,7 +35,7 @@ async function fixture(t: TestContext, settings: Partial<DiscordSettings> = { on
   const routines = new Routines(paths);
   let seen: Seen = HERE;
   const run = (trigger: Trigger, thread?: string) => db.addRun({ routineId: "r", routineName: "R", trigger, model: "m", thread });
-  const runner: any = Object.assign(new EventEmitter(), { paused: false, active: () => [], agyLimits: () => null, waitOf: () => null, reply: () => run("reply") });
+  const runner: any = Object.assign(new EventEmitter(), { paused: false, pictures: new Pictures(paths.pictures, db), active: () => [], agyLimits: () => null, waitOf: () => null, reply: () => run("reply") });
   const set = (change: Partial<DiscordSettings>) => {
     db.setSetting("discord", JSON.stringify({ ...JSON.parse(db.setting("discord") ?? "{}"), ...change }));
     runner.emit("change");

@@ -7,10 +7,12 @@
 import { createHash } from "node:crypto";
 import { askRoutine } from "./ask.ts";
 import { boardOn, boardText, limitsText, waitLine } from "./board.ts";
-import { type ChatChannel, chatChannel, chatText, inApp, splitAnswer, threadName } from "./chat.ts";
+import { type ChatChannel, chatChannel, chatText, inApp, linkTo, splitAnswer, threadName } from "./chat.ts";
+import { type Attachment, isPicture, loadPictures } from "./discord-files.ts";
 import { accessOf, checkCall, isAdministrator, type SentFile, type ServerAccess, type ServerCall } from "./guild.ts";
 import { IDEAS, readIdea, saveIdea } from "./ideas.ts";
 import { type Presence, presenceOf, type Seen } from "./pc.ts";
+import { onlyPictures, type Picture } from "./pictures.ts";
 import { inWords, reach } from "./reach.ts";
 import type { Runner } from "./runner.ts";
 import type { Secrets } from "./secrets.ts";
@@ -38,6 +40,10 @@ const TYPING = 8_000;
 /** Longer answers get a file. */
 const MOST_PARTS = 10;
 const NO_PREVIEWS = 1 << 2;
+/** It arrives without a sound. */
+const SILENT = 1 << 12;
+/** Discord's code for a file that's too big for it. */
+const FILE_TOO_BIG = 40005;
 const LONGEST = 1_900;
 /** After a long time offline, only what still needs an answer is sent one by one. */
 const AT_ONCE = 8;
@@ -125,9 +131,15 @@ interface Button {
 interface Post {
   text: string;
   file?: { name: string; text: string };
+  /** One that an agent attached. */
+  picture?: Picture;
+  /** Whether it arrives without a sound, because something with one came just before it. */
+  quiet?: boolean;
   buttons?: Button[];
   /** The run it's about, so that you can reply to it. */
   runId?: string;
+  /** What the run's agent attached, which comes after it. */
+  pictures?: Post[];
   /** What to send after it, each with its own buttons. */
   after?: InboxItem[];
 }
@@ -220,9 +232,13 @@ class Refused extends Error {
   }
 }
 
+/** Whether the same request may well work a little later: the connection failed, or Discord is busy or broken. */
+const passing = (e: unknown): boolean => !(e instanceof Refused) || e.status === 429 || e.status >= 500;
+
 export class Discord implements ServerAccess {
   readonly #d: DiscordDeps;
   readonly #base = process.env.NIGHTSHIFT_TEST_DISCORD ?? "https://discord.com/api/v10";
+  readonly #testFiles = process.env.NIGHTSHIFT_TEST_DISCORD_FILES;
   readonly #update = () => this.#soon();
   state: DiscordState = OFF;
   #socket: WebSocket | null = null;
@@ -251,8 +267,10 @@ export class Discord implements ServerAccess {
   readonly #hearing = new Map<string, Promise<void>>();
   /** Whether a channel is a thread in the channel for chatting. */
   readonly #threads = new Map<string, boolean>();
-  /** How much of a long answer was sent, in case the connection fails halfway. */
-  #half = { item: 0, sent: 0 };
+  /** What you say in direct messages, which waits while the pictures of an earlier one are loaded. */
+  #saying: Promise<void> = Promise.resolve();
+  /** For inbox items that the connection failed on halfway: how many of their messages arrived, and where. */
+  readonly #half = new Map<number, { channel: string; sent: number }>();
   /** Runs in conversations that wait for their provider, and until when. You're told once. */
   readonly #told = new Map<string, number>();
   #channel = "";
@@ -472,7 +490,7 @@ export class Discord implements ServerAccess {
       if (d.author?.bot || d.author?.id !== this.#ownerId) return;
       if (d.guild_id) return this.#hear(d);
       this.#channel = d.channel_id;
-      void this.#said(d).catch((e) => this.#trouble(e));
+      void this.#inTurn(d).catch((e) => this.#trouble(e));
     } else if (name === "INTERACTION_CREATE") {
       if ((d.user ?? d.member?.user)?.id !== this.#ownerId) return;
       // In a server, only the buttons in your conversations count.
@@ -839,7 +857,8 @@ export class Discord implements ServerAccess {
     if (d.type === 19 && d.referenced_message === undefined && d.message_reference?.message_id) {
       d.referenced_message = await this.#ask("GET", `/channels/${d.message_reference.channel_id ?? d.channel_id}/messages/${d.message_reference.message_id}`).catch(() => null);
     }
-    const text = chatText(d, this.#botId, this.#ownerId).slice(0, 10_000);
+    const words = String(d.content ?? "").trim();
+    const text = chatText(d, this.#botId, this.#ownerId);
     if (!text) return;
     if (!this.#control) return void (await this.#put(d.channel_id, READ_ONLY));
     if (!starts) {
@@ -853,11 +872,55 @@ export class Discord implements ServerAccess {
       const about = d.message_reference?.message_id ? db.post(d.message_reference.message_id)?.inboxId : null;
       const open = db.inbox().filter((i) => i.kind === "question" && i.answer === "pending" && db.run(i.runId)?.thread === d.channel_id);
       const question = open.find((i) => i.id === about) ?? open.find((i) => !db.run(i.runId)!.endedAt);
-      if (question) return this.#answered(question.id, (JSON.parse(question.questions!) as Question[]).map(() => ({ chosen: [], other: String(d.content ?? "").trim() || text })), d.channel_id);
+      if (question) {
+        const all: Question[] = JSON.parse(question.questions!);
+        return this.#pass(d, words, (post) => this.#put(d.channel_id, post), (said, pictures) => this.#answered(question.id, all.map(() => ({ chosen: [], other: said })), d.channel_id, pictures));
+      }
     }
     if (runner.paused) throw new ValidationError(["Everything is paused. Say **resume** in your direct messages with me first."]);
-    runner.chat(askRoutine(db, routines), starts ? await this.#startThread(d, chat) : d.channel_id, text);
-    this.#type();
+    let at: string = d.channel_id;
+    await this.#pass(d, words, (post) => this.#put(at, post), async (said, pictures) => {
+      if (starts) at = await this.#startThread(d, chat);
+      runner.chat(askRoutine(db, routines), at, chatText({ ...d, content: said, attachments: [] }, this.#botId, this.#ownerId).slice(0, 10_000), pictures);
+      this.#type();
+    });
+  }
+
+  /**
+   * Hands on what you wrote, with the pictures you attached. The ones that can't go along stay links like other files, and
+   * you're told why. If "then" doesn't take the pictures, no copies stay behind.
+   */
+  async #pass(m: any, words: string, say: (post: Post) => Promise<unknown>, then: (said: string, pictures: string[]) => Promise<void>): Promise<void> {
+    const files: Attachment[] = m.attachments ?? [];
+    if (!files.length) return then(words, []);
+    const turn = this.#turn;
+    const loaded = await loadPictures(files, this.#testFiles);
+    if (turn !== this.#turn) throw new Error("The bot was stopped or changed while it loaded a picture, so that message wasn't taken.");
+    const { pictures } = this.#d.runner;
+    const ids: string[] = [];
+    const taken = new Set<Attachment>();
+    const missed: string[] = [];
+    try {
+      for (const one of loaded) {
+        let problem = "problem" in one ? one.problem : "";
+        if ("data" in one) {
+          try {
+            ids.push(pictures.add(one.data, one.file.filename ?? "").id);
+            taken.add(one.file);
+          } catch (e) {
+            if (!(e instanceof ValidationError)) console.error("Couldn't keep a picture from Discord:", e);
+            problem = e instanceof ValidationError ? e.message : "Nightshift couldn't save it.";
+          }
+        }
+        if (problem) missed.push(`- \`${String(one.file.filename ?? "picture").replace(/[`\s]+/g, " ").slice(0, 100)}\`: ${problem}`);
+      }
+      if (!String(m.content ?? "").trim() && missed.length === files.length) return void (await say({ text: `I couldn't pass that on:\n${missed.join("\n")}` }));
+      const links = files.filter((f) => !taken.has(f)).map(linkTo);
+      await then([words, ...links].filter(Boolean).join("\n") || onlyPictures(ids.length), ids);
+    } finally {
+      for (const id of ids) pictures.drop(id); // only does something if it wasn't sent
+    }
+    if (missed.length) await say({ text: `The agent only got a link to ${missed.length === 1 ? "one of your pictures" : `${missed.length} of your pictures`}:\n${missed.join("\n")}` }).catch((e) => this.#trouble(e));
   }
 
   /** Whether a channel is a thread where you talk with the agent, also one you made yourself. */
@@ -893,10 +956,49 @@ export class Discord implements ServerAccess {
     await this.#put(channel, { text }).catch(() => this.#send({ text: `<#${channel}>: ${text}` })).catch((e) => this.#trouble(e));
   }
 
-  async #put(channel: string, post: Post): Promise<{ id: string; content: string }> {
-    const body = this.#body(post);
-    const { id } = await this.#ask("POST", `/channels/${channel}/messages`, body, post.file);
-    return { id, content: body.content };
+  /**
+   * With a "key", Discord posts it once: if it got the message but its answer was lost, the next try gets that same message
+   * back. It remembers keys for a few minutes.
+   */
+  async #put(channel: string, post: Post, key = ""): Promise<{ id: string; content: string }> {
+    const { picture } = post;
+    const data = picture && this.#d.runner.pictures.serve(picture.id)?.data;
+    if (picture && !data) return this.#put(channel, { text: `${post.text}\n\nThis picture isn't there any more.`, quiet: true }, key);
+    const body = { ...this.#body(post), ...(key && { nonce: key, enforce_nonce: true }) };
+    try {
+      const { id } = await this.#ask("POST", `/channels/${channel}/messages`, body, picture && data ? { name: `picture.${picture.type.split("/")[1]}`, data: new Uint8Array(data) } : post.file);
+      return { id, content: body.content };
+    } catch (e) {
+      const slow = (e as Error).name === "TimeoutError"; // it would be as slow the next time, and hold up everything else
+      if (!picture || (!slow && (!(e instanceof Refused) || passing(e) || e.status === 401))) throw e;
+      const why = !(e instanceof Refused) ? "It took too long to send" : e.status === 413 || e.code === FILE_TOO_BIG ? "This picture is too big for Discord" : e.status === 403 ? "I may not attach files here" : `Discord didn't take this picture (${e.message})`;
+      return this.#put(channel, { text: `${post.text}\n\n${why}, so it's only in Nightshift.`, quiet: true }, key && `${key}x`);
+    }
+  }
+
+  /** What an agent attached in a run, each as a message with its description. */
+  #attached(runId: string): Post[] {
+    return this.#d.runner.pictures.attachedBy(runId).map((picture) => ({ text: picture.name, picture, quiet: true }));
+  }
+
+  /**
+   * Sends an inbox item and the pictures that came with it. With a "key", the next try goes on where the connection failed,
+   * so nothing is lost or comes twice.
+   */
+  async #sendItem(channel: string, item: InboxItem, posts: Post[], key = ""): Promise<void> {
+    const all = [...posts, ...(item.runId && ["report", "changes"].includes(item.kind) ? this.#attached(item.runId) : [])];
+    const half = key ? this.#half.get(item.id) : undefined;
+    const from = half?.channel === channel ? half.sent : 0;
+    const turn = this.#turn;
+    for (const [i, post] of all.entries()) {
+      if (i < from) continue;
+      if (turn !== this.#turn) throw new Error("The bot was stopped or changed, so the rest comes once it's back.");
+      const once = key && i ? `${key}-${i}` : key;
+      const { id, content } = await (channel === this.#channel ? this.#post(channel, post, once) : this.#put(channel, post, once));
+      this.#d.db.addPost({ id, channelId: channel, inboxId: item.id, runId: item.runId || null, text: content, open: item.answer === "pending" && !post.picture });
+      if (key) this.#half.set(item.id, { channel, sent: i + 1 });
+    }
+    if (key) this.#half.delete(item.id);
   }
 
   /** Sends what came in for your conversations: answers, questions, requests and problems. */
@@ -924,19 +1026,16 @@ export class Discord implements ServerAccess {
 
   async #answer(thread: string, item: InboxItem): Promise<void> {
     const posts = item.kind === "report" ? this.#inParts(item) : [{ ...this.#describe(item), buttons: this.#choices(item) }];
-    const from = this.#half.item === item.id ? this.#half.sent : 0;
-    for (const [i, post] of posts.entries()) {
-      if (i < from) continue;
-      try {
-        const { id, content } = await this.#put(thread, post);
-        this.#d.db.addPost({ id, channelId: thread, inboxId: item.id, runId: item.runId, text: content, open: item.answer === "pending" });
-      } catch (e) {
-        if (!(e instanceof Refused) || e.status === 401 || e.status >= 500) throw e;
-        // The thread is gone or locked. If your direct messages don't work either, it's still in the inbox.
-        console.error("Discord didn't take an answer in a thread, so it goes to direct messages:", e.message);
-        return this.#deliver(item).catch((e) => this.#trouble(e));
-      }
-      this.#half = { item: item.id, sent: i + 1 };
+    try {
+      await this.#sendItem(thread, item, posts, `answer-${item.id}`);
+    } catch (e) {
+      if (passing(e) || (e as Refused).status === 401) throw e;
+      // The thread is gone or locked. If your direct messages don't work either, it's still in the inbox.
+      console.error("Discord didn't take an answer in a thread, so it goes to direct messages:", (e as Error).message);
+      return this.#deliver(item, true).catch((e) => {
+        if (passing(e)) throw e;
+        this.#trouble(e);
+      });
     }
     if (item.answer !== "pending") this.#d.db.markRead(item.id);
   }
@@ -953,13 +1052,32 @@ export class Discord implements ServerAccess {
     return this.#d.routines.all().flatMap((r) => (r.ok && r.routine.approved ? [r.routine] : []));
   }
 
+  /** Takes your direct messages in the order you wrote them, also while the pictures of one are still being loaded. */
+  async #inTurn(m: any): Promise<void> {
+    const before = this.#saying;
+    let next!: () => void;
+    this.#saying = new Promise((r) => (next = r));
+    await before;
+    // Without pictures, it's passed on before the next one gets its turn, and only the answer to you comes later.
+    if (!(m.attachments ?? []).some(isPicture)) next();
+    await this.#said(m).finally(next);
+  }
+
   async #said(m: any): Promise<void> {
     const text = String(m.content ?? "").trim();
-    if (!text) return;
+    const files = !!m.attachments?.length;
+    if (!text && !files) return;
     const { db, runner } = this.#d;
-    const [, verb, rest] = /^[/!]?(\S+)\s*([\s\S]*)$/.exec(text)!;
+    const [, verb, rest] = /^[/!]?(\S+)\s*([\s\S]*)$/.exec(text) ?? ["", "", ""];
     const command = verb.toLowerCase().replace(/[:.,!?]+$/, "");
     const control = this.#control;
+    const pass = (words: string, then: (said: string, pictures: string[]) => Promise<void>) => this.#pass(m, words, (post) => this.#send(post), then);
+    /** Starts something, or says why not before it loads any pictures for it. */
+    const start = async (what: "run" | "ask", words: string, which = "") => {
+      if (files && !control) return this.#send(READ_ONLY);
+      if (files && runner.paused) throw new ValidationError(["Everything is paused. Say resume first."]);
+      return pass(words, async (said, pictures) => this.#send(await (what === "ask" ? this.#do("ask", said, "", pictures) : this.#do("run", which, said, pictures))));
+    };
 
     const about = m.message_reference?.message_id && db.post(m.message_reference.message_id);
     const question = about?.inboxId ? db.inboxItem(about.inboxId) : null;
@@ -967,29 +1085,33 @@ export class Discord implements ServerAccess {
       if (!control) return this.#send(READ_ONLY);
       // One reply in your own words counts for all of its questions.
       const all: Question[] = JSON.parse(question.questions!);
-      return this.#answered(question.id, all.map(() => ({ chosen: [], other: text })));
+      return pass(text, (said, pictures) => this.#answered(question.id, all.map(() => ({ chosen: [], other: said })), "", pictures));
     }
-    if (about?.runId) {
+    const runId = about?.runId;
+    if (runId) {
       if (!control) return this.#send(READ_ONLY);
       if (runner.paused) throw new ValidationError(["Everything is paused. Say resume first."]);
-      const { id, thread } = runner.reply(about.runId, text.slice(0, 10_000));
-      this.#asked(id);
-      return this.#send({ text: inApp(thread) ? "Passed on. The answer will be in that chat, on Nightshift's Chat page on your PC." : "Passed on. You'll hear what it says." });
+      return pass(text, (said, pictures) => {
+        const { id, thread } = runner.reply(runId, said.slice(0, 10_000), pictures);
+        this.#asked(id);
+        return this.#send({ text: inApp(thread) ? "Passed on. The answer will be in that chat, on Nightshift's Chat page on your PC." : "Passed on. You'll hear what it says." });
+      });
     }
     if (["run", "start"].includes(command)) {
       const [asked, ...note] = rest.split(/:|\n/);
-      return this.#send(await this.#do("run", asked, note.join(":").trim()));
+      return start("run", note.join(":").trim(), asked);
     }
+    if (command === "ask") return start("ask", rest);
     // A routine's name by itself starts it too.
     const [asked, ...note] = text.split(/:|\n/);
     const named = this.#routines().filter((r) => words(r.name).length && words(r.name).join(" ") === words(asked).join(" "));
-    if (named.length === 1 && !COMMANDS.some((c) => c.name === command)) return this.#send(await this.#do("run", named[0].id, note.join(":").trim()));
-    // A whole sentence that isn't a command is for the agent. A word or two is more likely a typo.
+    if (named.length === 1 && !COMMANDS.some((c) => c.name === command)) return start("run", note.join(":").trim(), named[0].id);
+    // A whole sentence that isn't a command is for the agent, and so is a file. A word or two is more likely a typo.
     const known = COMMANDS.some((c) => c.name === command) || command === "list";
-    const sentence = text.split(/\s+/).length >= 3 || (!!rest && text.endsWith("?"));
+    const sentence = files || text.split(/\s+/).length >= 3 || (!!rest && text.endsWith("?"));
     // A channel's name is one word, so "chat with me about birds" isn't about a channel.
     const talk = ["chat", "board"].includes(command) && /\s/.test(rest.trim());
-    if (sentence && (!known || talk || (rest && BARE.includes(command)))) return this.#send(await this.#do("ask", text));
+    if (sentence && (!known || talk || (rest && BARE.includes(command)))) return start("ask", text);
     if (["pause", "resume", "limits"].includes(command) && rest) return this.#send(HELP);
     await this.#send(await this.#do(command === "list" ? "routines" : command, rest));
   }
@@ -1028,8 +1150,8 @@ export class Discord implements ServerAccess {
     return discordSettings(this.#d.db).control;
   }
 
-  /** Does what you typed or picked, and says how that went. "which" is a name, or an ID that you picked. */
-  async #do(command: string, which = "", note = ""): Promise<Post> {
+  /** Does what you typed or picked, and says how that went. "which" is a name, or an ID that you picked. Only a run takes pictures. */
+  async #do(command: string, which = "", note = "", pictures: string[] = []): Promise<Post> {
     const { runner } = this.#d;
     if (command === "status") return { text: this.#status() };
     if (command === "routines") return this.#list();
@@ -1039,12 +1161,12 @@ export class Discord implements ServerAccess {
     if (command === "report") return this.#pick(which, "report", (r) => this.#lastReport(r));
     if (!["ask", "idea", "server", "board", "chat", "run", "stop", "pause", "resume"].includes(command)) return HELP;
     if (!this.#control) return READ_ONLY;
-    if (command === "ask") return this.#askClaude(which);
+    if (command === "ask") return this.#askClaude(which, pictures);
     if (command === "idea") return this.#addIdea(which);
     if (command === "server") return this.#useNamed(which);
     if (command === "board") return this.#useBoardNamed(which.trim());
     if (command === "chat") return this.#useChatNamed(which.trim().replace(/^#/, ""));
-    if (command === "run") return this.#pick(which, "run", (r) => this.#run(r.id, note));
+    if (command === "run") return this.#pick(which, "run", (r) => this.#run(r.id, note, pictures));
     if (command === "stop") return this.#stop(which);
     runner.setPaused(command === "pause");
     runner.emit("change");
@@ -1061,8 +1183,8 @@ export class Discord implements ServerAccess {
   }
 
   /** Passes on your answer to a question, and says so in a thread or else in your direct messages. */
-  async #answered(id: number, given: Given[], thread = ""): Promise<void> {
-    const went = this.#d.runner.respond(id, given);
+  async #answered(id: number, given: Given[], thread = "", pictures: string[] = []): Promise<void> {
+    const went = this.#d.runner.respond(id, given, pictures);
     this.#d.runner.emit("change");
     const post = { text: went === null ? "That was already answered." : went === "next run" ? "Saved. Its next run gets your answer." : "Passed on." };
     if (thread) await this.#put(thread, post);
@@ -1074,7 +1196,7 @@ export class Discord implements ServerAccess {
     db.setSetting("discordAsked", JSON.stringify([...new Set([...askedRuns(db), runId])].slice(-ASKED_KEPT)));
   }
 
-  #run(id: string, note: string): Post {
+  #run(id: string, note: string, pictures: string[] = []): Post {
     const { db, runner } = this.#d;
     if (runner.paused) throw new ValidationError(["Everything is paused. Say resume first."]);
     // A run that waits goes now, with your note, instead of a second one.
@@ -1082,18 +1204,18 @@ export class Discord implements ServerAccess {
     const run = woken ?? runner.queue(id, "discord");
     if (!run) throw new ValidationError(["It's already running."]);
     this.#asked(run.id);
-    if (note) db.addReply(id, "this run", note.slice(0, 10_000));
+    if (note) runner.pictures.claim(pictures, { routineId: id, replyId: db.addReply(id, "this run", note.slice(0, 10_000)) });
     const wait = runner.waitOf(run);
     if (wait) return { text: `**${run.routineName}** hasn't started yet. It ${waitLine(wait)}.${note ? " It gets your note then." : ""}` };
     return { text: `Started **${run.routineName}**${woken ? ", which was waiting" : ""}. You'll hear how it went.` };
   }
 
   /** Something for the agent that isn't a routine's work. */
-  #askClaude(request: string): Post {
+  #askClaude(request: string, pictures: string[]): Post {
     const { db, routines, runner } = this.#d;
     if (!request) return { text: "What would you like? Say **ask** and then what it's about." };
     if (runner.paused) throw new ValidationError(["Everything is paused. Say resume first."]);
-    const run = runner.queue(askRoutine(db, routines), "discord", { cause: request.slice(0, 10_000) });
+    const run = runner.queue(askRoutine(db, routines), "discord", { cause: request.slice(0, 10_000), pictures });
     if (!run) throw new ValidationError(["The agent is still busy with what you asked before. Wait for that, or say stop first."]);
     return { text: "On it. You'll get the answer here. To go on about it then, use Discord's Reply on the answer." };
   }
@@ -1116,7 +1238,7 @@ export class Discord implements ServerAccess {
     if (!run) return { text: `**${routine.name}** hasn't reported anything yet.` };
     const body = unlink([run.error && `It didn't finish: ${run.error}`, run.summary].filter(Boolean).join("\n\n"));
     // Discord shows this time in your own time zone.
-    return { ...this.#long(`**${run.headline ?? run.routineName}**\n${run.routineName}, <t:${Math.round(run.endedAt! / 1_000)}:R>\n\n${body}`, "report.md", body), runId: run.id };
+    return { ...this.#long(`**${run.headline ?? run.routineName}**\n${run.routineName}, <t:${Math.round(run.endedAt! / 1_000)}:R>\n\n${body}`, "report.md", body), runId: run.id, pictures: this.#attached(run.id) };
   }
 
   #limits(): string {
@@ -1159,7 +1281,7 @@ export class Discord implements ServerAccess {
     const { db } = this.#d;
     const all = db.ideas();
     const now = [...all.filter((i) => i.status === "taken"), ...all.filter((i) => i.status === "open")];
-    const lines = now.slice(0, IDEAS_SHOWN).map((i) => `- **${i.id}** ${i.title.length > 100 ? `${i.title.slice(0, 97)}...` : i.title}${i.status === "taken" ? ` (${i.takenName} has it)` : ""}`);
+    const lines = now.slice(0, IDEAS_SHOWN).map((i) => `- **${i.id}** ${i.title.length > 100 ? `${i.title.slice(0, 97)}...` : i.title}${i.status === "taken" ? ` (${i.takenName} has it)` : i.queuedAt ? " (queued)" : ""}`);
     const waiting = db.inbox().filter((i) => i.kind === "idea" && i.answer === "pending");
     const text = [
       lines.length ? `On your board:\n${lines.join("\n")}${now.length > lines.length ? `\nAnd ${now.length - lines.length} more.` : ""}` : "There's nothing open on your board. Say **idea** and then what should be done to add something.",
@@ -1231,7 +1353,7 @@ export class Discord implements ServerAccess {
     const failed = (e: Error) => {
       this.#trouble(e);
       // You may be waiting for that answer or question, so don't leave it until something else happens. If both fail, it's one more try.
-      if (e instanceof Refused || turn !== this.#turn) return;
+      if (!passing(e) || turn !== this.#turn) return;
       clearTimeout(this.#retry);
       this.#retry = setTimeout(() => this.#soon(), RETRY).unref();
     };
@@ -1290,7 +1412,9 @@ export class Discord implements ServerAccess {
   #logRun(run: Run): Post {
     const seconds = run.startedAt ? Math.round((run.endedAt! - run.startedAt) / 1_000) : 0;
     const files = run.changes ? this.#d.db.changes(run.id).length : 0;
-    const facts = [run.routineName, run.provider && NAMES[run.provider], seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`, plural(run.toolCalls, "tool call"), `${(run.tokensIn + run.tokensOut).toLocaleString("en-US")} tokens`, files && `${plural(files, "file")} changed`];
+    // Others may see this channel, so the pictures themselves only go where the report does.
+    const pictures = this.#d.runner.pictures.attachedBy(run.id).length;
+    const facts = [run.routineName, run.provider && NAMES[run.provider], seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`, plural(run.toolCalls, "tool call"), `${(run.tokensIn + run.tokensOut).toLocaleString("en-US")} tokens`, files && `${plural(files, "file")} changed`, pictures && plural(pictures, "picture")];
     const body = unlink([run.error && `It didn't finish: ${run.error}`, run.summary].filter(Boolean).join("\n\n"));
     const mark = run.status === "succeeded" && run.needsUser ? "⚠️" : (MARKS[run.status] ?? "❌");
     return this.#long(`${mark} **${run.headline ?? (run.status === "succeeded" ? "Finished" : run.status === "stopped" ? "Stopped" : "Didn't finish")}**\n${facts.filter(Boolean).join(", ")}\n\n${body}`, "report.md", body);
@@ -1375,7 +1499,7 @@ export class Discord implements ServerAccess {
     let left = list.flatMap((id) => {
       const i = db.inboxItem(id);
       // What you've read or answered meanwhile isn't news, and neither is what you already got there by saying "inbox".
-      return i && !there.has(id) && (i.answer === "pending" || (i.answer === null && !i.readAt) || wanted(i)) ? [i] : [];
+      return i && (!there.has(id) || this.#half.has(id)) && (i.answer === "pending" || (i.answer === null && !i.readAt) || wanted(i)) ? [i] : [];
     });
     const keep = (items: InboxItem[]) => saveHeld(db, (left = items).map((i) => i.id));
     keep(left);
@@ -1412,9 +1536,7 @@ export class Discord implements ServerAccess {
   async #deliver(item: InboxItem, once = false): Promise<void> {
     const post = this.#describe(item);
     if (item.answer === "pending") post.buttons = this.#choices(item);
-    const channel = await this.#dm();
-    const { id, content } = await this.#post(channel, post, once ? `inbox-${item.id}` : undefined);
-    this.#d.db.addPost({ id, channelId: channel, inboxId: item.id, runId: item.runId || null, text: content, open: item.answer === "pending" });
+    await this.#sendItem(await this.#dm(), item, [post], once ? `inbox-${item.id}` : "");
   }
 
   #describe(item: InboxItem): Post {
@@ -1480,22 +1602,22 @@ export class Discord implements ServerAccess {
     return (this.#channel = id);
   }
 
-  #body(post: Post): { content: string; flags: number; allowed_mentions: object; components: object[] } {
+  #body(post: Post): { content: string; flags: number; allowed_mentions: object; components: object[]; attachments?: object[] } {
     const content = post.text.length > 2_000 ? `${post.text.slice(0, 1_990)}...` : post.text;
-    return { content, flags: NO_PREVIEWS, allowed_mentions: { parse: [] }, components: this.#buttons(post.buttons ?? []) };
+    return {
+      content, flags: NO_PREVIEWS | (post.quiet ? SILENT : 0), allowed_mentions: { parse: [] }, components: this.#buttons(post.buttons ?? []),
+      // For people who can't see it.
+      ...(post.picture && { attachments: [{ id: 0, description: post.picture.name }] }),
+    };
   }
 
-  /**
-   * With a "key", Discord posts it once: if it got the message but its answer was lost, the next try gets that same message
-   * back. It remembers keys for a few minutes.
-   */
+  /** Sends something to your direct messages, and notes whether Discord lets it. */
   async #post(channel: string, post: Post, key?: string): Promise<{ id: string; content: string }> {
-    const body = { ...this.#body(post), ...(key && { nonce: key, enforce_nonce: true }) };
     try {
-      const { id } = await this.#ask("POST", `/channels/${channel}/messages`, body, post.file);
+      const sent = await this.#put(channel, post, key);
       this.#lastTrouble = "";
       if (this.state.problem) this.#set({ ...this.state, problem: null });
-      return { id, content: body.content };
+      return sent;
     } catch (e) {
       if (e instanceof Refused && e.status === 403) this.#set({ ...this.state, problem: "Discord doesn't let it write to you yet. Add the bot to a server you're in, and allow direct messages from that server's members." });
       throw e;
@@ -1511,6 +1633,10 @@ export class Discord implements ServerAccess {
   /** Remembers what a message is about, and sends what comes after it. */
   async #sent(post: Post, channelId: string, id: string, text: string): Promise<void> {
     if (post.runId) this.#d.db.addPost({ id, channelId, inboxId: null, runId: post.runId, text, open: false });
+    for (const picture of post.pictures ?? []) {
+      const one = await this.#post(channelId, picture);
+      this.#d.db.addPost({ id: one.id, channelId, inboxId: null, runId: post.runId ?? null, text: one.content, open: false });
+    }
     for (const item of post.after ?? []) await this.#deliver(item);
   }
 

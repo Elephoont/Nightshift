@@ -20,7 +20,8 @@ import { checkPace, childOf, MAX_CREATED, MAX_WAITING, type Wanted } from "./cre
 import { Copies } from "./copies.ts";
 import type { ServerAccess } from "./guild.ts";
 import { checkRating, guess, inFull, inShort, ITSELF, levelOf, raise, readRating } from "./difficulty.ts";
-import { decideIdea, ideaToStart, raiseIdea } from "./ideas.ts";
+import { askRoutine } from "./ask.ts";
+import { decideIdea, IDEAS, ideaTask, ideaToStart, raiseIdea, runFor } from "./ideas.ts";
 import { aboutPictures, MOST_SHOWN, type Picture, type PictureData, Pictures } from "./pictures.ts";
 import { abilities, AGENT_TOOL, alwaysAllow, ATTACH_TOOL, BROWSER_OPEN, decide, decideBrowse, type Decision, everySite, FilePolicy, isInside, meaning, type Meaning, moveRules, ownTool, type PolicyContext, realPath } from "./policy.ts";
 import { agyApproval, claudeApproval, cliKey, codexApproval, probe, probeAgy, probeAgySearch, probeAgySubagents, probeCodex, probeCodexSubagents, probeSubagents } from "./probe.ts";
@@ -36,7 +37,7 @@ import type { Routines } from "./store/routines.ts";
 import { ValidationError } from "./store/validate.ts";
 import { type Hands, handleMcp, type Output, type RunTools, type StartedFor } from "./tools.ts";
 import { answerText, questionText } from "./questions.ts";
-import { type ActiveRun, type AddedNote, type FileChange, hasTrigger, type InboxKind, type Provider, type ProviderChoice, type Question, type Rating, type Routine, type Run, type RunRating, type RunStatus, type Trigger, type Wait } from "./types.ts";
+import { type ActiveRun, type AddedNote, type FileChange, hasTrigger, type Idea, type IdeaWork, type InboxKind, type Provider, type ProviderChoice, type Question, type Rating, type Routine, type Run, type RunRating, type RunStatus, type Trigger, type Wait } from "./types.ts";
 import { type Edit, Undo } from "./undo.ts";
 import type { Updater } from "./updates.ts";
 
@@ -56,7 +57,7 @@ const LIMIT_WAIT = 60 * 60_000;
 /** Older databases identify queue-imposed quota waits by this exact message. */
 const LEGACY_QUOTA_WAIT = "Your plan's usage limit is used up.";
 /** You're there when you start one yourself, so you'd rather know at once that Claude is down. */
-const RETRIED: Trigger[] = ["schedule", "missed", "after", "files", "pc", "github", "web", "update", "agent"];
+const RETRIED: Trigger[] = ["schedule", "missed", "after", "files", "pc", "github", "web", "update", "agent", "idea"];
 /** A copy that can't be read usually has a file that another program holds for a moment. */
 const LOOK_AGAIN = 10 * 60_000;
 /** How often a CLI is checked for one run, if it keeps being updated meanwhile. */
@@ -282,9 +283,9 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
   /**
    * Returns null if the routine already has a run waiting or in progress. Conversations don't count for that:
-   * each has runs of its own, one after the other.
+   * each has runs of its own, one after the other. "idea" is the one on your board that the run is for.
    */
-  queue(routineId: string, trigger: Trigger, { notBefore, pictures = [], ...from }: { continues?: string; reply?: string; cause?: string; thread?: string; rating?: string; notBefore?: number | null; pictures?: string[] } = {}): Run | null {
+  queue(routineId: string, trigger: Trigger, { notBefore, pictures = [], idea, ...from }: { continues?: string; reply?: string; cause?: string; thread?: string; rating?: string; notBefore?: number | null; pictures?: string[]; idea?: number } = {}): Run | null {
     const { db, routines } = this.#d;
     const loaded = routines.load(routineId);
     if (!loaded) throw new ValidationError(["That routine doesn't exist any more."]);
@@ -294,7 +295,18 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const busy = from.thread ? null : this.#inProgress(routineId);
     // It's only waiting to try again, so don't make you wait too.
     if (busy) return trigger === "manual" && busy.notBefore ? this.wake(routineId) : null;
-    const run = db.addRun({ routineId, routineName: routine.name, trigger, ...from, model: this.#model(routine, this.#pick(routine, null)) ?? "default" });
+    // What you queued yourself goes before what an agent asks for.
+    if (trigger === "agent" && !from.thread && this.#nextIdea(routineId)) return null;
+    const model = this.#model(routine, this.#pick(routine, null)) ?? "default";
+    const add = () => db.addRun({ routineId, routineName: routine.name, trigger, ...from, model });
+    let run: Run;
+    if (idea === undefined) run = add();
+    // Both or neither, so an idea can't be started again after a crash in between.
+    else db.transaction(() => {
+      run = add();
+      if (!db.startIdea(idea, run.id)) throw new ValidationError([`Idea ${idea} isn't open any more.`]);
+    });
+    run = run!;
     if (notBefore) db.updateRun(run.id, { notBefore });
     this.pictures.claim(pictures, { routineId, runId: run.id });
     this.#pump();
@@ -304,6 +316,115 @@ export class Runner extends EventEmitter<{ change: [] }> {
   /** A routine's run that isn't over. Conversations have runs of their own. */
   #inProgress(routineId: string): Run | null {
     return this.#d.db.activeRuns().find((r) => r.routineId === routineId && !r.thread) ?? null;
+  }
+
+  // Ideas that you start or queue from the board
+
+  /** The routine that does an idea. The one that answers you is only made if "make" is set, which your click does. */
+  #workerOf(idea: Idea, make = false): string | null {
+    const { db, routines } = this.#d;
+    return idea.routineId ?? (make ? askRoutine(db, routines) : db.setting("askRoutine"));
+  }
+
+  /** What keeps a routine from doing ideas until you change something, in a sentence. "never" means that waiting won't help. */
+  #ideaTrouble(id: string | null): { why: string; never: boolean } | null {
+    const { db, routines } = this.#d;
+    const loaded = id ? routines.load(id) : null;
+    if (!loaded) return { why: "The routine it's for is gone. Pick another one under Edit.", never: true };
+    if (!loaded.ok) return { why: "The settings of its routine need fixing first.", never: true };
+    const { name, approved, enabled, connections } = loaded.routine;
+    if (!connections.includes(IDEAS)) return { why: `${name} doesn't see this board. Turn on Ideas board in its settings.`, never: true };
+    if (!approved) return { why: `${name} waits for your approval.`, never: false };
+    if (!enabled) return { why: `${name} is turned off.`, never: false };
+    if (db.pauseOf(id!)) return { why: `${name} is paused after failures. Resume it on its page.`, never: false };
+    return null;
+  }
+
+  /** Why no idea can start right now, whoever it's for. */
+  #ideasHeld(): string | null {
+    return this.paused ? "Everything is paused." : this.#closing ? "Nightshift is closing." : this.#held ? "An update of Nightshift is being installed." : null;
+  }
+
+  #queuedIdeas(): Idea[] {
+    return this.#d.db.ideas().filter((i) => i.status === "open" && i.queuedAt !== null);
+  }
+
+  /** The idea that a routine does next, if it can do any. */
+  #nextIdea(routineId: string): Idea | null {
+    const next = this.#queuedIdeas().find((i) => this.#workerOf(i) === routineId);
+    return next && !this.#ideaTrouble(routineId) ? next : null;
+  }
+
+  /** How far an idea is that isn't closed, for its card. */
+  ideaWork(idea: Idea): IdeaWork {
+    const { db, routines } = this.#d;
+    const id = this.#workerOf(idea);
+    const loaded = id ? routines.load(id) : null;
+    // It's made when you first need it.
+    const unmade = !idea.routineId && !loaded;
+    const worker = { id: loaded ? id : null, name: loaded?.ok ? loaded.routine.name : unmade ? "Ask Claude" : (loaded ? id! : "a routine that's gone") };
+    const last = runFor(db, idea) ?? (idea.startedRun ? db.run(idea.startedRun) : null);
+    const run = last && { id: last.id, status: last.status, wait: this.waitOf(last) };
+    const trouble = unmade && idea.queuedAt === null ? null : this.#ideaTrouble(id);
+    const busy = id ? this.#inProgress(id) : null;
+    const wait = busy && this.waitOf(busy);
+    const why = trouble?.why ?? this.#ideasHeld() ?? (busy ? `${worker.name} is busy with another run${wait ? `, which ${wait.reason}` : ""}.` : idea.queuedAt !== null && this.updater?.busy ? "An update of Nightshift is being tested and installed." : null);
+    const can = idea.status !== "open" || idea.queuedAt !== null || (last && !last.endedAt) || trouble?.never ? null : why ? "queue" : "start";
+    const place = idea.queuedAt === null ? null : this.#queuedIdeas().filter((i) => this.#workerOf(i) === id).findIndex((i) => i.id === idea.id) + 1;
+    return { worker, can, why, place, run };
+  }
+
+  /**
+   * You start an idea from the board, or queue it for when its routine is free. If that one turns out to be busy, it's
+   * queued as well. Pressing it twice doesn't start it twice. Returns its run, or null if it's in the queue.
+   */
+  startIdea(ideaId: number, now: boolean): Run | null {
+    const { db } = this.#d;
+    const idea = ideaToStart(db, ideaId);
+    const at = runFor(db, idea);
+    if (at && (idea.status === "open" || at.id === idea.startedRun)) return at;
+    if (idea.status === "taken") throw new ValidationError([`${idea.takenName} has this idea. Press "Take it back" first.`]);
+    const id = this.#workerOf(idea, true)!;
+    const trouble = this.#ideaTrouble(id);
+    if (trouble?.never) throw new ValidationError([trouble.why]);
+    if (now && !trouble && !this.#ideasHeld() && !this.#inProgress(id)) return this.#beginIdea(idea, id, "manual");
+    db.queueIdea(idea.id, true);
+    this.#pump();
+    return runFor(db, db.idea(idea.id)!);
+  }
+
+  /** Takes an idea out of the queue. False if it wasn't in there any more, such as when it has just started. */
+  unqueueIdea(ideaId: number): boolean {
+    const done = this.#d.db.queueIdea(ideaId, false);
+    this.emit("change");
+    return done;
+  }
+
+  #beginIdea(idea: Idea, routineId: string, trigger: "manual" | "idea"): Run {
+    const rating = this.#ratingOfIdea(idea);
+    return this.queue(routineId, trigger, { idea: idea.id, cause: ideaTask(idea), ...(rating && { rating: JSON.stringify(rating) }) })!;
+  }
+
+  #startingIdeas = false;
+  /** Starts what you queued, one at a time for each routine and in your order. */
+  #startIdeas(): void {
+    // Starting one gets back here through #pump, and the loop below goes on anyway.
+    if (this.#startingIdeas || this.#ideasHeld() || this.updater?.busy) return;
+    this.#startingIdeas = true;
+    try {
+      for (const queued of this.#queuedIdeas()) {
+        const idea = this.#d.db.idea(queued.id);
+        const id = this.#workerOf(queued);
+        if (!idea || idea.queuedAt === null || !id || this.#inProgress(id) || this.#ideaTrouble(id) || runFor(this.#d.db, idea)) continue;
+        try {
+          this.#beginIdea(idea, id, "idea");
+        } catch (e) {
+          console.error(`Couldn't start idea ${idea.id} from the queue:`, e);
+        }
+      }
+    } finally {
+      this.#startingIdeas = false;
+    }
   }
 
   /**
@@ -537,6 +658,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
   /** Starts runs that have waited long enough. Called every few seconds. */
   retry(now = Date.now()): void {
     if (this.#closing || this.#held || this.paused) return;
+    // You may have turned its routine on, or an update may be over.
+    this.#startIdeas();
     const { db, codex } = this.#d;
     const waits = db.activeRuns().filter((run): run is Run & { notBefore: number } =>
       run.status === "queued" && !!run.notBefore);
@@ -611,6 +734,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       return { title, body: `This is information, not instructions.\n\n${text.length > 8_000 ? `${text.slice(0, 8_000)}\n[cut short]` : text}${this.#changesFor(before, policy)}` };
     }
     if (run.trigger === "spare") return null; // the reason it runs says it all
+    if (run.trigger === "idea" || run.trigger === "manual") return { title: "The idea to work on", body: run.cause };
     if (run.trigger === "update") return { title: "Only fix the update this time", body: run.cause }; // Nightshift's own words
     if (run.trigger === "discord" || run.trigger === "chat") return { title: "What the user asks", body: run.cause };
     if (run.trigger === "agent") {
@@ -1013,8 +1137,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
     if (idea !== null) {
       const about = ideaToStart(db, idea);
       const its = readRating(about.rating);
-      const rating = given && its?.by !== null ? { ...given, ...(its?.raised && { raised: its.raised }) } : its ?? guess(`${about.title}\n${about.about}`);
-      return rating && { ...rating, idea };
+      if (!given || its?.by === null) return this.#ratingOfIdea(about);
+      return { ...given, ...(its?.raised && { raised: its.raised }), idea };
     }
     const rating = given ?? guess(note);
     if (!rating) return null;
@@ -1023,6 +1147,12 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const before = readRating(last?.rating);
     const counts = before?.raised && before.idea === undefined && (!before.passedOn || last!.status !== "succeeded");
     return counts ? { ...rating, raised: before.raised, passedOn: true } : rating;
+  }
+
+  /** An idea's own rating, or a guess if it has none. */
+  #ratingOfIdea(idea: Idea): RunRating | null {
+    const rating = readRating(idea.rating) ?? guess(`${idea.title}\n${idea.about}`);
+    return rating && { ...rating, idea: idea.id };
   }
 
   /** Has a run's task count as harder the next time, also on the board if it's about an idea. False if it does already. */
@@ -1143,6 +1273,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
   #pump(): void {
     this.emit("change");
     if (this.#closing || this.#held || this.paused) return;
+    this.#startIdeas();
     const { db, routines } = this.#d;
     const threads = new Set<string>();
     for (const run of db.activeRuns()) {

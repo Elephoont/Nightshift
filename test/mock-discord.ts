@@ -12,6 +12,10 @@ export interface Sent {
   content: string;
   buttons: { label: string; custom_id: string }[];
   file: string | null;
+  /** If that's a picture: what it's called, its bytes, and its description. */
+  picture?: { name: string; data: Buffer; about: string };
+  /** Whether it makes no sound. */
+  quiet?: boolean;
   channel: string;
 }
 /** The direct messages with each account. */
@@ -30,7 +34,20 @@ export async function startMockDiscord() {
   let ready = false;
   /** What happened in this session, by number. The real Discord sends what a bot missed once it's back, so this does too. */
   const past: { s: number; text: string }[] = [];
+  /** What's on the host for attached files, by path. */
+  const files = new Map<string, Buffer | ((res: http.ServerResponse) => void)>();
   const mock = {
+    filesUrl: "",
+    /** What was asked of that host. */
+    fetched: [] as { path: string; headers: http.IncomingHttpHeaders }[],
+    /** What Discord says to every picture, if it takes none. */
+    refusesPictures: null as { status: number; code: number; message: string } | null,
+    /** Puts a file on that host, and returns how a message describes it. With a function, it answers as it likes. */
+    attach(filename: string, is: Buffer | ((res: http.ServerResponse) => void), more: object = {}) {
+      const at = `/${++ids}/${filename}`;
+      files.set(at, is);
+      return { id: String(ids), filename, url: `${mock.filesUrl}${at}`, size: Buffer.isBuffer(is) ? is.length : 100, ...(filename.endsWith(".png") && { content_type: "image/png" }), ...more };
+    },
     url: "", sent, callbacks, hellos, token: "good-token-good-token", closed: false,
     /** The bot itself, and its slash commands. */
     app: "42", commands: [] as any[], registered: 0,
@@ -85,8 +102,10 @@ export async function startMockDiscord() {
     },
     async close() {
       socket?.destroy();
-      server.closeAllConnections();
-      await new Promise((r) => server.close(r));
+      for (const one of [server, fileHost]) {
+        one.closeAllConnections();
+        await new Promise((r) => one.close(r));
+      }
     },
   };
   function write(text: string) {
@@ -94,6 +113,12 @@ export async function startMockDiscord() {
     const head = body.length < 126 ? Buffer.from([0x81, body.length]) : Buffer.from([0x81, 126, body.length >> 8, body.length & 255]);
     socket?.write(Buffer.concat([head, body]));
   }
+  const fileHost = http.createServer((req, res) => {
+    mock.fetched.push({ path: req.url!, headers: req.headers });
+    const is = files.get(req.url!);
+    if (typeof is === "function") return is(res);
+    res.writeHead(is ? 200 : 404).end(is);
+  });
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c);
@@ -102,10 +127,13 @@ export async function startMockDiscord() {
     if (req.headers.authorization !== `Bot ${mock.token}` && !req.url!.startsWith("/interactions")) return json(401, { code: 0, message: "401: Unauthorized" });
     let body: any = {};
     let file: string | null = null;
+    let picture: Sent["picture"];
     if (req.headers["content-type"]?.startsWith("multipart/")) {
       const form = await new Response(raw, { headers: { "content-type": req.headers["content-type"] } }).formData();
       body = JSON.parse(String(form.get("payload_json")));
-      file = await (form.get("files[0]") as File).text();
+      const given = form.get("files[0]") as File;
+      file = await given.text();
+      if (given.name.startsWith("picture.")) picture = { name: given.name, data: Buffer.from(await given.arrayBuffer()), about: body.attachments?.[0].description };
     } else if (raw.length) body = JSON.parse(raw.toString());
     const buttons = (body.components ?? []).flatMap((r: any) => r.components);
     if (req.url === `/applications/${mock.app}/commands`) {
@@ -166,11 +194,12 @@ export async function startMockDiscord() {
       const breaks = mock.breaks.shift();
       if (breaks === "before") return void req.socket.destroy();
       if (mock.refusesPosts) return json(400, { code: 50007, message: "Cannot send messages to this user" });
+      if (picture && mock.refusesPictures) return json(mock.refusesPictures.status, mock.refusesPictures);
       if (body.content.length > 2000) return json(400, { code: 50035, message: "Too long" });
       if (String(body.nonce ?? "").length > 25) return json(400, { code: 50035, message: "The nonce is too long" });
       const key = body.enforce_nonce && body.nonce ? `${channelId} ${body.nonce}` : "";
       const id = nonces.get(key) ?? String(++ids);
-      if (!nonces.has(key)) sent.push({ id, content: body.content, buttons, file, channel: channelId });
+      if (!nonces.has(key)) sent.push({ id, content: body.content, buttons, file, channel: channelId, picture, quiet: !!(body.flags & (1 << 12)) });
       if (key) nonces.set(key, id);
       return breaks === "after" ? void req.socket.destroy() : json(200, { id });
     }
@@ -217,6 +246,8 @@ export async function startMockDiscord() {
     write(JSON.stringify({ op: 10, d: { heartbeat_interval: 200 } }));
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  await new Promise<void>((r) => fileHost.listen(0, "127.0.0.1", r));
   mock.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  mock.filesUrl = `http://127.0.0.1:${(fileHost.address() as AddressInfo).port}`;
   return mock;
 }

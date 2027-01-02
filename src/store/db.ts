@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 /** Columns added since the first version, by table, so an older database gets them too. */
 const ADDED: Record<string, Record<string, string>> = {
   runs: { copy: "TEXT", project: "TEXT", changes: "TEXT", thread: "TEXT", provider: "TEXT", quotaWait: "TEXT", waitFor: "TEXT", added: "TEXT", rating: "TEXT" },
-  ideas: { rating: "TEXT" },
+  ideas: { rating: "TEXT", rank: "INTEGER", queuedAt: "INTEGER", startedRun: "TEXT" },
   inbox: { questions: "TEXT", response: "TEXT" },
   events: { agent: "TEXT" },
 };
@@ -69,6 +69,8 @@ const RUN_FIELDS = new Set<keyof Run>([
 ]);
 
 const IDEA_FIELDS = ["title", "about", "status", "routineId", "takenBy", "takenName", "runId", "note", "rating"] as const;
+/** The place after all others in your order of ideas. */
+const LAST_RANK = "(SELECT COALESCE(MAX(rank), 0) + 1 FROM ideas)";
 
 const toRun = (row: any): Run => ({ ...row, needsUser: !!row.needsUser, carryOn: !!row.carryOn, unreached: !!row.unreached });
 
@@ -125,6 +127,8 @@ export class Db {
       const existing = this.#all<{ name: string }>(`PRAGMA table_info(${table})`).map((c) => c.name);
       for (const [name, type] of Object.entries(columns)) if (!existing.includes(name)) this.#db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
     }
+    // Ideas from before there was an order, or from an older version that was put back for a while, keep the one they showed.
+    for (const { id } of this.#all<{ id: number }>("SELECT id FROM ideas WHERE rank IS NULL AND status IN ('open', 'taken') ORDER BY changedAt DESC, id DESC")) this.#run(`UPDATE ideas SET rank = ${LAST_RANK} WHERE id = ?`, id);
   }
 
   close(): void {
@@ -481,22 +485,46 @@ export class Db {
 
   addIdea(i: Pick<Idea, "title" | "about" | "status" | "routineId" | "byRun" | "byName" | "rating">): number {
     const now = Date.now();
-    return this.#run("INSERT INTO ideas (at, title, about, status, routineId, byRun, byName, rating, changedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", now, i.title, i.about, i.status, i.routineId, i.byRun, i.byName, i.rating, now);
+    return this.#run(`INSERT INTO ideas (at, title, about, status, routineId, byRun, byName, rating, changedAt, rank) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === "open" ? LAST_RANK : "NULL"})`, now, i.title, i.about, i.status, i.routineId, i.byRun, i.byName, i.rating, now);
   }
 
   idea(id: number): Idea | null {
     return this.#get<Idea>("SELECT * FROM ideas WHERE id = ?", id) ?? null;
   }
 
-  /** What changed last comes first. */
+  /** Open ones in your order. Of the others, what changed last comes first. */
   ideas(): Idea[] {
-    return this.#all("SELECT * FROM ideas ORDER BY changedAt DESC, id DESC");
+    return this.#all("SELECT * FROM ideas ORDER BY CASE WHEN status = 'open' THEN rank END, changedAt DESC, id DESC");
   }
 
-  /** Changes one that still has this status. Returns false if it hasn't, so two routines can't both take it. */
+  /**
+   * Changes one that still has this status. Returns false if it hasn't, so two routines can't both take it. One that
+   * isn't open any more leaves the queue, and one that you open anew goes to the end of your order.
+   */
   changeIdea(id: number, from: IdeaStatus, change: Partial<Idea>): boolean {
     const keys = IDEA_FIELDS.filter((k) => change[k] !== undefined);
-    return this.#db.prepare(`UPDATE ideas SET ${[...keys, "changedAt"].map((k) => `${k} = ?`).join(", ")} WHERE id = ? AND status = ?`).run(...keys.map((k) => change[k] as SQLInputValue), Date.now(), id, from).changes === 1;
+    const more = [...(change.status && change.status !== "open" ? ["queuedAt = NULL"] : []), ...(change.status === "open" && from !== "open" && from !== "taken" ? [`rank = ${LAST_RANK}`] : [])];
+    return this.#db.prepare(`UPDATE ideas SET ${[...[...keys, "changedAt"].map((k) => `${k} = ?`), ...more].join(", ")} WHERE id = ? AND status = ?`).run(...keys.map((k) => change[k] as SQLInputValue), Date.now(), id, from).changes === 1;
+  }
+
+  /** Gives an open idea another place, without counting that as a change to it. */
+  rankIdea(id: number, rank: number): void {
+    this.#run("UPDATE ideas SET rank = ? WHERE id = ?", rank, id);
+  }
+
+  /** Queues an open idea, or takes it out. Returns false if it was like that already or isn't open, so two clicks can't both count. */
+  queueIdea(id: number, queued: boolean): boolean {
+    return this.#db.prepare(`UPDATE ideas SET queuedAt = ? WHERE id = ? AND status = 'open' AND queuedAt IS ${queued ? "NULL" : "NOT NULL"}`).run(queued ? Date.now() : null, id).changes === 1;
+  }
+
+  /** Notes the run that was started for an idea, which takes it out of the queue. Returns false if it isn't open any more. */
+  startIdea(id: number, runId: string): boolean {
+    return this.#db.prepare("UPDATE ideas SET queuedAt = NULL, startedRun = ? WHERE id = ? AND status = 'open'").run(runId, id).changes === 1;
+  }
+
+  /** Forgets that run, because you've opened the idea anew. */
+  forgetIdeaRun(id: number): void {
+    this.#run("UPDATE ideas SET startedRun = NULL WHERE id = ?", id);
   }
 
   removeIdea(id: number): void {

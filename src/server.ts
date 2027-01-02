@@ -17,7 +17,7 @@ import { MODELS } from "./create.ts";
 import { chatChannel } from "./chat.ts";
 import { type Discord, discordServer, discordSettings, discordUser, parseUser } from "./discord.ts";
 import type { GitHub } from "./github.ts";
-import { deleteIdea, saveIdea, setIdea } from "./ideas.ts";
+import { deleteIdea, rankIdea, saveIdea, setIdea } from "./ideas.ts";
 import type { Link } from "./link.ts";
 import { LAN_PORT,type Outside } from "./network.ts";
 import { type SecretName, type Secrets } from "./secrets.ts";
@@ -412,7 +412,18 @@ export function createServer(d: ServerDeps): Hono {
   });
 
   // Ideas
-  app.get("/api/ideas", (c) => c.json({ ideas: d.db.ideas() }));
+  app.get("/api/ideas", (c) => c.json({ ideas: d.db.ideas().map((i) => ({ ...i, work: i.status === "open" || i.status === "taken" ? d.runner.ideaWork(i) : null })) }));
+  app.post("/api/ideas/:id/start", async (c) => {
+    const id = Number(c.req.param("id"));
+    const run = d.runner.startIdea(id, (await body(c)).queue !== true);
+    d.runner.emit("change");
+    return c.json(run ? { run: run.id, wait: d.runner.waitOf(run), why: null } : { run: null, wait: null, why: d.runner.ideaWork(d.db.idea(id)!).why });
+  });
+  app.delete("/api/ideas/:id/queue", (c) => c.json({ out: d.runner.unqueueIdea(Number(c.req.param("id"))) }));
+  app.post("/api/ideas/:id/move", async (c) => {
+    rankIdea(d.db, Number(c.req.param("id")), (await body(c)).where);
+    return ok(c);
+  });
   app.post("/api/ideas", async (c) => {
     const id = saveIdea(d.db, d.routines, null, await body(c));
     d.runner.emit("change");

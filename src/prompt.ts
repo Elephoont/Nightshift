@@ -53,6 +53,7 @@ const WHY: Record<Trigger, string> = {
   chat: "the user wrote to you on Nightshift's Chat page",
   update: "an update of Nightshift didn't get installed, and the user wants that fixed",
   agent: "another routine asked for it, which the user allows",
+  idea: "the user queued an idea from their board for you, and it's that one's turn",
 };
 
 const OUTCOME: Partial<Record<Run["status"], string>> = {
