@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { type GitHubPosts, marked, MAX_SIGNED, sign } from "./github-posts.ts";
 import { describeRelease, GitHubError, type KeptRelease, publishRelease } from "./release-publish.ts";
-import { sameRepo, type Standing } from "./role.ts";
+import { forkOwner, sameRepo, type Standing } from "./role.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
 import type { PullToTake } from "./take-in.ts";
@@ -100,10 +100,13 @@ export function formatGitHubResult(result: unknown): string {
   return prefix + (compact ?? "null") + "}";
 }
 
+/** The name of a GitHub account. */
+const OWNER = /^[a-z0-9][a-z0-9-]{0,38}$/i;
+
 export function parseGitHubRepo(value: unknown): string | undefined {
   if (typeof value !== "string" || /\s/.test(value)) return;
   const [owner, repo, extra] = value.split("/");
-  if (extra !== undefined || !/^[a-z0-9][a-z0-9-]{0,38}$/i.test(owner) ||
+  if (extra !== undefined || !OWNER.test(owner) ||
       !repo || !/^[a-z0-9_.-]{1,100}$/i.test(repo) || repo === "." || repo === "..") return;
   return `${owner}/${repo}`;
 }
@@ -134,6 +137,16 @@ function branch(value: unknown): string {
     throw new Error("Invalid GitHub branch.");
   }
   return name;
+}
+
+/** Where a pull request comes from: a branch of the same repository, or owner:branch for one in that account's fork. */
+function pullHead(value: unknown): { owner: string | null; head: string } {
+  const head = field(value, "head", 300);
+  const colon = head.indexOf(":");
+  if (colon < 0) return { owner: null, head: branch(head) };
+  const owner = head.slice(0, colon);
+  if (!OWNER.test(owner)) throw new Error("Invalid GitHub account in head. Give a branch, or owner:branch for a branch in a fork.");
+  return { owner, head: `${owner}:${branch(head.slice(colon + 1))}` };
 }
 
 type Arguments = Record<string, unknown>;
@@ -570,12 +583,20 @@ export async function manageGitHubRepo(
       if (event === "REQUEST_CHANGES" && pull.user?.id === await ownId()) throw new Error("GitHub doesn't let an account request changes on its own pull request. Use the event comment.");
       return write("r", on, (signed) => request(`${root}/pulls/${on}/reviews`, "POST", { commit_id: head, event, body: signed(text) }));
     }
-    case "create_pull":
+    case "create_pull": {
       if (args.draft !== undefined && typeof args.draft !== "boolean") throw new Error("Invalid GitHub draft flag.");
-      return request(`${root}/pulls`, "POST", {
-        ...fields(args, ["body"]), title: field(args.title, "title", 256),
-        head: branch(args.head), base: branch(args.base), draft: args.draft,
-      });
+      const { owner, head } = pullHead(args.head);
+      const body = { ...fields(args, ["body"]), title: field(args.title, "title", 256), head, base: branch(args.base), draft: args.draft };
+      const standing = hands.standing?.();
+      const from = standing && forkOwner(standing, repo);
+      if (from && owner?.toLowerCase() !== from.toLowerCase()) throw new Error(`This Nightshift is a contributor's, so a pull request into ${repo} has to come from its fork ${standing.fork}. Push the branch there and give the head as ${from}:branch, with the branch's own name after the colon. Nothing was sent.`);
+      try {
+        return await request(`${root}/pulls`, "POST", body);
+      } catch (error) {
+        if (!(error instanceof GitHubError) || error.status !== 422) throw error;
+        throw new GitHubError(`GitHub refused this pull request (HTTP 422). Check that ${head} was pushed and has commits that ${body.base} doesn't, and that it has no open pull request already.`, 422);
+      }
+    }
     case "merge_pull": {
       const { method } = args;
       if (method !== undefined && method !== "merge" && method !== "squash" && method !== "rebase") {

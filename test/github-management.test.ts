@@ -155,9 +155,13 @@ test("GitHub management refuses invalid repositories, parameters and operations 
   await assert.rejects(manageGitHubRepo(repo, () => undefined, "read_repo", {}, send), /disabled/);
   await assert.rejects(manageGitHubRepo(repo, access, "read_pull", { number: "../2" }, send), /positive/);
   await assert.rejects(manageGitHubRepo(repo, access, "merge_pull", { number: 7, sha: "main" }, send), /full commit SHA/);
-  await assert.rejects(manageGitHubRepo(repo, access, "create_pull", {
-    title: "PR", head: "other:branch", base: "main",
-  }, send), /branch/);
+  for (const head of ["friend:feature:x", ":feature", "friend:", ":", "-friend:feature", "fri_end:feature", "fri.end:feature", "friend/app:feature", `${"f".repeat(40)}:feature`, "friend :feature", "friend: feature", "friend:my feature", "friend:a..b", "..:feature", "friend:/feature", "https://github.com/friend/app", "git@github.com:friend/app", "friend:feature\n", "", 7]) {
+    await assert.rejects(manageGitHubRepo(repo, access, "create_pull", { title: "PR", head, base: "main" }, send), /Invalid GitHub/, String(head));
+  }
+  for (const base of ["friend:main", "Elephoont:main", "https://github.com/a/b", ""]) {
+    await assert.rejects(manageGitHubRepo(repo, access, "create_pull", { title: "PR", head: "friend:feature", base }, send), /Invalid GitHub branch/, base);
+  }
+  await assert.rejects(manageGitHubRepo(repo, access, "update_pull", { number: 7, base: "friend:main" }, send), /Invalid GitHub branch/);
   await assert.rejects(manageGitHubRepo(repo, access, "delete_repo", {}, send), /Unsupported/);
   assert.equal(requests, 0);
 });

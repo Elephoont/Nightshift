@@ -88,3 +88,17 @@ Nightshift SHALL be for use only, a contributor's or the main one, and only the 
 
 - **WHEN** a routine on a contributor's Nightshift publishes a release or merges into the main repository
 - **THEN** it's refused, and the answer says why
+
+### Requirement: Open a pull request from a fork
+
+The head of a new pull request SHALL be a branch or `owner:branch`, with account and branch each checked before anything is sent. Its base SHALL be a plain branch of the routine's repository. A contributor's setting SHALL hold their fork, which belongs to another account than the main repository. It SHALL only be suggested until the user saves it, and SHALL be kept when the role changes. With a fork saved, a contributor's pull request into the main repository SHALL come from the fork's owner. Without one, and in every other role, heads SHALL NOT be limited further. The prompt, the app's settings for agents and the tool SHALL name the fork and the form of the head.
+
+#### Scenario: A contributor sends a feature
+
+- **WHEN** the fork is `friend/app` and a routine opens a pull request from `friend:feature`
+- **THEN** GitHub gets exactly that head, and a plain branch as base
+
+#### Scenario: The head isn't from the fork
+
+- **WHEN** a contributor's routine gives a plain branch or another owner for the main repository
+- **THEN** nothing is sent, and the answer names the right form

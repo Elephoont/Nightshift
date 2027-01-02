@@ -303,8 +303,8 @@ export class Updater {
     return standing(this.#d.db);
   }
 
-  setStanding(role: unknown, repo: unknown): void {
-    setStanding(this.#d.db, role, repo);
+  setStanding(role: unknown, repo: unknown, fork?: unknown): void {
+    setStanding(this.#d.db, role, repo, fork);
     this.#d.runner.emit("change");
   }
 
@@ -448,9 +448,12 @@ export class Updater {
   }
 
   /** For the Settings page. */
-  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null; found: string | null } } {
+  look(): { source: string | null; version: string | null; files: string[]; problem: string | null; stage: UpdateStage | null; fixes: boolean; standing: Standing & { suggested: string; upstream: string; origin: string | null }; releases: { on: boolean; repo: string; last: ReleaseLook | null; failed: string | null; found: string | null } } {
     const last = JSON.parse(this.#d.db.setting("releaseCheck") || "null") as ReleaseLook | null;
-    const base = { source: this.source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: this.origin ?? this.releases.repo }, releases: { ...this.releases, last, failed: this.#failedRelease(), found: (last?.version && newer(last.version, versionOf(this.#app))) || null } };
+    const { source, origin } = this;
+    // In a contributor's clone, origin is their fork, and the main repository goes by the name upstream.
+    const upstream = (source && originOf(source, "upstream")) ?? this.releases.repo;
+    const base = { source, version: null, files: [], stage: this.#job?.stage ?? null, fixes: this.fixes, standing: { ...this.standing, suggested: origin ?? this.releases.repo, upstream, origin }, releases: { ...this.releases, last, failed: this.#failedRelease(), found: (last?.version && newer(last.version, versionOf(this.#app))) || null } };
     try {
       const source = this.#check();
       return { ...base, version: versionOf(source), files: compare(this.#app, source).map((f) => f.path), problem: null };

@@ -16,7 +16,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Pictures](../openspec/specs/pictures/spec.md) | OpenSpec: which pictures can go with a message, how long they're kept, how each model gets them or who's told if it can't, which files an agent may attach, and how pictures go through Discord both ways |
 | [Discord messages and presence](../openspec/specs/discord-presence/spec.md) | OpenSpec: when your inbox waits while you're at the PC, when you count as away, and what's sent anyway |
 | [Ideas board](../openspec/specs/ideas-board/spec.md) | OpenSpec: how an idea is started once, when queued ideas start or wait, and who sets the order |
-| [Pull request collaboration](../openspec/specs/pull-request-collaboration/spec.md) | OpenSpec: whose news on a pull request starts a routine, how what agents write there is marked and limited, when a merge needs your yes, how a pull request gets into Nightshift's own source, and what a main, a contributor's or an only used Nightshift may do |
+| [Pull request collaboration](../openspec/specs/pull-request-collaboration/spec.md) | OpenSpec: whose news on a pull request starts a routine, how what agents write there is marked and limited, when a merge needs your yes, how a pull request gets into Nightshift's own source, how one is opened from a fork, and what a main, a contributor's or an only used Nightshift may do |
 | [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, how it tells a timeout from a failed test, and when a run that should fix a failed update is tried again or ends |
 | [Release publishing](../openspec/specs/release-publishing/spec.md) | OpenSpec: what has to be right before a tested version is published on GitHub, how an interrupted one goes on, and how updates from releases are turned on |
 | [Run waits](../openspec/specs/run-waits/spec.md) | OpenSpec: what happens to open approvals and questions when a run ends, how answers and notes reach a run that carries on, when an **Automatic** run that waits for a usage limit can start on another provider, how a waiting run is started early, and how Nightshift tells why it waits |
@@ -35,6 +35,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - [Discord, also with pictures or only while you're away](../README.md#discord)
 - [Ideas: start, queue, order and rate them](../README.md#ideas)
 - [Review pull requests from friends](../README.md#review-pull-requests-from-friends)
+- [Work on Nightshift from your own fork](../README.md#work-on-nightshift-from-a-fork)
 - [Take a pull request into Nightshift's source](../README.md#take-in-a-pull-request)
 - [Let a routine manage a GitHub repository](../README.md#let-a-routine-manage-a-repository)
 - [Publish a version of Nightshift](../README.md#publish-a-version-of-nightshift)

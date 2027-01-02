@@ -38,6 +38,49 @@ test("an installation that hasn't chosen yet says so, and saves what you choose"
     assert.ok((await page.look("document.documentElement.scrollWidth - innerWidth")) <= 0, `nothing sticks out at ${width}`);  }
   await page.look(`${save}.click()`);
   await has("it to be saved", `!document.body.textContent.includes("Not chosen yet, so everything")`);
-  const { standing } = await app.api("GET", "/update");
-  assert.deepEqual([standing.role, standing.repo], ["main", "me/app"]);
+  const saved = async () => {
+    const { standing } = await app.api("GET", "/update");
+    return [standing.role, standing.repo, standing.fork];
+  };
+  assert.deepEqual(await saved(), ["main", "me/app", null]);
+
+  const fork = `${label("Your fork")}?.querySelector("input")`;
+  assert.equal(await page.look(`!!(${fork})`), false, "only a contributor has one");
+  await change(role, "change", "contributor");
+  await has("the fork", `!!(${fork})`);
+  await change(`(${fork})`, "input", "");
+  await has("the button to wait for it", `${save}?.disabled`);
+  await change(`(${fork})`, "input", "friend/app");
+  await has("the button", `${save} && !${save}.disabled`);
+  for (const width of [1_280, 390]) {
+    await page.size(width, 900);
+    await page.look(`(${fork}).scrollIntoView({ block: "center" })`);
+    assert.ok((await page.look("document.documentElement.scrollWidth - innerWidth")) <= 0, `nothing sticks out at ${width}`);
+  }
+  await page.look(`${save}.click()`);
+  await until("it to be saved", async () => (await saved())[0] === "contributor");
+  assert.deepEqual(await saved(), ["contributor", "me/app", "friend/app"]);
+  await has("the saved fork", `!${save} && (${fork})?.value === "friend/app"`);
+
+  // Another role hides it, and coming back shows it again.
+  await change(role, "change", "main");
+  await has("it to be gone", `!(${fork})`);
+  await page.look(`${save}.click()`);
+  await until("it to be saved", async () => (await saved())[0] === "main");
+  await change(role, "change", "contributor");
+  await has("the fork again", `(${fork})?.value === "friend/app"`);
+});
+
+test("a contributor from before there were forks is asked for it", { skip: exe ? false : "needs Chrome or Edge", timeout: 180_000 }, async (t) => {
+  const data = path.join(tempDir(), "data");
+  fs.mkdirSync(data, { recursive: true });
+  const db = new Db(makePaths(data).db);
+  db.setSetting("role", "contributor");
+  db.setSetting("mainRepo", "me/app");
+  db.close();
+  const app = await startApp(data);
+  t.after(() => void app.child.kill());
+  const page = await openPage(t, `${app.url}/?token=${app.cookie.split("=")[1]}&page=/settings`);
+  await until("the question", () => page.look(`document.body.textContent.includes("Your fork isn't saved yet")`).catch(() => null), 30_000);
+  assert.deepEqual((await app.api("GET", "/update")).standing.role, "contributor");
 });
