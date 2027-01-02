@@ -763,7 +763,7 @@ function Routines({ state }) {
         <thead><tr>${sort("name", "Routine")}<th>Starts</th>${sort("next", "Next run")}${sort("last", "Last run")}<th>Provider</th><th><span class="unseen">Actions</span></th></tr></thead>
         <tbody>${page.map((r) => html`<tr key=${r.id}>
           <td><a class="title" href="#/routines/${r.id}">${r.name}</a>${r.createdBy ? html`<div class="small soft">Created by ${r.creatorName ?? "a deleted routine"}</div>` : null}</td>
-          <td data-label="Starts" class="small">${r.problems.length ? r.problems[0] : describeStart(r)}</td>
+          <td data-label="Starts" class="small">${r.problems.length ? r.problems[0] : r.schedule ? html`<div>${describeStart(r, true)}</div><div class="soft"><code>${r.schedule}</code> · local time</div>` : describeStart(r)}</td>
           <td data-label="Next run">${next(r)}</td>
           <td data-label="Last run">${r.lastRun && !active(r.lastRun) ? html`<a class="plain" href="#/runs/${r.lastRun.id}"><${Status} run=${r.lastRun} /> <span class="small soft">${when(r.lastRun.createdAt)}</span>${r.lastRun.headline && html`<div class="small soft clip">${r.lastRun.headline}</div>`}</a>` : html`<span class="soft">${r.lastRun ? "" : "Never"}</span>`}</td>
           <td data-label="Provider">${!r.problems.length && html`<${ProviderLabel} provider=${r.provider ?? state.codex.provider} />`}</td>
@@ -885,7 +885,7 @@ function RoutineView({ id, tab, state }) {
   const now = tabs.some(([t]) => t === tab) ? tab : "overview";
   const overview = () => html`<div class="two">
     <div><div class="card"><dl>
-        <dt>Starts</dt><dd>${describeStart(r)}${r.enabled ? "" : " (turned off, so only when you start it)"}</dd>
+        <dt>Starts</dt><dd>${describeStart(r, true)}${r.schedule ? html` <span class="small soft">(<code>${r.schedule}</code> · local time)</span>` : ""}${r.enabled ? "" : " (turned off, so only when you start it)"}</dd>
         ${r.nextRun && !r.paused && html`<dt>Next run</dt><dd>${when(r.nextRun)}</dd>`}
         ${r.followers.length > 0 && html`<dt>Then starts</dt><dd>${r.followers.map((f, i) => html`${i ? ", " : ""}<a href="#/routines/${f.id}">${f.name}</a>`)}</dd>`}
         <dt>Provider</dt><dd><${ProviderLabel} provider=${r.provider ?? state.codex.provider} />${r.model ? `, ${r.model}` : ""}</dd>
@@ -1266,7 +1266,7 @@ function configuredProvider(run, state) {
 
 function ProviderLabel({ provider }) {
   const { name, icon } = providerInfo(provider);
-  return html`<span class="provider-label"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${icon} /></svg> ${name}</span>`;
+  return html`<span class="provider-label"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d=${icon} /></svg>${name}</span>`;
 }
 const modelsFor = (provider, { claude, codex, gemini, antigravity }) => provider === "gemini" ? gemini.models : provider === "antigravity" ? antigravity.account.models.filter((m) => m.startsWith("gemini-")) : [...(provider === "codex" ? [] : claude.models), ...(provider === "claude" ? [] : codex.account.models), ...(provider === "auto" && gemini.auto ? gemini.models : [])];
 

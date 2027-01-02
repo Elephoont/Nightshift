@@ -186,19 +186,21 @@ table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-size: 13px; font-weight: 600; color: var(--soft); }
 th, td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.provider-label { display: inline-flex; align-items: center; gap: 0.3em; white-space: nowrap; }
+.provider-label { display: inline; white-space: nowrap; font: inherit; line-height: inherit; vertical-align: baseline; }
+.provider-label svg { width: 1em; height: 1em; vertical-align: -0.15em; margin-right: 0.25em; }
 
 /* Run log */
 .log { list-style: none; margin: 0; padding: 0; }
 .log li { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.log li > div { min-width: 0; overflow-wrap: break-word; }
 .log time { color: var(--soft); font-size: 13px; white-space: nowrap; min-width: 58px; font-variant-numeric: tabular-nums; padding-top: 1px; }
 .log .is-blocked, .log .is-error { color: var(--bad); }
 .log .is-asked { color: var(--warn); }
 .log .is-tool { font-family: var(--mono); font-size: 13px; }
-.log .by-subagent { border-left: 3px solid var(--line); padding-left: 12px; }
+.log .by-subagent { min-width: 0; border-left: 3px solid var(--line); padding-left: 12px; overflow-wrap: break-word; }
 summary { cursor: pointer; }
 pre { font: 13px/1.5 var(--mono); background: var(--sunk); padding: 10px 12px; border-radius: 6px; margin: 8px 0; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; }
-code { font-family: var(--mono); font-size: 0.9em; background: var(--sunk); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+code { font-family: var(--mono); font-size: 0.9em; background: var(--sunk); padding: 1px 4px; border-radius: 4px; overflow-wrap: break-word; word-break: normal; }
 pre code { background: none; padding: 0; font-size: inherit; }
 
 /* First steps and filters */
@@ -209,13 +211,15 @@ pre code { background: none; padding: 0; font-size: inherit; }
 .find > input, .find > select { flex: 1 1 150px; max-width: 280px; }
 
 /* Reports */
-.md { overflow-wrap: anywhere; max-width: 80ch; }
+.md { min-width: 0; overflow-wrap: break-word; max-width: 80ch; }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md h3, .md h4 { margin: 18px 0 6px; font-size: 15px; }
 .md p, .md ul, .md ol { margin: 8px 0; }
 .md ul, .md ol { padding-left: 22px; }
 .md table { margin: 10px 0; width: auto; }
+.md td code, .md th code { overflow-wrap: break-word; }
+.md a, .md button.link, .md button.link code { overflow-wrap: anywhere; }
 .md button.link { display: inline; font-size: inherit; text-align: left; }
 
 /* Forms */
