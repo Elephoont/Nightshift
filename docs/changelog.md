@@ -4,8 +4,6 @@ Versions here are versions of the source. Being listed doesn't mean that a versi
 
 ## 1.18.57
 
-Source only for now. Its full preinstall tests and installation aren't confirmed yet.
-
 - The Discord bot can keep your inbox out of your direct messages while you're at the PC. Under **Settings**, turn on **Only send while I'm away from this PC**. It's off by default. You count as away as soon as the PC is locked, or after 10 minutes without keyboard or mouse. You can set 1 to 240 minutes. At the PC you still get the Windows notification. The tests use a pretend Discord, and nobody has tried it with the real one or a PC that was really locked yet. See [Discord](../README.md#discord), [`src/discord.ts`](../src/discord.ts), [`src/pc.ts`](../src/pc.ts), [the tests](../test/away.test.ts) and [the Discord presence spec](../openspec/specs/discord-presence/spec.md).
 - If you leave before you've read or answered something, the bot sends it then, once, also if Nightshift restarted meanwhile. If more than 8 things waited, you get one message about them, and after it only the ones that need your answer, 8 at most. Turning the setting off sends what still waits.
 - What you ask for on Discord is answered there at once, also at the PC. The server log and the overview don't wait either.
