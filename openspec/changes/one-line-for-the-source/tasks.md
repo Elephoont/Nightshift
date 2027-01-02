@@ -3,5 +3,5 @@
 - [x] Tell conflicts with main and with unpublished work apart, and comment once per commit.
 - [x] Show the line under Settings, Updates, and let the user take one out.
 - [x] Test the order, restarts, a failed update, and that nothing waits for itself.
-- [ ] Verify the full preinstall and restart of 1.18.65.
+- [x] Verify the full preinstall and restart of 1.18.65.
 - [ ] Take in a real pull request.

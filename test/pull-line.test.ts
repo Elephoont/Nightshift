@@ -12,7 +12,7 @@ import { startCause } from "../src/start.ts";
 import type { PullToTake } from "../src/take-in.ts";
 import type { Run } from "../src/types.ts";
 import { allowing, only, permissions, tempDir, until } from "./helpers.ts";
-import { code, everything, fakeGitHub, nightshift, PASSES, repo, type World, world } from "./take-in-world.ts";
+import { code, everything, fakeGitHub, git, nightshift, PASSES, repo, type World, world } from "./take-in-world.ts";
 
 const windows = { skip: process.platform !== "win32", timeout: 300_000 };
 
@@ -162,7 +162,6 @@ describe("the line for the source", { concurrency: 3 }, () => {
       ["new commits", () => void (fake.pull.head.sha = "b".repeat(40)), /has changed\. Its head is now bbbb/, () => {}],
       ["closed", () => void (fake.pull.state = "closed"), /isn't open any more/, () => {}],
       ["another base", () => void (fake.pull.base.ref = "other"), /goes into other and not into main/, () => {}],
-      ["main moved on", () => void (fake = fakeGitHub(pull.sha, "c".repeat(40))), /isn't level with main/, () => {}],
       ["role", () => setStanding(n.db, "contributor", repo, "friend/app"), /isn't the main Nightshift/, main],
       ["another main repository", () => setStanding(n.db, "main", "me/other"), /main repository is me\/other/, main],
       ["management off", () => n.db.setSetting("githubManagement", "no"), /management is disabled/, () => n.db.setSetting("githubManagement", "yes")],
@@ -216,6 +215,76 @@ describe("the line for the source", { concurrency: 3 }, () => {
     assert.deepEqual(n.line(), []);
     assert.match(n.problems()[0].body, /didn't get its turn within 3 days: GitHub couldn't be reached/);
     assert.deepEqual([n.problems().length, n.folders(), everything(w.source), n.installs], [count + 1, [], before, []]);
+  });
+
+  test("if main moved on, it waits until the source folder is level, and other work goes on meanwhile", windows, async (t) => {
+    const w = world();
+    const n = setUp(t, w);
+    const pull = w.pull({ "src/theirs.ts": "theirs\n" });
+    let fake = fakeGitHub(pull.sha, "c".repeat(40));
+    n.answers((...args) => fake.send(...args));
+    const asker = n.db.addRun({ routineId: n.ids.taker, routineName: "Taker", trigger: "manual", model: "m" });
+    n.db.updateRun(asker.id, { status: "succeeded", endedAt: Date.now() });
+    const writer = await n.work(n.ids.writer);
+    assert.match(await n.runner.updater!.pulls.hands({ runId: asker.id, routineId: n.ids.taker }).start(pull, "secret-token", async () => ""), /in line now/);
+    await writer.end();
+    await until("the try", () => /^Waits: the source folder isn't level with main on GitHub/.test(n.line()[0].state));
+    await (await n.work(n.ids.feature)).end();
+    assert.deepEqual([n.line().length, n.problems(), n.folders()], [1, [], []]);
+
+    // The folder is level again, and a restart tries at once.
+    fake = fakeGitHub(pull.sha, w.main);
+    n.restart();
+    const { files } = await until("it to install", () => n.installs[0]);
+    assert.equal(files["src/theirs.ts"], "theirs\n");
+    assert.deepEqual([n.problems(), n.db.inbox().filter((i) => i.kind === "approval")], [[], []]);
+  });
+
+  test("if main moves on right after the yes, it waits in line too", windows, async (t) => {
+    const w = world();
+    const n = setUp(t, w);
+    const pull = w.pull({ "src/theirs.ts": "theirs\n" });
+    n.answers(fakeGitHub(pull.sha, w.main).send);
+    git(w.friend, "checkout", "-q", "--detach", "origin/main");
+    w.write(w.friend, "src/more.ts", "more\n");
+    git(w.friend, "add", "-A");
+    git(w.friend, "commit", "-qm", "Third");
+    git(w.friend, "push", "-q", "origin", "HEAD:refs/heads/main");
+    const asker = n.db.addRun({ routineId: n.ids.taker, routineName: "Taker", trigger: "manual", model: "m" });
+    n.db.updateRun(asker.id, { status: "succeeded", endedAt: Date.now() });
+    assert.match(await n.updater.pulls.hands({ runId: asker.id, routineId: n.ids.taker }).start(pull, "secret-token", async () => ""), /in line now\. Waits: the source folder isn't level/);
+    assert.deepEqual([n.line().length, n.problems(), n.folders()], [1, [], []]);
+  });
+
+  test("if main and the source folder move on during its tests, it starts over without a second yes, but not for ever", windows, async (t) => {
+    const w = world();
+    const n = setUp(t, w);
+    const pull = w.pull({ "src/theirs.ts": "theirs\n" });
+    let fake = fakeGitHub(pull.sha, w.main);
+    n.answers((...args) => fake.send(...args));
+    const asker = n.db.addRun({ routineId: n.ids.taker, routineName: "Taker", trigger: "manual", model: "m" });
+    n.db.updateRun(asker.id, { status: "succeeded", endedAt: Date.now() });
+    /** As after a release: what was only in the folder is on main now. */
+    const release = (name: string) => {
+      w.write(w.source, `src/${name}.ts`, `${name}\n`);
+      git(w.source, "add", "-A");
+      git(w.source, "commit", "-qm", name);
+      git(w.source, "push", "-q", w.remote, "HEAD:refs/heads/main");
+      fake = fakeGitHub(pull.sha, git(w.source, "rev-parse", "HEAD"));
+    };
+    let busy = await n.work(n.ids.other);
+    await n.updater.pulls.hands({ runId: asker.id, routineId: n.ids.taker }).start(pull, "secret-token", async () => "");
+    for (const [i, name] of ["one", "two", "three"].entries()) {
+      await until(`its tests to be over, ${name}`, () => n.updater.look().stage === "waiting", 60_000);
+      release(name);
+      await busy.end();
+      await until(`the notice, ${name}`, () => n.problems().length === i + 1, 60_000);
+      const [{ title, body }] = n.problems();
+      assert.match(title, /wasn't installed/);
+      assert.match(body, i < 2 ? /Your yes still counts, so it's tried again by itself[\s\S]*isn't level with main/ : /with a new yes[\s\S]*isn't level with main/);
+      if (i < 2) busy = await n.work(n.ids.other); // so the next try waits too, once its tests are over
+    }
+    assert.deepEqual([n.line(), n.installs.length, fs.existsSync(path.join(w.source, "src/theirs.ts"))], [[], 0, false]);
   });
 
   test("what the pull request waits for never waits for the pull request", windows, async (t) => {

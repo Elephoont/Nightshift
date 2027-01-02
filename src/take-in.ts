@@ -36,6 +36,9 @@ export class PullConflict extends ValidationError {
   }
 }
 
+/** Main has moved on, as it does with every release, and the source folder's Git hasn't followed yet. That passes. */
+export class NotLevel extends ValidationError {}
+
 /** One file that the merge changes. The hashes are of the file as it is on this PC. Null means that it isn't there. */
 interface Changed {
   path: string;
@@ -92,7 +95,7 @@ async function headOf(source: string): Promise<string> {
  */
 export async function checkLevel(source: string, main: string): Promise<void> {
   const head = await headOf(source);
-  if (head !== main) throw new ValidationError([`The source folder isn't level with main on GitHub, so no pull request can be taken in yet. Its Git is at ${short(head)}, and main is at ${short(main)}. Nothing was changed. The README says how the user brings it level, under "Take in a pull request".`]);
+  if (head !== main) throw new NotLevel([`The source folder isn't level with main on GitHub, so no pull request can be taken in yet. Its Git is at ${short(head)}, and main is at ${short(main)}. Nothing was changed. The README says how the user brings it level, under "Take in a pull request".`]);
 }
 
 /** Runs Git in a folder that only has settings made here: none of the PC's, no hooks and no helpers. */

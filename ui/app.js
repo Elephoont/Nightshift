@@ -529,6 +529,25 @@ function IdeaCard({ idea, routines, first, last }) {
   </div>`;
 }
 
+const lowerDay = (words) => words.replace(/^(Today|Yesterday)/, (d) => d.toLowerCase());
+
+/** What others are working on in the main repository. Only the main Nightshift has this. */
+function OthersWork({ others: { repo, at, failed, more, items } }) {
+  return html`<section><h2>What others are working on</h2>
+    <p class="small soft">In ${repo}${at ? `, as GitHub showed it ${lowerDay(when(at))}` : ""}. Routines that see this board are told not to start the same thing.</p>
+    ${failed && html`<div class="note">It couldn't be read ${at ? "again since" : "yet"}: ${failed}</div>`}
+    ${items.map((i) => html`<div class="card item" key=${i.kind + i.number}>
+      <div style=${{ minWidth: 0, overflowWrap: "anywhere" }}>
+        <div class="title"><a href=${i.url} target="_blank" rel="noreferrer">${i.title}</a></div>
+        <div class="small soft">${i.kind === "issue" ? "Issue" : "Pull request"} #${i.number} by ${i.who}, since ${lowerDay(when(i.since))}</div>
+        ${i.waits && html`<div class="small">It has waited for an answer from you since ${lowerDay(when(i.waits))}.</div>`}
+      </div>
+      ${i.waits ? html`<span class="status waiting">Waits for you</span>` : i.draft && html`<span class="status">Draft</span>`}
+    </div>`)}
+    ${more > 0 && html`<p class="small soft">And ${more} more on GitHub.</p>`}
+  </section>`;
+}
+
 function Ideas({ state: { routines } }) {
   const [b, error] = useData("/ideas");
   useEffect(() => {
@@ -542,6 +561,7 @@ function Ideas({ state: { routines } }) {
     <p class="soft"><b>Start</b> has an idea done now. <b>Queue</b> has it start by itself once its routine is free. Open ideas are in your order, and queued ones start in that order too.</p>
     ${!routines.some(seesBoard) && html`<div class="note">No routine sees this board yet. Edit a routine and turn on <b>Ideas board</b> to let it take ideas.</div>`}
     <${IdeaForm} routines=${routines} />
+    ${b?.others && html`<${OthersWork} others=${b.others} />`}
     ${!b ? html`<${Missing} error=${error} />` : BOARD.map(([status, title]) => {
       const ideas = b.ideas.filter((i) => i.status === status);
       if (!ideas.length) return null;

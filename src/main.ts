@@ -11,6 +11,7 @@ import { CodexAccount } from "./codex.ts";
 import { makePaths, readFile, writeFile } from "./config.ts";
 import { Controls } from "./control.ts";
 import { Discord, discordServer, discordSettings, discordUser } from "./discord.ts";
+import { Friends } from "./friends.ts";
 import { GitHub } from "./github.ts";
 import { Link } from "./link.ts";
 import { Outside } from "./network.ts";
@@ -52,8 +53,9 @@ const secrets = new Secrets(paths);
 const servers = new Servers(db, uiToken, () => runner.emit("change"));
 const remotes = new Remotes(paths, db, servers);
 const github = new GitHub(db, secrets);
+const friends = new Friends({ db, github, handled: (...pull) => updater.handles(...pull), changed: () => runner.emit("change") });
 const outside = new Outside({ db, routines, runner, servers, uiToken });
-const scheduler = new Scheduler(db, routines, runner, { github, servers, remotes, presence: () => discordSettings(db).onlyAway && !!secrets.get("discord") });
+const scheduler = new Scheduler(db, routines, runner, { github, friends, servers, remotes, presence: () => discordSettings(db).onlyAway && !!secrets.get("discord") });
 const discord = (runner.discord = new Discord({ db, routines, runner, secrets, tick: () => scheduler.tick(), seen: () => scheduler.pc.seen }));
 scheduler.pc.onLook = () => discord.look();
 const controls = (runner.controls = new Controls({

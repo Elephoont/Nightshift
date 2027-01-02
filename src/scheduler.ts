@@ -3,6 +3,7 @@ import { sendBrief } from "./brief.ts";
 import type { Runner } from "./runner.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
+import type { Friends } from "./friends.ts";
 import type { GitHub } from "./github.ts";
 import { PcEvents } from "./pc.ts";
 import type { Remotes } from "./remotes.ts";
@@ -41,6 +42,7 @@ export class Scheduler {
   readonly #runner: Runner;
   readonly #watcher: Watcher;
   readonly #github: GitHub | null;
+  readonly #friends: Friends | null;
   readonly #servers: Servers | null;
   readonly #remotes: Remotes | null;
   readonly pc: PcEvents;
@@ -50,11 +52,12 @@ export class Scheduler {
   #timer: NodeJS.Timeout | undefined;
 
   /** "presence" says whether something has to know if you're at this PC. */
-  constructor(db: Db, routines: Routines, runner: Runner, more: { github?: GitHub; servers?: Servers; remotes?: Remotes; presence?: () => boolean } = {}) {
+  constructor(db: Db, routines: Routines, runner: Runner, more: { github?: GitHub; friends?: Friends; servers?: Servers; remotes?: Remotes; presence?: () => boolean } = {}) {
     this.#db = db;
     this.#routines = routines;
     this.#runner = runner;
     this.#github = more.github ?? null;
+    this.#friends = more.friends ?? null;
     this.#servers = more.servers ?? null;
     this.#remotes = more.remotes ?? null;
     this.#presence = more.presence ?? (() => false);
@@ -91,6 +94,7 @@ export class Scheduler {
     }
     this.#runner.retry(now);
     this.#checkSpare(routines, now);
+    void this.#friends?.look(now);
     this.#remotes?.look(now);
     this.#servers?.look(now);
     try {

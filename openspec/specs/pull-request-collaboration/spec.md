@@ -82,7 +82,7 @@ On the main Nightshift, a pull request SHALL only get into the source after the 
 
 ### Requirement: Let one change into the source at a time
 
-The user SHALL be able to accept a pull request at any time. An accepted one SHALL wait while a run that may change the source without asking is at work, while an update is on its way, and while a failed update is being fixed. Runs that haven't begun and may change the source SHALL wait for it and say so, except in conversations. Other runs SHALL go on. If what it waits for sleeps itself, such as for a usage limit, no run SHALL be held back. At its turn, the role, the routine's access, the pull request's state, base and head SHA and the source folder SHALL be checked again. The line SHALL survive a restart and SHALL NOT hold a token. After 3 days without a turn, or if a check fails, the pull request SHALL leave the line with a notice that says why. The user SHALL be able to take it out until its tests begin. The same commit SHALL NOT be queued or asked about twice.
+The user SHALL be able to accept a pull request at any time. An accepted one SHALL wait while a run that may change the source without asking is at work, while an update is on its way, and while a failed update is being fixed. Runs that haven't begun and may change the source SHALL wait for it and say so, except in conversations. Other runs SHALL go on. If what it waits for sleeps itself, such as for a usage limit, no run SHALL be held back. At its turn, the role, the routine's access, the pull request's state, base and head SHA and the source folder SHALL be checked again. The line SHALL survive a restart and SHALL NOT hold a token. If GitHub can't be reached or the source isn't level with main, it SHALL stay in line, be tried again, and hold no other run back. If main and the source move on during its tests, it SHALL go back in line without a second yes, and its tests SHALL begin 3 times at most. After 3 days without a turn, or if another check fails, the pull request SHALL leave the line with a notice that says why. The user SHALL be able to take it out until its tests begin. The same commit SHALL NOT be queued or asked about twice.
 
 #### Scenario: Accepted while a feature is being built
 
@@ -94,10 +94,38 @@ The user SHALL be able to accept a pull request at any time. An accepted one SHA
 - **WHEN** the pull request gets a new commit or is closed before its turn
 - **THEN** nothing of it is taken in, and the notice says why
 
+#### Scenario: Main moved on while it waited
+
+- **WHEN** its turn comes and the source isn't level with main
+- **THEN** it stays in line and says so, other runs go on, and it's taken in once the source is level
+
 #### Scenario: Nightshift restarts
 
 - **WHEN** Nightshift restarts while a pull request waits or is being tested
 - **THEN** it's still in line and the user isn't asked again, but tests that were cut off 3 times aren't started again
+
+### Requirement: Know what others are working on
+
+Only the main Nightshift with GitHub management on SHALL read the main repository's open pull requests and open issues titled `Working on:`, at most every 15 minutes, leaving out the token's account and bots. The ideas board SHALL show them, and agents SHALL get them with the board and when they take an idea. Taking an idea SHALL NOT be refused for it. Each title and name SHALL be one short line without control characters, limited in number and marked as information. The last list SHALL survive a restart and a GitHub failure, with its age.
+
+#### Scenario: A friend opens a draft
+
+- **WHEN** a friend has a draft pull request
+- **THEN** the board shows it, and an agent that lists or takes ideas is told not to start the same thing
+
+#### Scenario: The role changes
+
+- **WHEN** the role isn't main any more, or management is turned off
+- **THEN** nothing is read or shown
+
+### Requirement: Notice pull requests that wait too long
+
+A listed pull request SHALL count as waiting from the first commit or text of its author after the last text from the token's account. A review of its head SHALL answer that commit. After 24 hours it SHALL be marked, with one notice per head SHA. A draft, and a commit that's in line, being tested or taken in, SHALL NOT be marked. A pull request that hasn't changed SHALL cost no request of its own.
+
+#### Scenario: It waits for its author
+
+- **WHEN** the token's account wrote last
+- **THEN** it isn't marked, however long that takes
 
 ### Requirement: Tell the author about a conflict once
 

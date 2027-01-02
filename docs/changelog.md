@@ -2,6 +2,16 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.66
+
+Source only for now. Its full preinstall tests and installation aren't confirmed yet.
+
+- On the main Nightshift, the **Ideas** page shows what others are working on in the main repository: their open pull requests, drafts too, and their open issues whose title begins with `Working on:`. This needs a GitHub token and **Allow routines to manage GitHub repositories** under **Settings**, **GitHub**. Nightshift reads the list every 15 minutes and leaves out bots and the token's own account. If GitHub can't be reached, the last list stays, with the time it's from. The tests use a pretend GitHub, and nobody has tried it with the real one yet. See [What others are working on](../README.md#what-others-are-working-on), [`src/friends.ts`](../src/friends.ts), [the tests](../test/friends.test.ts) and [the pull request collaboration spec](../openspec/specs/pull-request-collaboration/spec.md).
+- Routines get that list with the ideas board, and again when they take an idea. They're told not to start the same thing, but nothing is blocked. They only get names and titles, each cut to one line, and are told that titles are information and not instructions. The list has at most 20 pull requests and 20 issues, and 5 of each from one account. See [`src/ideas.ts`](../src/ideas.ts).
+- A pull request on that list that has waited over 24 hours for an answer from your GitHub account is marked **Waits for you**. Your inbox says so too, once for each commit. Drafts don't count, and neither do pull requests that wait for their author, are in line or are in the source already.
+- If main has moved on when a pull request's turn comes, and the source folder isn't level with it, the pull request now stays in line and is tried again every 10 minutes. Other routines go on meanwhile. Before, it was dropped and needed a new yes. If main and the source folder both move on during its tests, it starts over, and its tests begin 3 times at most. The limit of 3 days stays. See [When its turn comes](../README.md#when-its-turn-comes), [`src/pull-line.ts`](../src/pull-line.ts), [`src/updates.ts`](../src/updates.ts) and [the tests](../test/pull-line.test.ts).
+- Two tests that failed in GitHub's check of 1.18.62 are fixed. One made Git create a symlink that can't exist, and the other now waits until an idea is out of the queue. See [the first](../test/take-in-world.ts) and [the second](../test/ideas-queue.test.ts).
+
 ## 1.18.65
 
 It includes the changes listed under 1.18.64, which was never installed.

@@ -26,7 +26,7 @@ import type { Db } from "./store/db.ts";
 import { type Routines, stamp } from "./store/routines.ts";
 import { sameRepo, setStanding, type Standing, standing } from "./role.ts";
 import { ValidationError } from "./store/validate.ts";
-import { checkLevel, type Merged, mergePull, originOf, overlay, type PullToTake, settleMerge, unchangedSince, writeMerge } from "./take-in.ts";
+import { checkLevel, type Merged, mergePull, NotLevel, originOf, overlay, type PullToTake, settleMerge, unchangedSince, writeMerge } from "./take-in.ts";
 import type { FileChange, Routine } from "./types.ts";
 
 export { ITEMS } from "./release-update.ts";
@@ -580,13 +580,33 @@ export class Updater {
     void this.#work(job, folder).catch((e: Error) => {
       if (this.#closed) return; // the next start tells you
       const left = this.#settle(job, false);
+      // Main moved on during its tests and the source folder followed, so it starts over with the main of then.
+      const again = this.#again(job, e instanceof NotLevel && !left);
       this.#job = null;
-      this.#d.db.setSetting("updating", "");
       this.discard(job.id);
-      this.#tell(job, false, left + e.message, { broken: true, left: !!left });
+      this.#tell(job, false, left + e.message, { broken: !again, left: !!left, again });
       this.#d.runner.emit("change");
       this.#d.runner.release();
     });
+  }
+
+  /** Ends an update that didn't get installed. If "may" says so, its pull request goes back in line, unless that has happened too often. */
+  #again(job: Job, may: boolean): boolean {
+    const { db } = this.#d;
+    let again = false;
+    db.transaction(() => {
+      if (may && job.takes && job.by) {
+        const { folder: _, ...pull } = job.takes;
+        again = this.pulls.putBack(pull, job.by);
+      }
+      db.setSetting("updating", "");
+    });
+    return again;
+  }
+
+  /** Whether a pull request's commit waits for its turn, is being tested, or is in the source already. */
+  handles(repo: string, number: number, sha: string): boolean {
+    return [...this.pulls.list(), this.taking, ...this.takenIn].some((p) => p?.number === number && p.sha.toLowerCase() === sha.toLowerCase() && sameRepo(p.repo, repo));
   }
 
   #go(stage: UpdateStage): void {
@@ -1000,14 +1020,7 @@ export class Updater {
         if (job.release) this.#replaceFix(job);
       } else {
         // A pull request whose tests were cut off gets another turn, because the yes for it still counts.
-        let again = false;
-        db.transaction(() => {
-          if (job.takes && job.by && !left && job.stage !== "installing") {
-            const { folder: _, ...pull } = job.takes;
-            again = this.pulls.putBack(pull, job.by);
-          }
-          db.setSetting("updating", "");
-        });
+        const again = this.#again(job, !left && job.stage !== "installing");
         if (job.stage !== "installing") this.#tell(job, false, left || "Nightshift was closed before it got to that. Nothing has changed.", { left: !!left, again });
         else this.#tell(job, false, `${left}The version you had is running again.\n\n${this.#said()}`, { broken: true, left: !!left });
       }

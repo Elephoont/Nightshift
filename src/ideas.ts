@@ -6,6 +6,7 @@
 // You can also start a run for an idea from the board, or queue it for when its routine is free (see startIdea in
 // runner.ts). Only you can, and the order of the open ones is yours too.
 import { checkRating, DIFFICULTIES, inFull as ratingInFull, inShort, MEANING, raise, readRating } from "./difficulty.ts";
+import { friendsWorkForAgents } from "./friends.ts";
 import { ownTool } from "./policy.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
@@ -201,7 +202,8 @@ function list({ db, routines, run }: IdeaContext): string {
     ...section("Done:", of("done"), (i) => i.title, PAST_SHOWN),
     ...section("Dropped by the user, so don't suggest them again:", of("dropped"), (i) => i.title, PAST_SHOWN),
   ];
-  return parts.join("\n\n") || "The board is empty.";
+  const others = friendsWorkForAgents(db);
+  return [parts.join("\n\n") || "The board is empty.", ...(others ? [others] : [])].join("\n\n");
 }
 
 function add({ db, routines, run, changed }: IdeaContext, title: string, about: string, target: string | null, rating: Rating | null): string {
@@ -249,7 +251,8 @@ function claim(ctx: IdeaContext, id: number): string {
   if (!db.changeIdea(id, idea.status, { status: "taken", takenBy: run.routineId, takenName: run.routineName, runId: run.id })) throw new ValidationError([`Somebody else just took idea ${id}.`]);
   db.addEvent(run.id, "note", `Took idea ${id}: ${idea.title}`, idea.about || null);
   changed();
-  return `${mine ? "It was yours already, so go on with it." : "It's yours, and no other routine can take it now."} Hand it in with finish_idea once it's really done. If you can't do it, give it back with release_idea. It gives you no access that you don't have.\n\n${inFull(idea)}`;
+  const others = friendsWorkForAgents(db);
+  return `${mine ? "It was yours already, so go on with it." : "It's yours, and no other routine can take it now."} Hand it in with finish_idea once it's really done. If you can't do it, give it back with release_idea. It gives you no access that you don't have.\n\n${inFull(idea)}${others ? `\n\n${others}` : ""}`;
 }
 
 /** Makes sure that it's the asking routine's to hand in or give back. */
@@ -300,7 +303,7 @@ export function ideaTools({ ideas }: { ideas?: IdeaContext | null }): Tool[] {
   return [
     {
       name: "list_ideas",
-      description: "The user's ideas board: what's open, in the order the user wants it done, and what's taken, done and dropped. Give a number to read all of one idea.",
+      description: "The user's ideas board: what's open, in the order the user wants it done, and what's taken, done and dropped. On the main Nightshift it also names what others are working on in its repository. Give a number to read all of one idea.",
       inputSchema: { type: "object", properties: { idea: { type: "integer", description: "Only this one, in full. Leave out for the whole board." } } },
       run: (args) => use((ctx) => (args?.idea === undefined || args.idea === null ? list(ctx) : look(ctx, number(args)))),
     },

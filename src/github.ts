@@ -82,7 +82,13 @@ export class GitHub {
     this.#secrets = secrets;
   }
 
-  async #ask(path: string, accept = "application/vnd.github+json"): Promise<Response> {
+  /** Without a token it can't tell which account is the user's. */
+  get hasToken(): boolean {
+    return !!this.#secrets.get("github");
+  }
+
+  /** Only reads. Throws with what to tell the user. */
+  async ask(path: string, accept = "application/vnd.github+json"): Promise<Response> {
     const token = this.#secrets.get("github");
     let response: Response;
     try {
@@ -108,11 +114,11 @@ export class GitHub {
   }
 
   /** The account of the token, by its number, because a name can change hands. Null without a token. */
-  async #whose(): Promise<number | null> {
+  async whose():Promise<number | null> {
     const token = this.#secrets.get("github");
     if (!token) return null;
     if (this.#me?.token !== token) {
-      const { id } = (await (await this.#ask("/user")).json()) as { id?: unknown };
+      const { id } = (await (await this.ask("/user")).json()) as { id?: unknown };
       if (typeof id !== "number") throw new Error("GitHub didn't say whose token this is.");
       this.#me = { token, id };
     }
@@ -120,15 +126,15 @@ export class GitHub {
   }
 
   /** The newest of a list that GitHub only gives oldest first: its first page, and the last two if there are more. */
-  async #newest(path: string): Promise<any[]> {
-    const first = await this.#ask(`${path}&per_page=100`);
+  async newest(path: string): Promise<any[]> {
+    const first = await this.ask(`${path}&per_page=100`);
     const last = Number(/[?&]page=(\d+)[^>]*>\s*;\s*rel="last"/.exec(first.headers.get("link") ?? "")?.[1] ?? 1);
     const pages = [(await first.json()) as any[]];
-    for (const page of new Set([Math.max(last - 1, 1), last])) if (page > 1) pages.push((await (await this.#ask(`${path}&per_page=100&page=${page}`)).json()) as any[]);
+    for (const page of new Set([Math.max(last - 1, 1), last])) if (page > 1) pages.push((await (await this.ask(`${path}&per_page=100&page=${page}`)).json()) as any[]);
     return pages.flat();
   }
 
-  #diff = async (repo: string, pull: number) => clip(await (await this.#ask(`${repo}/pulls/${pull}`, "application/vnd.github.diff")).text(), 12_000);
+  #diff = async (repo: string, pull: number) => clip(await (await this.ask(`${repo}/pulls/${pull}`, "application/vnd.github.diff")).text(), 12_000);
 
   /**
    * What's new on open pull requests. A pull request's own time changes with every commit, comment and review, so
@@ -138,7 +144,7 @@ export class GitHub {
     const repo = `/repos/${t.repo}`;
     const items: Item[] = [];
     const pulls: Record<string, Followed> = {};
-    const me = await this.#whose();
+    const me = await this.whose();
     const changed: any[] = [];
     for (const p of open) {
       const head = String(p.head?.sha ?? "");
@@ -168,7 +174,7 @@ export class GitHub {
       const head = String(p.head?.sha ?? "");
       const since = new Date(was.at).toISOString();
       const [comments, inline, reviews] = await Promise.all([
-        this.#newest(`${repo}/issues/${p.number}/comments?since=${since}`), this.#newest(`${repo}/pulls/${p.number}/comments?since=${since}`), this.#newest(`${repo}/pulls/${p.number}/reviews?`),
+        this.newest(`${repo}/issues/${p.number}/comments?since=${since}`), this.newest(`${repo}/pulls/${p.number}/comments?since=${since}`), this.newest(`${repo}/pulls/${p.number}/reviews?`),
       ]);
       for (const c of comments) written(p, `c${c.id}`, c, c.created_at, "New comment");
       for (const c of inline) written(p, `l${c.id}`, c, c.created_at, `New comment in ${c.path}${c.line ? `, line ${c.line},` : ""}`);
@@ -193,7 +199,7 @@ export class GitHub {
     const items: Item[] = [];
     let now = 0;
     const list = async (path: string) => {
-      const response = await this.#ask(path);
+      const response = await this.ask(path);
       // The first answer's time, so that nothing falls between two questions.
       now ||= Date.parse(response.headers.get("date") ?? "") || Date.now();
       return (await response.json()) as any;
@@ -212,7 +218,7 @@ export class GitHub {
     if (t.events.includes("pulls") || follows) {
       // A new one is also one of the last that changed, so one list is enough for both.
       const all: any[] = await list(`${repo}/pulls?state=open&sort=${follows ? "updated" : "created"}&direction=desc&per_page=${follows ? 100 : 50}`);
-      const me = t.skipOwn ? await this.#whose() : null;
+      const me = t.skipOwn ? await this.whose() : null;
       const open = all.filter((p) => welcome(p) && (me === null || p.user?.id !== me));
       for (const p of t.events.includes("pulls") ? open : []) {
         items.push({
@@ -233,11 +239,11 @@ export class GitHub {
   }
 
   async #log(repo: string, run: number): Promise<string> {
-    const { jobs } = (await (await this.#ask(`${repo}/actions/runs/${run}/jobs?filter=latest&per_page=50`)).json()) as any;
+    const { jobs } = (await (await this.ask(`${repo}/actions/runs/${run}/jobs?filter=latest&per_page=50`)).json()) as any;
     const failed = (jobs as any[]).filter((j) => j.conclusion === "failure").slice(0, 3);
     const parts = await Promise.all(failed.map(async (j) => {
       const step = j.steps?.find((s: any) => s.conclusion === "failure")?.name;
-      const text = await this.#ask(`${repo}/actions/jobs/${j.id}/logs`).then((r) => r.text(), () => null);
+      const text = await this.ask(`${repo}/actions/jobs/${j.id}/logs`).then((r) => r.text(), () => null);
       const end = text?.trimEnd().split("\n").slice(-LOG_LINES).map((l) => l.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, "")).join("\n");
       return `Job "${j.name}"${step ? ` failed at the step "${step}"` : " failed"}.${end ? ` The end of its log:\n\n${end.slice(-8_000)}` : " Its log can't be read without a token that may read Actions."}`;
     }));

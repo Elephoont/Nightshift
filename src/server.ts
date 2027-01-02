@@ -16,6 +16,7 @@ import type { Controls } from "./control.ts";
 import { MODELS } from "./create.ts";
 import { chatChannel } from "./chat.ts";
 import { type Discord, discordServer, discordSettings, discordUser, parseUser } from "./discord.ts";
+import { friendsWork } from "./friends.ts";
 import type { GitHub } from "./github.ts";
 import { deleteIdea, rankIdea, saveIdea, setIdea } from "./ideas.ts";
 import type { Link } from "./link.ts";
@@ -400,7 +401,7 @@ export function createServer(d: ServerDeps): Hono {
   });
 
   // Ideas
-  app.get("/api/ideas", (c) => c.json({ ideas: d.db.ideas().map((i) => ({ ...i, work: i.status === "open" || i.status === "taken" ? d.runner.ideaWork(i) : null })) }));
+  app.get("/api/ideas", (c) => c.json({ ideas: d.db.ideas().map((i) => ({ ...i, work: i.status === "open" || i.status === "taken" ? d.runner.ideaWork(i) : null })), others: friendsWork(d.db, (...pull) => d.updater.handles(...pull)) }));
   app.post("/api/ideas/:id/start", async (c) => {
     const id = Number(c.req.param("id"));
     const run = d.runner.startIdea(id, (await body(c)).queue !== true);

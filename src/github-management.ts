@@ -292,7 +292,7 @@ interface Written {
 }
 
 /** Names and titles come from others. Nothing in them may look like a line of Nightshift's own. */
-const oneLine = (value: unknown, max = 300) => String(value ?? "unknown").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, max);
+export const oneLine = (value: unknown, max = 300) => String(value ?? "unknown").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, max);
 
 const SHOWN_FILES = 100;
 /** GitHub lists no more commits of a pull request than this. */

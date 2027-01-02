@@ -281,6 +281,17 @@ The **Ideas** page is a board of things that a routine could do some day. Add on
   - **If a run with a small task fails or hits one of its own limits,** the next try counts as medium. The board shows that next to your rating, which stays as you wrote it. Rate the idea again to undo it. An agent can also say that a task turned out harder, unless you rated it yourself. A run that's at work never changes provider for this.
 - **A finished idea** says what was done and links to the run that did it. If you don't agree, press **Open again**.
 
+### What others are working on
+
+On [the main Nightshift](#what-this-nightshift-is-for), with **Allow routines to manage GitHub repositories** turned on, the board also shows what others are doing in the main repository: their open pull requests, drafts too, and their open issues whose title begins with `Working on:`. What comes from the token's own account or a bot is left out. What someone only says in a comment isn't seen.
+
+- **Nightshift reads it itself** every 15 minutes, so no routine needs access to GitHub for it. If GitHub can't be reached, the last list stays, with the time it's from.
+- **Routines get the list with the board,** and again when they take an idea. They're told not to start the same thing. They judge that themselves, so nothing is blocked.
+- **Titles are written by strangers.** Each one is cut to a single short line and marked as information for the routine. Nothing else they wrote is passed on. The list has at most 20 pull requests and 20 issues, and 5 of each from one account.
+- **Waits for you** is on a pull request that has waited for an answer for over 24 hours. Your inbox says so too, once for each commit.
+  - **It waits** from the first commit or comment of its author that came after the last comment or review from your GitHub account. If you've never answered, it waits from when it was opened.
+  - **These don't count as waiting:** a draft, one that waits for its author, and one that's in line or in the source already.
+
 ## Claude apps
 
 The Claude desktop app and Claude Code on this PC can control Nightshift too. Turn on **Let Claude on this PC control Nightshift** under **Settings**, open the folder it shows, and set up the app you use:
@@ -413,7 +424,7 @@ This is for a friend who adds something to Nightshift and sends it to the main r
 
 1. It answers reviews on your open pull requests. Only if there are none does it start something new, one feature at a time.
 2. It takes an idea about Nightshift from your ideas board, an open issue, or something small of its own. It skips what someone else says they're working on.
-3. It says on GitHub what it takes on, in a comment on the issue or in a new issue called `Working on: ...`. Do the same if you build something by hand, so that nobody else builds it too.
+3. It says on GitHub what it takes on, in a comment on the issue or in a new issue called `Working on: ...`. Do the same if you build something by hand, so that nobody else builds it too. The main Nightshift only sees issues with that title and pull requests, not comments.
 4. It builds it with a test on a branch from the newest main, and runs the type check and all tests.
 5. It pushes the branch to your fork and opens the pull request, or updates the one there is.
 
@@ -484,7 +495,8 @@ You can say yes at any time, also while a routine is building something. The pul
 - **These wait for it:** runs that haven't begun and may change the source without asking you, or may update Nightshift. The Runs page says so. All other routines run as usual, and so do your conversations.
 - **If what goes first waits for hours itself,** such as for a usage limit, other routines go on meanwhile.
 - **Everything is checked again at its turn.** If the pull request was closed or has new commits, or the routine may no longer manage the repository, it isn't taken in, and the inbox says why.
-- **It waits 3 days at most.** If GitHub can't be reached, it's tried again every 10 minutes.
+- **If main has moved on** and the source folder isn't [level with it](#bring-the-source-folder-level-with-main) yet, the pull request stays in line and is tried again every 10 minutes. Other routines go on meanwhile. If both move on while it's being tested, it starts over, and its tests begin 3 times at most.
+- **It waits 3 days at most.** If GitHub can't be reached, it's tried again every 10 minutes too.
 - **A restart or an update doesn't lose it.** Your yes is kept, but never the token.
 
 **Settings**, **Updates** lists what waits and for what. **Take out** there takes back your yes, until its tests begin.

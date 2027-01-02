@@ -14,7 +14,7 @@ import { type Runner, usesCopy } from "./runner.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
 import { ValidationError } from "./store/validate.ts";
-import { PullConflict, type PullToTake } from "./take-in.ts";
+import { NotLevel, PullConflict, type PullToTake } from "./take-in.ts";
 import type { Routine, Run } from "./types.ts";
 import type { Updater } from "./updates.ts";
 
@@ -22,9 +22,9 @@ const LINE = "pullLine";
 /** So that one that can't get its turn doesn't wait for ever. */
 const DAYS = 3;
 const LONGEST = DAYS * 86_400_000;
-/** When GitHub couldn't be reached. */
+/** When GitHub couldn't be reached, or the source folder isn't level with main. */
 const RETRY = 10 * 60_000;
-/** How often its tests begin again after Nightshift was closed during them. */
+/** How often its tests begin again after they were cut off, because Nightshift was closed or main moved on. */
 const CUT_OFF = 3;
 
 /** Who asked for it. The routine's access to GitHub is used, so it's gone when that is. */
@@ -93,8 +93,8 @@ export class PullLine {
   #turnOf: PullToTake | null = null;
   /** Commits that the user is being asked about. */
   readonly #asking = new Set<string>();
-  /** After GitHub couldn't be reached. */
-  #retry: { pull: PullToTake; at: number } | null = null;
+  /** After something that passes by itself, and why. */
+  #retry: { pull: PullToTake; at: number; why: string } | null = null;
   #timer?: NodeJS.Timeout;
 
   constructor(deps: LineDeps) {
@@ -145,7 +145,7 @@ export class PullLine {
     }
     if (updater.fixComing) return { why: "a failed update is fixed first", asleep: false };
     if (asleep) return asleep;
-    if (first && this.#retry && isSame(this.#retry.pull, first.pull) && this.#retry.at > now) return { why: "GitHub couldn't be reached, so it's tried again in a few minutes", asleep: true };
+    if (first && this.#retry && isSame(this.#retry.pull, first.pull) && this.#retry.at > now) return { why: this.#retry.why, asleep: true };
     return null;
   }
 
@@ -195,7 +195,7 @@ export class PullLine {
     this.#goOn();
   }
 
-  /** After a restart while it was being tested. False if its yes doesn't count any more. */
+  /** After its tests were cut off, by a restart or because main moved on. False if its yes doesn't count any more. */
   putBack({ asked, cutOff = 0, ...pull }: PullToTake & FromLine, by: Asked): boolean {
     if (asked === undefined || cutOff + 1 >= CUT_OFF) return false;
     const entry: Entry = { pull, by, at: asked, cutOff: cutOff + 1 };
@@ -236,7 +236,13 @@ export class PullLine {
     if (older < 0) all.push(entry);
     else all[older] = entry;
     this.#save(all);
-    if (!this.#turnOf && isSame(all[0].pull, entry.pull) && !this.#blocker()) return this.#turn(entry, () => this.#begin(entry, entry.pull, token, tell));
+    if (!this.#turnOf && isSame(all[0].pull, entry.pull) && !this.#blocker()) {
+      try {
+        return await this.#turn(entry, () => this.#begin(entry, entry.pull, token, tell));
+      } catch (e) {
+        if (!(e instanceof NotLevel) || !this.#has(entry)) throw e; // main moved on while the user was asked, so it waits
+      }
+    }
     const { state } = this.list().find((e) => e.number === entry.pull.number)!;
     db.addEvent(entry.by.runId, "note", `Put ${named(entry.pull)} in line for the source`, `${entry.pull.sha}\n\n${state}`);
     this.#goOn();
@@ -261,7 +267,9 @@ export class PullLine {
     } catch (e) {
       const { message } = e as Error;
       if (this.#closed || !this.#has(entry)) throw e; // it's still there after a restart, or the user took it out
-      if (e instanceof GitHubError && (e.status === 0 || e.status === 429 || e.status >= 500)) this.#retry = { pull: entry.pull, at: Date.now() + RETRY };
+      const passes = e instanceof NotLevel ? "the source folder isn't level with main on GitHub, so it's tried again every 10 minutes"
+        : e instanceof GitHubError && (e.status === 0 || e.status === 429 || e.status >= 500) ? "GitHub couldn't be reached, so it's tried again in a few minutes" : null;
+      if (passes) this.#retry = { pull: entry.pull, at: Date.now() + RETRY, why: passes };
       else this.#drop(entry, message);
       throw e;
     } finally {
