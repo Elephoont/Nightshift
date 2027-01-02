@@ -4,7 +4,7 @@ Versions here are versions of the source. Being listed doesn't mean that a versi
 
 ## 1.18.61
 
-Source only for now. Its full preinstall tests and installation aren't confirmed yet. It includes the changes listed under 1.18.60, which was never installed.
+It includes the changes listed under 1.18.60, which was never installed.
 
 Known problem: if a routine may use the browser, its tools `list_files` and `search_files` fail with an error. Versions since at least 1.18.59 have this too.
 
