@@ -82,6 +82,8 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
     for (const [to, column, isLong] of [["chat/app-2", ".talk", false], ["chat/app-1", ".talk", true], [`inbox/${longId}`, width > 1_500 ? ".detail" : ".reading", true]] as const) {
       await page.look(`location.hash = "#/${to}"`);
       await has(to, `location.hash === "#/${to}" && !!document.querySelector(${JSON.stringify(column)})?.querySelector(".md")`);
+      // It goes there right after it is shown, which takes a moment on a busy PC.
+      if (to === "chat/app-1") await has("the end of the chat", `(({ scrollHeight, clientHeight, scrollTop }) => scrollHeight - clientHeight > 500 && scrollTop > scrollHeight - clientHeight - 5)(document.querySelector(".talk"))`);
       const at = await page.look(`(() => { const c = document.querySelector(${JSON.stringify(column)}), r = c.getBoundingClientRect(), next = document.querySelector(".facts, .split.mail .beside"); return { page: document.documentElement.scrollHeight - innerHeight, more: c.scrollHeight - c.clientHeight, down: c.scrollTop, bar: c.offsetWidth - c.clientWidth, edge: Math.round(innerWidth > 1500 ? next.getBoundingClientRect().left - r.right : innerWidth - r.right), text: c.querySelector(".md").getBoundingClientRect().left }; })()`);
       assert.deepEqual([at.page, at.more > 500, at.edge], [0, isLong, 0], `${to} at ${width}: ${JSON.stringify(at)}`);
       assert.ok(at.bar >= 12, "there's room for the scrollbar, also when there is none");
