@@ -65,14 +65,17 @@ export function saveIdea(db: Db, routines: Routines, id: number | null, given: {
   return was.id;
 }
 
-/** Reassigns multiple ideas to one routine (or clears routineId to null), keeping order, ratings, and status. */
+/** Reassigns multiple open ideas to one routine (or clears routineId to null), keeping order and ratings. It's all of them or none. */
 export function assignIdeas(db: Db, routines: Routines, ids: unknown, routineId: unknown): number {
   if (!Array.isArray(ids) || !ids.length) throw new ValidationError(["Pick at least one idea to assign."]);
   const unique = [...new Set(ids)];
   if (!unique.every((id) => Number.isInteger(id) && (id as number) > 0)) throw new ValidationError(["Idea numbers must be whole numbers."]);
-  const target = typeof routineId === "string" && routineId ? routineId : null;
+  if (routineId !== undefined && routineId !== null && typeof routineId !== "string") throw new ValidationError(["The routine must be text, or null for any routine."]);
+  const target = routineId || null;
   if (target && !routines.load(target)) throw new ValidationError(["That routine doesn't exist any more."]);
   const ideas = (unique as number[]).map((id) => find(db, id));
+  const closed = ideas.find((idea) => idea.status !== "open");
+  if (closed) throw new ValidationError([`Idea ${closed.id} isn't open any more, so nothing was assigned.`]);
   db.transaction(() => {
     for (const idea of ideas) db.changeIdea(idea.id, idea.status, { routineId: target });
   });

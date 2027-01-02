@@ -41,10 +41,11 @@ export function inShort(rating: Rating, you: string): string {
   return `${rating.level} by ${by}${now === rating.level ? "" : `, but counts as ${now} now`}`;
 }
 
-/** The same with the reasons. */
+/** The same with the reasons, in one line. */
 export function inFull(rating: Rating, you: string): string {
-  const { why, raised } = rating;
-  return `${inShort(rating, you)}${why ? `. Why: ${why}` : ""}${raised && levelOf(rating) !== rating.level ? `${/[.!?]$/.test(why) ? "" : "."} Why it counts as harder: ${raised.why}` : ""}`;
+  const { raised } = rating;
+  const why = rating.why.replace(/\s+/g, " ");
+  return `${inShort(rating, you)}${why ? `. Why: ${why}` : ""}${raised && levelOf(rating) !== rating.level ? `${/[.!?]$/.test(why) ? "" : "."} Why it counts as harder: ${raised.why.replace(/\s+/g, " ")}` : ""}`;
 }
 
 /** Signs of work with a lot to keep in mind. One of them can be a passing remark, two are taken seriously. */

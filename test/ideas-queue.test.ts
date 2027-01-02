@@ -395,6 +395,31 @@ test("the board's buttons start, queue and move ideas", { skip: !browser && "nee
   board = await app.api("GET", "/ideas");
   assert.deepEqual(board.ideas.filter((i: any) => [a, b].includes(i.id)).map((i: any) => i.routineId), [worker, worker]);
   assert.equal(JSON.parse(board.ideas.find((i: any) => i.id === a).rating).why, "Line 1\nLine 2");
+  for (const routineId of [5, true, {}]) await assert.rejects(app.api("POST", "/ideas/assign", { ids: [a], routineId }), /must be text/);
+  const closed = (await app.api("POST", "/ideas", { title: "Closed", about: "", routineId: other })).id;
+  await app.api("POST", `/ideas/${closed}/status`, { status: "done" });
+  await assert.rejects(app.api("POST", "/ideas/assign", { ids: [a, closed], routineId: other }), /isn't open any more/);
+  board = await app.api("GET", "/ideas");
+  assert.deepEqual([a, closed].map((id) => board.ideas.find((i: any) => i.id === id).routineId), [worker, other], "it's all of them or none");
+
+  // The same from the page. What a filter hides doesn't stay ticked.
+  const click = (words: string) => page.look(`[...document.querySelectorAll("button")].find((b) => b.textContent === ${JSON.stringify(words)}).click()`);
+  const tick = (id: number) => page.look(`document.querySelector('[aria-label="Select idea ${id}"]').click()`);
+  const enter = (label: string, value: string, event: string) => page.look(`(() => { const e = document.querySelector('[aria-label="${label}"]'); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event("${event}", { bubbles: true })); })()`);
+  const selected = (n: number) => until(`${n} selected`, () => page.look(`[...document.querySelectorAll("span")].some((e) => e.textContent === "${n} selected")`));
+  await until("the new ideas", async () => /Bulk B/.test(await titles()));
+  await click("Bulk assign");
+  await selected(0);
+  await tick(a);
+  await selected(1);
+  await enter("Find an idea", "Bulk B", "input");
+  await selected(0);
+  await tick(b);
+  await selected(1);
+  await enter("Assign selected ideas to", other, "change");
+  await click("Assign");
+  await until("only the visible one to move", async () => (await app.api("GET", "/ideas")).ideas.find((i: any) => i.id === b).routineId === other);
+  assert.equal((await app.api("GET", "/ideas")).ideas.find((i: any) => i.id === a).routineId, worker);
   // Resetting default falls back to Ask Claude cleanly.
   assert.equal((await app.api("PUT", "/ideas/default-routine", { routineId: null })).defaultRoutine, null);
 });

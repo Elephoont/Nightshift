@@ -697,6 +697,12 @@ function Ideas({ state: { routines } }) {
   const shown = (b?.ideas ?? []).filter((i) => matches(find, i.title, i.about) && (!routine || i.routineId === routine) && (!level || (i.rating ? JSON.parse(i.rating).level : "none") === level));
   const openShown = shown.filter((i) => i.status === "open");
   const gone = (b?.ideas ?? []).filter((i) => i.status === "dropped").length;
+  // Only what you can see and is still open gets assigned.
+  const chosen = picked.filter((id) => openShown.some((i) => i.id === id));
+  const filter = (set) => (e) => {
+    set(e.target.value);
+    setPicked([]);
+  };
   const togglePick = (id) => setPicked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   const changeDefault = async (e) => {
     const routineId = e.target.value || null;
@@ -704,9 +710,9 @@ function Ideas({ state: { routines } }) {
     if (saved) toast(routineId ? `Unassigned ideas now go to ${approved.find((r) => r.id === routineId)?.name ?? "that routine"}.` : "Unassigned ideas now go to Ask Claude.");
   };
   const runBulkAssign = async () => {
-    if (!picked.length || assignBusy) return;
+    if (!chosen.length || assignBusy) return;
     setAssignBusy(true);
-    const done = await act("POST", "/ideas/assign", { ids: picked, routineId: assignTo || null });
+    const done = await act("POST", "/ideas/assign", { ids: chosen, routineId: assignTo || null });
     setAssignBusy(false);
     if (!done) return;
     toast(`Assigned ${done.count} ${done.count === 1 ? "idea" : "ideas"}.`);
@@ -720,17 +726,17 @@ function Ideas({ state: { routines } }) {
     ${adding && html`<${Modal} title="New idea" close=${() => setAdding(false)}><${IdeaForm} routines=${routines} defaultRoutine=${defaultRoutine} close=${() => setAdding(false)} /><//>`}
     ${b?.others && html`<${OthersWork} others=${b.others} />`}
     ${!b ? html`<${Missing} error=${error} />` : html`<div class="find">
-      <input type="search" aria-label="Find an idea" placeholder="Find an idea" value=${find} onInput=${(e) => setFind(e.target.value)} />
-      <select aria-label="Routine" value=${routine} onChange=${(e) => setRoutine(e.target.value)}><option value="">For any routine</option>${routines.map((r) => html`<option key=${r.id} value=${r.id}>Only for ${r.name}</option>`)}</select>
-      <select aria-label="Difficulty" value=${level} onChange=${(e) => setLevel(e.target.value)}><option value="">Any difficulty</option>${Object.entries(DIFFICULTIES).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}<option value="none">Not rated</option></select>
+      <input type="search" aria-label="Find an idea" placeholder="Find an idea" value=${find} onInput=${filter(setFind)} />
+      <select aria-label="Routine" value=${routine} onChange=${filter(setRoutine)}><option value="">For any routine</option>${routines.map((r) => html`<option key=${r.id} value=${r.id}>Only for ${r.name}</option>`)}</select>
+      <select aria-label="Difficulty" value=${level} onChange=${filter(setLevel)}><option value="">Any difficulty</option>${Object.entries(DIFFICULTIES).map(([id, name]) => html`<option key=${id} value=${id}>${name}</option>`)}<option value="none">Not rated</option></select>
       <select aria-label="Default for unassigned ideas" title="Where unassigned ideas go when started or queued" value=${defaultRoutine} onChange=${changeDefault}><option value="">Unassigned → Ask Claude</option>${defaultRoutine && !approved.some((r) => r.id === defaultRoutine) && html`<option value=${defaultRoutine}>Unassigned → A routine that's gone</option>`}${approved.map((r) => html`<option key=${r.id} value=${r.id}>Unassigned → ${r.name}</option>`)}</select>
       ${gone > 0 && html`<label class="small"><input type="checkbox" checked=${dropped} onChange=${(e) => setDropped(e.target.checked)} /> Show dropped (${gone})</label>`}</div>
     ${picking && html`<div class="card row" style=${{ marginBottom: "14px", flexWrap: "wrap", alignItems: "center" }}>
-      <span class="small"><b>${picked.length}</b> selected</span>
+      <span class="small"><b>${chosen.length}</b> selected</span>
       <button type="button" onClick=${() => setPicked(openShown.map((i) => i.id))}>Select all shown (${openShown.length})</button>
-      <button type="button" disabled=${!picked.length} onClick=${() => setPicked([])}>Clear</button>
+      <button type="button" disabled=${!chosen.length} onClick=${() => setPicked([])}>Clear</button>
       <select aria-label="Assign selected ideas to" style=${{ width: "auto", minWidth: "200px" }} value=${assignTo} onChange=${(e) => setAssignTo(e.target.value)}><option value="">Any routine it fits</option>${approved.map((r) => html`<option key=${r.id} value=${r.id}>${r.name}</option>`)}</select>
-      <button class="main" type="button" disabled=${!picked.length || assignBusy} onClick=${runBulkAssign}>Assign</button>
+      <button class="main" type="button" disabled=${!chosen.length || assignBusy} onClick=${runBulkAssign}>Assign</button>
     </div>`}
     <div class="board">${BOARD.filter(([status]) => status !== "dropped" || dropped).map(([status, title]) => {
       const ideas = shown.filter((i) => i.status === status);

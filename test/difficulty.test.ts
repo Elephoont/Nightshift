@@ -90,6 +90,7 @@ test("ratings are checked, only go up by themselves, and a guess is never small"
   assert.equal(raise(rated("large"), to("medium")), null);
   assert.equal(inShort(rated("small"), "the user"), 'small by "Planner"');
   assert.equal(inFull(rated("small", null, ""), "the user"), "small by the user");
+  assert.equal(inFull(rated("small", null, "One file.\n\nClear steps."), "the user"), "small by the user. Why: One file. Clear steps.", "line breaks would split a note");
 
   assert.equal(guess("Fix the typo in the title of the page"), null);
   assert.equal(guess("Small, one line, easy, trivial"), null, "words alone don't make it small");
