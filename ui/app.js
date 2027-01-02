@@ -229,7 +229,7 @@ function InboxItem({ item, exists, full, picked, provider = item.provider }) {
     setOpen(!open);
     if (!open && !item.readAt && !pending) act("POST", `/inbox/${item.id}/read`);
   };
-  useEffect(() => void (picked && !item.readAt && !pending && act("POST", `/inbox/${item.id}/read`)), [pending]);
+  useEffect(() => void (picked && !item.readAt && !pending && act("POST", `/inbox/${item.id}/read`)), [pending, picked]);
   const answer = async (allow, always = false) => {
     setBusy(true);
     await act("POST", `/inbox/${item.id}/answer`, { allow, always });

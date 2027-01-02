@@ -475,3 +475,37 @@ h2.section { margin: 2px 0 16px; font-size: 18px; }
 @media (prefers-reduced-motion: no-preference) {
   .line, #side a, button, .button { transition: background-color 0.12s, border-color 0.12s; }
 }
+
+/* Scrollbars: slim and rounded, without a track, and clearer when you point at them */
+:root { --thumb: color-mix(in srgb, var(--soft) 45%, transparent); --thumb-on: color-mix(in srgb, var(--soft) 80%, transparent); }
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { min-height: 40px; border: 3px solid transparent; border-radius: 6px; background: var(--thumb) content-box; }
+::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background-color: var(--thumb-on); }
+@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; } }
+
+/* Every item in a list is a card of its own, with room between them */
+.list section { display: grid; gap: 8px; }
+.list section h3 { margin: 18px 0 0; }
+.list .line { padding: 10px 12px; border-width: 1px 1px 1px 3px; border-style: solid; border-color: var(--line); border-radius: 8px; background: var(--panel); }
+.list .line.new { border-left-color: var(--accent); }
+.list .line.pending { border-left-color: var(--warn); }
+.list .line:hover { border-color: var(--soft); }
+.list .line.new:hover { border-left-color: var(--accent); }
+.list .line[aria-current] { border-color: var(--accent); background: linear-gradient(var(--accent-tint), var(--accent-tint)) var(--panel); }
+.beside .line + .line { margin-top: 6px; }
+
+/* Chats, the conversation and its details are panels of their own */
+.talk textarea, .talk .card { background: var(--bg); }
+@media (min-width: 961px) {
+  main { padding-bottom: 28px; }
+  .split.chats { grid-template-columns: 320px minmax(0, 1fr); gap: 16px; }
+  .chats > .list, .talk, .facts { border: 1px solid var(--line); border-radius: 10px; }
+  .chats > .list { height: calc(100vh - 56px); padding: 16px 8px 16px 16px; background: var(--sunk); }
+  .chats .detail { gap: 16px; }
+  .talk { flex: 1 1 0; display: flex; flex-direction: column; min-height: calc(100vh - 56px); padding: 20px 28px 0; background: var(--panel); }
+  .talk > * { width: 100%; max-width: 1040px; margin-left: auto; margin-right: auto; }
+  .talk > .turn ~ .ask { margin-top: auto; background: var(--panel); }
+  .facts { flex-basis: 280px; padding: 16px; background: var(--sunk); }
+}
+@media (min-width: 1500px) { .talk .md { max-width: 100ch; } }
