@@ -356,12 +356,12 @@ function Inbox({ state, id }) {
       ${page.length ? grouped(page, (i) => (by === "routine" ? i.routineName || "Nightshift" : dayName(i.at))).map(([name, items]) => html`<section key=${name}><h3>${name}</h3>${items.map(row)}</section>`) : html`<p class="soft">Nothing here.</p>`}
       ${pager}
     </div>
-    <div class="detail">
+    <div class="reading" key=${item?.id}><div class="detail">
       <a class="back narrow" href="#/inbox">Inbox</a>
       ${item ? html`<${InboxItem} key=${item.id} item=${item} full picked=${!!id} exists=${false} />` : html`<div class="empty"><p>${id ? "This isn't in your inbox any more." : "Pick something from the list to read it here."}</p></div>`}
       ${!state.runs.length && html`<${FirstSteps} state=${state} />`}
     </div>
-    ${item && html`<${InboxSide} key=${`beside ${item.id}`} item=${item} state=${state} />`}
+    ${item && html`<${InboxSide} key=${`beside ${item.id}`} item=${item} state=${state} />`}</div>
   </div>`;
 }
 
@@ -429,14 +429,20 @@ function Conversation({ id, state }) {
   const [c, error] = useData(`/chats/${id}`);
   const [details, setDetails] = useKept("chat details", "yes");
   const atEnd = useRef(true);
+  const talk = useRef(null);
+  // On a wide page the conversation scrolls by itself, and on a narrow one the whole page does.
+  const scroller = () => (talk.current && getComputedStyle(talk.current).overflowY === "auto" ? talk.current : document.documentElement);
   useEffect(() => {
-    const onScroll = () => (atEnd.current = innerHeight + scrollY > document.documentElement.scrollHeight - 200);
-    window.addEventListener("scroll", onScroll);
-    return () => window.removeEventListener("scroll", onScroll);
+    const onScroll = () => {
+      const s = scroller();
+      atEnd.current = s.clientHeight + s.scrollTop > s.scrollHeight - 200;
+    };
+    window.addEventListener("scroll", onScroll, true);
+    return () => window.removeEventListener("scroll", onScroll, true);
   }, []);
   // Follows what's new, unless you've scrolled up to read something.
   useEffect(() => {
-    if (c && atEnd.current) scrollTo(0, document.documentElement.scrollHeight);
+    if (c && atEnd.current) scroller().scrollTo(0, scroller().scrollHeight);
   }, [c]);
   useEffect(() => {
     if (!c?.unread) return;
@@ -447,7 +453,7 @@ function Conversation({ id, state }) {
   }, [c]);
   const back = html`<a class="back narrow" href="#/chat">All chats</a>`;
   if (!c) return html`<div class="talk">${back}<${Missing} error=${error} /></div>`;
-  return html`<div class="talk">${back}
+  return html`<div class="talk" ref=${talk}>${back}
       <div class="head"><h2>${c.title}</h2><button class="wide" aria-pressed=${details === "yes"} onClick=${() => setDetails(details === "yes" ? "no" : "yes")}>Details</button></div>
       ${c.turns.map((t) => html`<section class="turn" key=${t.id}><${Turn} t=${t} state=${state} /></section>`)}
       <${ChatBox} id=${id} busy=${c.turns.some(active)} />

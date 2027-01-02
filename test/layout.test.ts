@@ -15,13 +15,17 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   const db = new DatabaseSync(path.join(data, "nightshift.db"));
   db.exec("PRAGMA busy_timeout=5000");
   for (let i = 0; i < 120; i++) db.prepare("INSERT INTO runs (id, routineId, routineName, trigger, status, model, createdAt, provider, headline) VALUES (?, ?, ?, 'manual', ?, '', ?, 'claude', ?)").run(`run-${i}`, i % 2 ? "odd" : "even", i % 2 ? "Odd" : "Even", i % 3 ? "succeeded" : "failed", 1_000_000 + i, `Result ${i}`);
+  const long = "A sentence that is long enough to fill a part of the page.\n\n".repeat(80);
+  db.prepare("INSERT INTO inbox (kind, title, body, at, runId, routineId, routineName) VALUES ('report', 'A long report', ?, 1000, 'run-5', 'odd', 'Odd')").run(long);
   db.prepare("INSERT INTO inbox (kind, title, body, at, runId, routineId, routineName) VALUES ('report', 'A report', '## Start\n\nSome **words**.', ?, 'run-5', 'odd', 'Odd')").run(Date.now());
+  for (const [n, words] of [[1, long], [2, "Short."]] as const) db.prepare("INSERT INTO runs (id, routineId, routineName, trigger, status, model, createdAt, startedAt, endedAt, provider, thread, reply, summary) VALUES (?, 'ask-claude', 'Ask Claude', 'chat', 'succeeded', '', ?, ?, ?, 'claude', ?, 'Hello', ?)").run(`chat-${n}`, 1_000 + n, 1_000 + n, 2_000 + n, `app-${n}`, words);
+  const longId = Number(db.prepare("SELECT id FROM inbox WHERE title = 'A long report'").get()!.id);
   db.close();
 
   const first = await app.api("GET", "/runs");
-  assert.deepEqual([first.total, first.runs.length, first.runs[0].id], [120, 50, "run-119"]);
+  assert.deepEqual([first.total, first.runs.length, first.runs[0].id], [122, 50, "run-119"]);
   const last = await app.api("GET", "/runs?offset=100");
-  assert.deepEqual([last.runs.length, last.runs.at(-1).id], [20, "run-0"]);
+  assert.deepEqual([last.runs.length, last.runs.at(-1).id], [22, "chat-1"]);
   assert.equal((await app.api("GET", "/runs?routine=odd&kind=trouble")).total, 20);
   assert.equal((await app.api("GET", "/runs?from=1000010&to=1000020&provider=claude")).total, 10);
   assert.equal((await app.api("GET", "/runs?provider=codex")).total, 0);
@@ -50,7 +54,7 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
   assert.equal(await page.look(`document.querySelector(".line .preview").textContent`), "Start Some words.");
   assert.ok(await page.look(`(({ right }) => innerWidth - right < 80)(document.querySelector(".beside").getBoundingClientRect())`), "it goes up to the edge");
   assert.ok(!(await read()), "not read yet");
-  await page.look(`document.querySelector(".line").click()`);
+  await page.look(`[...document.querySelectorAll(".line")].find((l) => l.querySelector(".title").textContent === "A report").click()`);
   await until("it to be read", read);
 
   const bars = new Map<string, string[]>();
@@ -69,5 +73,30 @@ test("all runs can be filtered and paged through, and the pages fit wide and nar
     const title = bar.pop();
     assert.deepEqual(bar, want, where);
     assert.ok(title === "234" || title === "under another", `${where}: the title starts at ${title}`);
+  }
+
+  // A long message scrolls in its own column, with the scrollbar at that column's edge, and nothing else moves.
+  for (const width of [2_560, 1_280]) {
+    await page.size(width, 900);
+    const places: string[] = [];
+    for (const [to, column, isLong] of [["chat/app-2", ".talk", false], ["chat/app-1", ".talk", true], [`inbox/${longId}`, width > 1_500 ? ".detail" : ".reading", true]] as const) {
+      await page.look(`location.hash = "#/${to}"`);
+      await has(to, `location.hash === "#/${to}" && !!document.querySelector(${JSON.stringify(column)})?.querySelector(".md")`);
+      const at = await page.look(`(() => { const c = document.querySelector(${JSON.stringify(column)}), r = c.getBoundingClientRect(), next = document.querySelector(".facts, .split.mail .beside"); return { page: document.documentElement.scrollHeight - innerHeight, more: c.scrollHeight - c.clientHeight, down: c.scrollTop, bar: c.offsetWidth - c.clientWidth, edge: Math.round(innerWidth > 1500 ? next.getBoundingClientRect().left - r.right : innerWidth - r.right), text: c.querySelector(".md").getBoundingClientRect().left }; })()`);
+      assert.deepEqual([at.page, at.more > 500, at.edge], [0, isLong, 0], `${to} at ${width}: ${JSON.stringify(at)}`);
+      assert.ok(at.bar >= 12, "there's room for the scrollbar, also when there is none");
+      if (column === ".talk") places.push(String(at.text));
+      if (to === "chat/app-1") assert.ok(at.down > at.more - 5, "a chat opens at its end");
+      else assert.equal(at.down, 0, "a message opens at its start");
+    }
+    assert.equal(places[0], places[1], "a long conversation is where a short one is");
+    const widths = [];
+    for (const to of ["routines", "runs"]) {
+      await page.look(`location.hash = "#/${to}"`);
+      await has(to, `document.querySelector("main h1")?.textContent.toLowerCase() === "${to}" && !document.querySelector("main").textContent.includes("Loading...")`);
+      widths.push(await page.look(`[document.documentElement.scrollHeight > innerHeight, document.querySelector(".top").getBoundingClientRect().width]`));
+    }
+    assert.deepEqual([widths[0][0], widths[1][0]], [false, true]);
+    assert.equal(widths[0][1], widths[1][1], "a page that scrolls is as wide as one that doesn't");
   }
 });

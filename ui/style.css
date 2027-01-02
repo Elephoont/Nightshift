@@ -16,6 +16,7 @@
   --pad: 24px; /* between the window's edge and what's on a page, and under the bar */
   --gap: 16px; /* between cards, columns and rows of controls */
   --top: 64px; /* the bar at the top of every page */
+  --bar: 12px; /* a scrollbar */
   --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -37,6 +38,7 @@
   }
 }
 * { box-sizing: border-box; }
+html { scrollbar-gutter: stable; } /* so nothing moves when a page gets long enough to scroll */
 body {
   margin: 0;
   background: var(--bg);
@@ -322,7 +324,7 @@ legend + * { clear: both; }
 /* Lists beside what you pick from them */
 .split { display: grid; grid-template-columns: 400px minmax(0, 1fr); align-items: start; margin: 0 calc(-1 * var(--pad)) calc(-1 * var(--pad)); }
 .split.chats { grid-template-columns: 340px minmax(0, 1fr); }
-.split > .list, .facts { position: sticky; top: var(--top); height: calc(100vh - var(--top)); overflow-y: auto; padding: var(--gap) 12px var(--gap) var(--pad); background: var(--sunk); scrollbar-gutter: stable; }
+.split > .list, .facts { padding: var(--gap) 12px var(--gap) var(--pad); background: var(--sunk); }
 .split > .list { border-right: 1px solid var(--line); }
 .list .line { scroll-margin: 8px; }
 .split .head { margin-bottom: 14px; }
@@ -341,20 +343,18 @@ legend + * { clear: both; }
 .mail .detail > .card { margin: 0; padding: 0; border: 0; background: none; }
 .list .tabs, .list .find { margin-bottom: 12px; }
 .preview { display: none; }
-.beside { min-width: 0; grid-column: 2; padding: 0 var(--pad) var(--pad); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; align-items: start; }
+.reading { min-width: 0; }
+.beside { min-width: 0; padding: 0 var(--pad) var(--pad); display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; align-items: start; }
 .beside .card { margin: 0; }
 .beside h3 { margin: 14px 0 6px; }
 .beside .card > h3:first-child, .beside .head h3 { margin: 0; flex: 1; }
 .beside .head { margin-bottom: 8px; }
 .beside .reply { margin: 0; padding: 8px 0 0; border: 0; }
 .beside .line { margin: 0 -10px; }
-/* The list is as high as both, so what goes with a message comes right under it */
-.split.mail { grid-template-rows: auto 1fr; }
-.split.mail > .list { grid-row: 1 / span 2; }
 /* With room for three, each grows with the window, and the list shows how every message starts */
 @media (min-width: 1500px) {
   .split.mail { grid-template-columns: minmax(340px, 1fr) minmax(0, 2fr) minmax(340px, 0.85fr); }
-  .split.mail > .beside { grid-column: 3; grid-row: 1 / span 2; grid-template-columns: minmax(0, 1fr); align-content: start; position: sticky; top: var(--top); height: calc(100vh - var(--top)); overflow-y: auto; padding: var(--gap); border-left: 1px solid var(--line); background: var(--sunk); }
+  .split.mail .beside { grid-template-columns: minmax(0, 1fr); align-content: start; padding: var(--gap) calc(var(--gap) - var(--bar)) var(--gap) var(--gap); border-left: 1px solid var(--line); background: var(--sunk); }
   .mail .line > .preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; white-space: normal; margin-top: 2px; }
   .mail .detail .md { max-width: 100ch; font-size: 16px; line-height: 1.6; }
 }
@@ -464,10 +464,7 @@ h2.section { margin: 8px 0 var(--gap); }
 }
 @media (max-width: 960px) {
   .split, .split.chats, .with-nav { grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
-  .split > .list { position: static; }
-  .split.picked > .list, .split:not(.chats, .picked) > .detail, .split:not(.picked) > .beside { display: none; }
-  .beside { grid-column: 1; }
-  .split.mail > .list { grid-row: auto; }
+  .split.picked > .list, .split:not(.picked) > .reading { display: none; }
   .chats:not(.picked) > .detail { order: -1; }
   .back.narrow { display: inline-block; }
   .jump { position: static; }
@@ -493,7 +490,7 @@ h2.section { margin: 8px 0 var(--gap); }
 
 /* Scrollbars: slim and rounded, without a track, and clearer when you point at them */
 :root { --thumb: color-mix(in srgb, var(--soft) 45%, transparent); --thumb-on: color-mix(in srgb, var(--soft) 80%, transparent); }
-::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar { width: var(--bar); height: var(--bar); }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb { min-height: 40px; border: 3px solid transparent; border-radius: 6px; background: var(--thumb) content-box; }
 ::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background-color: var(--thumb-on); }
@@ -510,15 +507,27 @@ h2.section { margin: 8px 0 var(--gap); }
 .list .line[aria-current] { border-color: var(--accent); background: linear-gradient(var(--accent-tint), var(--accent-tint)) var(--panel); }
 .beside .line + .line { margin-top: 6px; }
 
-/* A conversation is as high as the window, so the box to write in is always at the bottom */
+/* Inbox and Chat are as high as the window. Each column scrolls by itself, with its scrollbar at its own edge, and the page doesn't. */
 @media (min-width: 961px) {
-  .talk { display: flex; flex-direction: column; min-height: calc(100vh - var(--top)); }
-  .talk > * { width: 100%; max-width: 1040px; margin-left: auto; margin-right: auto; }
+  html:has(.split) { overflow: hidden; scrollbar-gutter: auto; }
+  main:has(> .split) { display: flex; flex-direction: column; height: 100vh; padding-bottom: 0; }
+  main > .top:has(+ .split) { flex: none; padding-right: calc(var(--pad) + var(--bar)); } /* where its buttons are on pages that scroll */
+  .split { flex: 1; min-height: 0; margin-bottom: 0; grid-template-rows: minmax(0, 1fr); }
+  .split > .list, .reading, .talk, .facts { height: 100%; overflow-y: auto; scrollbar-gutter: stable; }
+  .mail .detail, .talk { padding-right: calc(var(--pad) - var(--bar)); }
+  .reading > .beside { padding-right: calc(var(--pad) - var(--bar)); }
+  .chats .detail { height: 100%; }
+  .talk { display: flex; flex-direction: column; }
+  .talk > * { flex-shrink: 0; width: 100%; max-width: 1040px; margin-left: auto; margin-right: auto; }
   .talk > .turn ~ .ask { margin-top: auto; }
 }
-@media (min-width: 1500px) { .talk .md { max-width: 100ch; } }
+@media (min-width: 1500px) {
+  .talk .md { max-width: 100ch; }
+  .reading { display: contents; }
+  .reading > * { height: 100%; overflow-y: auto; scrollbar-gutter: stable; }
+}
 @media (max-width: 960px) {
-  .split > .list { height: auto; padding: var(--gap) var(--pad); border: 0; background: none; }
+  .split > .list { padding: var(--gap) var(--pad); border: 0; background: none; }
   .beside { padding: 0 var(--pad) var(--pad); }
 }
 @media (max-width: 720px) {
