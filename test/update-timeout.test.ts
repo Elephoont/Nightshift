@@ -10,7 +10,7 @@ import { APP_ROOT } from "../src/config.ts";
 import { Runner } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
-import { stoppedTests, Updater } from "../src/updates.ts";
+import { stoppedTests, summarizeTests, Updater } from "../src/updates.ts";
 import { tempDir, tempPaths, until } from "./helpers.ts";
 
 test("what began and ended is written down while another file still hangs", { timeout: 60_000 }, async () => {
@@ -28,12 +28,27 @@ test("what began and ended is written down while another file still hangs", { ti
   const text = () => (fs.existsSync(progress) ? fs.readFileSync(progress, "utf8") : "");
   try {
     await until(() => `the others to end, with only:\n${text()}`, () => ["b-passes", "c-fails", "d-crashes"].every((n) => text().includes(`"what":"end","file":"test/${n}.test.ts"`)), 30_000);
+    const snapshot = summarizeTests(text(), ["a-hangs", "b-passes", "c-fails", "d-crashes"].map((name) => `test/${name}.test.ts`), Date.now());
+    assert.equal(snapshot.filesCompleted, 3);
+    assert.equal(snapshot.filesTotal, 4);
+    assert.ok(snapshot.results.some((row) => row.name === "fine too" && row.status === "pass"));
+    assert.ok(snapshot.results.some((row) => row.name === "the broken one" && row.status === "fail"));
     assert.match(text(), /"what":"begin","file":"test\/a-hangs\.test\.ts"/);
     assert.doesNotMatch(text(), /"what":"end","file":"test\/a-hangs/);
     assert.match(text(), /fail the broken one \(test\/c-fails\.test\.ts\)\\n  expected 1/);
   } finally {
     killTree(child);
   }
+});
+
+test("the test estimate needs two timed file completions and disappears when all files finish", () => {
+  const files = ["test/a.test.ts", "test/b.test.ts", "test/c.test.ts"];
+  const end = (file: string, at: number) => JSON.stringify({ what: "end", file, at });
+  const first = end(files[0], 2_000);
+  const second = end(files[1], 4_000);
+  assert.equal(summarizeTests(first, files, 0, 2_000).remainingMs, null);
+  assert.equal(summarizeTests([first, second, second, '{"what":'].join("\n"), files, 0, 4_500).remainingMs, 1_500);
+  assert.equal(summarizeTests([first, second, end(files[2], 5_000)].join("\n"), files, 0, 5_000).remainingMs, null);
 });
 
 test("the notice sorts the files by how far they got, and a line that was cut off doesn't matter", () => {
@@ -76,7 +91,16 @@ test("an update whose tests hang isn't installed, and the inbox and the repair n
   db.setSetting("paused", "yes"); // the repair stays queued
   const keeper = routines.create({ name: "Keeper", updates: "allow" }, "x").id;
   updater.start(updater.prepare().id, null);
+  await until("the passing result while tests are running", () => {
+    const progress = updater.progress();
+    return progress?.stage === "testing" && progress.tests?.completed === 1 && progress.tests.filesCompleted === 1;
+  }, 60_000);
   await until("it to give up", () => !updater.busy, 240_000);
+  const progress = updater.progress();
+  assert.equal(progress?.stage, "failed");
+  assert.equal(progress.tests?.completed, 1);
+  assert.equal(progress.tests?.remainingMs, null);
+  assert.match(db.setting("lastUpdateProgress") ?? "", /"stage":"failed"/);
   const [notice] = db.inbox();
   assert.deepEqual([notice.kind, notice.title], ["problem", "Nightshift 1.0.1 wasn't installed"]);
   const named = /Preinstall timed out after \d+ s: 1 of 2 test files were done\.\nNot done yet:\n {2}test\/b\.test\.ts, at it for \d+ s/;

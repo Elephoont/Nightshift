@@ -471,6 +471,7 @@ export function createServer(d: ServerDeps): Hono {
 
   // New versions of Nightshift
   app.get("/api/update", (c) => c.json(d.updater.look()));
+  app.get("/api/update/progress", (c) => c.json(d.updater.progress()));
   app.get("/api/update/:id", (c) => c.json({ files: d.updater.changes(c.req.param("id")) }));
   app.post("/api/update", (c) => {
     if (d.updater.busy) throw new ValidationError(["An update is being installed already."]);

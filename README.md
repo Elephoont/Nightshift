@@ -22,6 +22,8 @@ Routines only run while Nightshift is running. Once installed, it starts when yo
 
 From a command prompt, `nightshift.cmd --quit` stops it and `nightshift.cmd --console` runs it in that window, so you can see what it's doing.
 
+Settings → Updates shows the current installation stage and the results of preinstall tests as they finish. It shows elapsed time, the test total when known, and an estimate when enough timing information is available. The final result stays visible after the installation finishes.
+
 ### GitHub release updates
 
 An installed copy can update itself from the releases of a public GitHub repository. This is off until you turn it on:
@@ -281,7 +283,7 @@ You can send pictures to the agent, and it can show you some. This works in a ch
 
 ## Ideas
 
-The **Ideas** page is a board of things that a routine could do some day. Add one there, or say `idea` and what should be done to the bot on [Discord](#discord). A second line becomes the description.
+The **Ideas** page is a board of things that a routine could do some day. Add one there, or say `idea` and what should be done to the bot on [Discord](#discord). A second line becomes the description. In [Chat](#chat) or a conversation on [Discord](#discord), ask to change an idea’s title or description by its number.
 
 - **To have an idea done,** press one of these on its card. The card says which routine gets it: the one it's meant for, or else **Ask Claude**. That routine gets the idea as it's written at that moment, and no more access than it has.
   - **Start** does it now, like **Run now**. It's there when that routine is free.
@@ -723,7 +725,7 @@ The conversations are in `%USERPROFILE%\.claude\projects`, with those of Claude 
 
 ## Permissions
 
-You set every rule yourself, per routine. Each one answers **allow**, **ask me** or **refuse**, and an ask waits in your inbox.
+You set every rule yourself, per routine. Each one answers **allow**, **ask me** or **refuse**, and an ask waits in your inbox. Rule changes apply to subsequent tool actions in runs that are already in progress.
 
 | Rules for | How they combine |
 |---|---|

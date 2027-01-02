@@ -1381,7 +1381,76 @@ function WindowsSettings({ state }) {
     ${Array.isArray(found) && html`<div class="card found" role="status">${found.map((f) => html`<div><b>${f.name}</b> <span class="status ${f.ok ? "succeeded" : f.ok === null ? "" : "failed"}">${f.ok ? "Works" : f.ok === null ? "Not here" : "Doesn't work"}</span><div class="small soft">${f.text}</div></div>`)}</div>`}`;
 }
 
-const STAGES = { checking: "Running its tests. That can take a few minutes, and routines go on meanwhile.", waiting: "Tested. It's installed as soon as no routine is running.", installing: "Installing. Nightshift stops for a moment, and this page comes back by itself." };
+const INSTALL_STAGES = {
+  preparing: "Preparing files and installing packages",
+  testing: "Running preinstall tests",
+  verifying: "Preparing the tested version for installation",
+  waiting: "Waiting for routines to finish",
+  installing: "Installing and restarting Nightshift",
+  succeeded: "Installed",
+  failed: "Installation did not finish",
+};
+const TEST_OUTCOMES = { pass: "Passed", fail: "Failed", skip: "Skipped", todo: "Todo" };
+
+function UpdateProgress({ updating }) {
+  const [progress, setProgress] = useState(null);
+  const wake = useRef(null);
+  useEffect(() => {
+    let live = true;
+    let timer;
+    let active = false;
+    let wakeRequested = false;
+    // Keep the last known cadence and progress if the installer briefly disconnects.
+    const refresh = async () => {
+      timer = undefined;
+      wakeRequested = false;
+      try {
+        const next = await api("GET", "/update/progress");
+        active = !!next && next.stage !== "succeeded" && next.stage !== "failed";
+        if (live) setProgress(next);
+      } catch {}
+      if (live) timer = setTimeout(refresh, active || wakeRequested ? 1000 : 10000);
+    };
+    wake.current = () => {
+      if (timer === undefined) {
+        wakeRequested = true;
+        return;
+      }
+      clearTimeout(timer);
+      refresh();
+    };
+    refresh();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      wake.current = null;
+    };
+  }, []);
+  // The install button and server change notifications wake the idle poll.
+  useEffect(() => {
+    if (updating) wake.current?.();
+  }, [updating]);
+  if (!progress) return null;
+  const { version, stage, elapsedMs, tests, detail } = progress;
+  const duration = (ms) => took({ startedAt: 1, endedAt: ms + 1 });
+  return html`<div class="card">
+    <div role="status">
+      <div class="title">Nightshift ${version} · ${INSTALL_STAGES[stage]}</div>
+      ${detail && html`<div class="small">${detail}</div>`}
+      <div class="small soft">
+        ${elapsedMs !== null && `${duration(elapsedMs)} elapsed`}
+        ${tests?.remainingMs != null && ` · About ${duration(tests.remainingMs)} of testing remaining`}
+      </div>
+      ${tests && html`<div class="small">${tests.completed} test cases completed · ${tests.filesCompleted} of ${tests.filesTotal} test files finished</div>`}
+    </div>
+    ${tests?.results.length > 0 && html`<details class="small" open>
+      <summary>${tests.completed > tests.results.length ? `Latest ${tests.results.length} preinstall results` : "Preinstall results"}</summary>
+      <ol start=${tests.completed - tests.results.length + 1} style=${{ maxHeight: "16rem", overflowY: "auto", overflowWrap: "anywhere" }}>
+        ${tests.results.map(({ name, status }, i) => html`<li key=${tests.completed - tests.results.length + i}>${TEST_OUTCOMES[status]} · ${name}</li>`)}
+      </ol>
+    </details>`}
+  </div>`;
+}
 
 function UpdateSettings({ version, handoff, routines }) {
   const from = routines.find((r) => r.id === handoff.from);
@@ -1402,10 +1471,11 @@ function UpdateSettings({ version, handoff, routines }) {
   return html`<h2>Updates</h2>
     <div class="card item"><div>
         <div class="title">${u.stage ? "Updating" : u.problem ? "Can't update from here" : u.older ? "The source folder is older" : n ? `Version ${u.version} is ready to install` : "Up to date"}</div>
-        <div class="small soft">${u.taking ? `Taking in pull request #${u.taking.number} by ${u.taking.author}. ` : ""}${u.stage ? STAGES[u.stage] : (u.problem ?? (u.older ? `You have ${version}, and the source folder has ${u.version}. Installing that would undo an update. Merge the newest version into the source folder before you install from it again.` : n ? `You have ${version}. ${n} file${n === 1 ? " is" : "s are"} different in the source folder.` : `Version ${version}, the same as in the source folder.`))}</div>
+        <div class="small soft">${u.taking ? `Taking in pull request #${u.taking.number} by ${u.taking.author}. ` : ""}${u.stage ? "" : (u.problem ?? (u.older ? `You have ${version}, and the source folder has ${u.version}. Installing that would undo an update. Merge the newest version into the source folder before you install from it again.` : n ? `You have ${version}. ${n} file${n === 1 ? " is" : "s are"} different in the source folder.` : `Version ${version}, the same as in the source folder.`))}</div>
         ${n > 0 && !u.stage && html`<details class="small"><summary>Which files</summary>${u.files.map((f) => html`<div><code>${f}</code></div>`)}</details>`}
       </div>
       ${n > 0 && !u.stage && html`<button class=${u.older ? "" : "main"} disabled=${busy} onClick=${install}>${busy ? "Starting..." : u.older ? "Install older version" : "Install"}</button>`}</div>
+    <${UpdateProgress} updating=${u.stage || busy} />
     <${ReleaseCheck} releases=${u.releases} version=${version} busy=${!!u.stage} />
     ${u.own && (u.own.length
       ? html`<details class="small"><summary>This version has changes of your own in ${u.own.length} file${u.own.length === 1 ? "" : "s"}, merged with the release</summary>${u.own.map((f) => html`<div><code>${f}</code></div>`)}</details>`

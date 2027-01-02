@@ -63,6 +63,16 @@ export type UpdateStage = "checking" | "waiting" | "installing";
 export type AskedBy = { runId: string; routineId: string } | null;
 export type UpdateFile = Pick<FileChange, "path" | "kind" | "diff">;
 
+type TestOutcome = "pass" | "fail" | "skip" | "todo";
+
+interface TestProgress {
+  completed: number;
+  filesCompleted: number;
+  filesTotal: number;
+  remainingMs: number | null;
+  results: { name: string; status: TestOutcome }[];
+}
+
 interface Job {
   id: string;
   version: string;
@@ -76,6 +86,8 @@ interface Job {
   ready?: boolean;
   testsPassed?: boolean;
   testEvidence?: string;
+  beganAt?: number;
+  preinstall?: TestProgress;
   sourceDigest?: string;
   assetDigest?: string;
   stagedSmoke?: Smoke;
@@ -107,7 +119,7 @@ interface HeldRelease {
 }
 
 /** What only counts for one copy, if the source changed and a new one has to be tested. */
-const OF_ONE_COPY = ["ready", "testsPassed", "testEvidence", "sourceDigest", "assetDigest", "stagedSmoke", "smokeReason", "tracked"] as const;
+const OF_ONE_COPY = ["ready", "testsPassed", "testEvidence", "preinstall", "sourceDigest", "assetDigest", "stagedSmoke", "smokeReason", "tracked"] as const;
 /** How often a pull request is merged and tested, if the source keeps changing meanwhile. */
 const MERGES = 3;
 
@@ -241,6 +253,31 @@ const span = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1_000)} s` : `${M
 /** How many of each the notice of stopped tests names. */
 const NAMED = 10;
 
+/** Node only knows the number of cases once all files have run. Estimate using completed files. */
+export function summarizeTests(progress: string, files: readonly string[], began: number, now = Date.now()): TestProgress {
+  const pending = new Set(files);
+  const results: TestProgress["results"] = [];
+  let completed = 0;
+  let lastEnd = began;
+  for (const row of progress.split("\n")) {
+    try {
+      const { at, what, file, name, status } = JSON.parse(row);
+      if (what === "end" && pending.delete(file) && Number.isFinite(at)) lastEnd = Math.max(lastEnd, at);
+      if (what === "result" && typeof name === "string" && ["pass", "fail", "skip", "todo"].includes(status)) {
+        completed++;
+        results.push({ name: withoutSecrets(name).slice(0, 300), status });
+        if (results.length > 50) results.shift();
+      }
+    } catch {} // The reporter may still be writing the last line.
+  }
+  const filesCompleted = files.length - pending.size;
+  const sampledMs = lastEnd - began;
+  const remainingMs = pending.size && filesCompleted >= 2 && sampledMs >= 1_000
+    ? Math.max(1_000, sampledMs * (files.length / filesCompleted) - (now - began))
+    : null;
+  return { completed, filesCompleted, filesTotal: files.length, remainingMs, results };
+}
+
 /** Which test files weren't done when the tests were stopped after "took" ms, from what preinstall-progress.mjs wrote until then. */
 export function stoppedTests(progress: string, files: readonly string[], took: number, now = Date.now()): string {
   const begun = new Map<string, number>();
@@ -292,6 +329,7 @@ export class Updater {
   readonly #d: UpdaterDeps;
   readonly #app: string;
   #job: Job | null = null;
+  #liveTests: { file: string; files: string[]; began: number } | null = null;
   /** The pull request that's being fetched and merged, so there's no job yet. */
   #merging: PullToTake | null = null;
   /** The routine that's to fix a failed update, until its run is queued. */
@@ -544,6 +582,24 @@ export class Updater {
     }
   }
 
+  progress() {
+    const job = this.#job;
+    if (!job) {
+      // Keep the result through a successful restart and after a failed attempt.
+      return JSON.parse(this.#d.db.setting("lastUpdateProgress") || "null") as {
+        version: string; elapsedMs: number | null; tests: TestProgress | null;
+        stage: "succeeded" | "failed"; detail: string;
+      } | null;
+    }
+    const live = this.#liveTests;
+    return {
+      version: job.version,
+      stage: job.stage === "checking" ? live ? "testing" : job.preinstall ? "verifying" : "preparing" : job.stage,
+      elapsedMs: job.beganAt === undefined ? null : Math.max(0, Date.now() - job.beganAt),
+      tests: live ? summarizeTests(readFile(live.file), live.files, live.began) : job.preinstall ?? null,
+    };
+  }
+
   #isOlder(version: string): boolean {
     return newer(versionOf(this.#app), version) !== null;
   }
@@ -675,7 +731,7 @@ export class Updater {
     if (this.#merging && !takes) throw new ValidationError([`Pull request #${this.#merging.number} is being merged with the source right now. Wait until it's installed.`]);
     const folder = this.#at(id);
     if (!fs.existsSync(folder)) throw new ValidationError(["That update isn't there any more. Ask for it again."]);
-    const job: Job = { id, version: versionOf(folder), stage: "checking", by, app: path.basename(this.#app), release, takes, ...about };
+    const job: Job = { id, version: versionOf(folder), beganAt: Date.now(), stage: "checking", by, app: path.basename(this.#app), release, takes, ...about };
     // A routine's update can wait for your yes while a release gets installed.
     if (by && !takes) this.#notOlder(job.version);
     this.#job = job;
@@ -798,7 +854,11 @@ export class Updater {
         `--test-reporter=${reporter("preinstall-evidence.mjs")}`, `--test-reporter-destination=${evidence}`,
         `--test-reporter=${reporter("preinstall-progress.mjs")}`, `--test-reporter-destination=${progress}`, ...files];
       const began = Date.now();
-      const tests = await this.#run(path.join(folder, "runtime", "node", "node.exe"), args, folder, env, this.#d.testLimit);
+      this.#liveTests = { file: progress, files, began };
+      const tests = await this.#run(path.join(folder, "runtime", "node", "node.exe"), args, folder, env, this.#d.testLimit).finally(() => {
+        job.preinstall = { ...summarizeTests(readFile(progress), files, began), remainingMs: null };
+        this.#liveTests = null;
+      });
       if (tests.timedOut) {
         // Whatever evidence there is now is only a part, so it isn't kept and can't count as passed.
         const done = stoppedTests(readFile(progress), files, Date.now() - began);
@@ -1094,6 +1154,13 @@ export class Updater {
     const [first, ...output] = text.split("\n\n");
     const body = [first, next, output.length && `\`\`\`\n${output.join("\n\n").replaceAll("```", "'''")}\n\`\`\``].filter(Boolean).join("\n\n");
     db.addInbox(run || null, worked ? "update" : "problem", title, body);
+    db.setSetting("lastUpdateProgress", JSON.stringify({
+      version: job.version,
+      stage: worked ? "succeeded" : "failed",
+      elapsedMs: job.beganAt === undefined ? null : Math.max(0, Date.now() - job.beganAt),
+      tests: job.preinstall ?? null,
+      detail: first.slice(0, 2_000),
+    }));
     if (noted) db.addReply(noted, job.by ? "the update of Nightshift you asked for" : "an update of Nightshift that the user started", notice);
   }
 

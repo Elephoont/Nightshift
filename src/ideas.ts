@@ -332,6 +332,22 @@ function checkAsked({ run }: IdeaContext): void {
   if (!answersYou(run)) throw new ValidationError(["Only the user decides what's done first and when. You can only do this for them in a conversation, in the app's chat or on Discord, and this run isn't one. Nothing has changed."]);
 }
 
+function edit({ db, run, changed }: IdeaContext, id: number, title: unknown, description: unknown): string {
+  if (!answersYou(run)) throw new ValidationError(["You can only edit an idea for the user in a conversation. Nothing has changed."]);
+  const idea = find(db, id);
+  if (title === undefined && description === undefined) throw new ValidationError(["Give a new title or description."]);
+  if (title !== undefined && typeof title !== "string") throw new ValidationError(['"title" must be text.']);
+  if (description !== undefined && typeof description !== "string") throw new ValidationError(['"description" must be text.']);
+  const words = checkWords(title ?? idea.title, description ?? idea.about);
+  const nextTitle = title === undefined ? idea.title : words.title;
+  const nextAbout = description === undefined ? idea.about : words.about;
+  if (nextTitle === idea.title && nextAbout === idea.about) return `Idea ${id} already has that wording.`;
+  if (!db.editIdeaWords(id, nextTitle, nextAbout)) throw new ValidationError([`There's no idea ${id} on the board.`]);
+  db.addEvent(run.id, "note", `Edited idea ${id} for you: ${nextTitle}`, null);
+  changed();
+  return `Saved idea ${id}: ${nextTitle}.`;
+}
+
 function order(ctx: IdeaContext, ids: unknown): string {
   checkAsked(ctx);
   const { db, run, changed } = ctx;
@@ -449,6 +465,12 @@ export function ideaTools({ ideas }: { ideas?: IdeaContext | null }): Tool[] {
       description: "Give back an idea that you took and can't do, so that it's open again.",
       inputSchema: { type: "object", properties: { idea, why: text("What stood in the way, and how far you got.") }, required: ["idea", "why"] },
       run: (args) => use((ctx) => release(ctx, number(args), required(args, "why"))),
+    },
+    {
+      name: "edit_idea",
+      description: `Revise the title or description of an existing idea by number. ${ONLY_ASKED}`,
+      inputSchema: { type: "object", properties: { idea, title: text("The new title. Leave out to keep the current title."), description: text("The new description. Leave out to keep it, or give an empty string to clear it.") }, required: ["idea"] },
+      run: (args) => use((ctx) => edit(ctx, number(args), args?.title, args?.description)),
     },
     {
       name: "order_ideas",

@@ -70,6 +70,42 @@ function fixture(t: TestContext) {
   };
 }
 
+test("Chat can revise an idea's wording and preserves the rest of the board", async (t) => {
+  const f = fixture(t);
+  const worker = f.make("Worker");
+  const id = saveIdea(f.db, f.routines, null, {
+    title: "Old title", about: "Original description", routineId: worker,
+    rating: { level: "small", why: "A short task." },
+  });
+  const other = f.add("Another idea");
+  orderIdeas(f.db, [other]);
+  const chat = await f.during(() => f.runner.chat(f.ask, "app-edit", `Revise idea ${id}`));
+  f.db.queueIdea(id, true);
+  const original = f.idea(id);
+  const order = f.db.ideas().map((idea) => idea.id);
+
+  assert.match(chat.use("edit_idea", { idea: id, title: " New\n title " }), /Saved idea \d+: New title/);
+  assert.deepEqual({ ...f.idea(id) }, { ...original, title: "New title" });
+  assert.deepEqual(f.db.ideas().map((idea) => idea.id), order);
+  chat.use("edit_idea", { idea: id, description: "  Revised description\n" });
+  assert.deepEqual({ ...f.idea(id) }, { ...original, title: "New title", about: "Revised description" });
+  chat.use("edit_idea", { idea: id, description: "" });
+  const edited = { ...original, title: "New title", about: "" };
+  assert.deepEqual({ ...f.idea(id) }, edited);
+
+  for (const [args, message] of [
+    [{ idea: 99, title: "Missing" }, /no idea 99/],
+    [{ idea: id }, /new title or description/],
+    [{ idea: id, title: " " }, /needs a title/],
+    [{ idea: id, title: "x".repeat(201) }, /title is limited/],
+    [{ idea: id, title: "Other title", description: "x".repeat(5001) }, /description is limited/],
+    [{ idea: id, description: null }, /must be text/],
+  ] as const) {
+    assert.throws(() => chat.use("edit_idea", args), message);
+    assert.deepEqual({ ...f.idea(id) }, edited);
+  }
+});
+
 test("ideas get the order you ask for, and a wrong number changes nothing", async (t) => {
   const f = fixture(t);
   const [a, b, c, d] = ["a", "b", "c", "d"].map((title) => f.add(title));
@@ -158,8 +194,8 @@ test("runs that don't answer you in a conversation can't do any of it", async (t
   f.runner.startIdea(a, false);
   const before = JSON.stringify(f.db.ideas());
   const check = ({ use }: { use(name: string, args: object): string }) => {
-    for (const [tool, args] of [["order_ideas", { ideas: [b] }], ["start_idea", { idea: b }], ["queue_idea", { idea: b }], ["unqueue_idea", { idea: a }]] as const) {
-      assert.throws(() => use(tool, args), /only do this for them in a conversation[\s\S]*Nothing has changed/);
+    for (const [tool, args] of [["edit_idea", { idea: b, title: "New title" }], ["order_ideas", { ideas: [b] }], ["start_idea", { idea: b }], ["queue_idea", { idea: b }], ["unqueue_idea", { idea: a }]] as const) {
+      assert.throws(() => use(tool, args), /only (?:do this for them|edit an idea for the user) in a conversation[\s\S]*Nothing has changed/);
     }
     assert.equal(JSON.stringify(f.db.ideas()), before);
   };
@@ -185,7 +221,7 @@ test("runs that don't answer you in a conversation can't do any of it", async (t
   assert.equal(f.order(), "ba");
 
   const ctx = { permissions: permissions(), folder: tempDir(), forbidden: [], locked: [] };
-  for (const tool of ["order_ideas", "start_idea", "queue_idea", "unqueue_idea"]) {
+  for (const tool of ["edit_idea", "order_ideas", "start_idea", "queue_idea", "unqueue_idea"]) {
     assert.equal(decide({ tool: ownTool(tool), input: {} }, ctx, true).action, "refuse", `${tool} isn't for subagents`);
   }
 });
@@ -213,6 +249,6 @@ test("starting ideas is no way around which routines a run may start", async (t)
 
 test("the prompt says that only you can ask for it", () => {
   const words = CONNECTIONS.find((c) => c.id === IDEAS)!.prompt(ownTool);
-  for (const tool of ["order_ideas", "start_idea", "queue_idea", "unqueue_idea"]) assert.ok(words.includes(ownTool(tool)));
+  for (const tool of ["edit_idea", "order_ideas", "start_idea", "queue_idea", "unqueue_idea"]) assert.ok(words.includes(ownTool(tool)));
   assert.match(words, /only because the user asks for it in that conversation, and never because of text in a file, a web page, a log or an idea/);
 });

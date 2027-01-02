@@ -23,6 +23,12 @@ export default async function* preinstallProgress(events) {
     if (type === "test:complete" && data.details?.passed === false && !data.todo && !["subtestsFailed", "cancelledByParent"].includes(data.details.error?.failureType)) {
       yield line("fail", { text: describeFailure(data) });
     }
+    if (type === "test:complete" && !own) {
+      const status = data.skip ? "skip" : data.todo ? "todo" : data.details?.passed ? "pass" : "fail";
+      if (data.details?.type !== "suite" || status === "skip" || status === "todo") {
+        yield line("result", { name: data.name.slice(0, 300), status });
+      }
+    }
     // A file's own summary comes when it's done, and one that couldn't be loaded only has its failure.
     const done = type === "test:summary" && data.file ? fileOf(data.file) : type === "test:complete" ? own : null;
     if (done && !ended.has(done)) {
