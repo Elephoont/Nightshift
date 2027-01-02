@@ -376,8 +376,9 @@ function startAgy(request: AgyRequest, events: AgentEvents, tools: RunTools, par
   async function stop(): Promise<void> {
     stopping = true;
     ending.abort();
+    const theirs = crew.stop(); // first, for the same reason as in codex.ts
     if (child) killTree(child);
-    await Promise.all([closed, crew.stop()]);
+    await Promise.all([closed, theirs]);
   }
 
   return { finished: run(), stop, hands };

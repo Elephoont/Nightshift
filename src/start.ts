@@ -38,7 +38,7 @@ export function startTime(plan: Windows, wait: boolean, now = Date.now()): numbe
 }
 
 /** You started these yourself, so you're the one who wants what they do. */
-export const YOURS: Trigger[] = ["manual", "reply", "discord", "chat"];
+export const YOURS: Trigger[] = ["manual", "reply", "discord", "chat", "idea"];
 
 /**
  * The starts that count for that limit. One that you had Claude do for you, in a conversation or through a Claude

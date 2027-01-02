@@ -1,0 +1,50 @@
+# Ideas board
+
+## Requirements
+
+### Requirement: Start an idea once
+
+Nightshift SHALL start at most one run for each press of Start or Queue, and none while a run for that idea is active. Only the user's page can start or queue an idea. The run SHALL get the idea's current words, number and rating, and only the access its routine has.
+
+#### Scenario: Pressed twice
+
+- **WHEN** the user presses Start twice, or on two pages
+- **THEN** one run starts and both presses lead to it
+
+#### Scenario: The idea isn't open
+
+- **WHEN** an idea is suggested, taken, done or dropped
+- **THEN** nothing starts for it, and it isn't in the queue
+
+#### Scenario: Another agent wants it meanwhile
+
+- **WHEN** a run that the user started for an idea is active and another run tries to take the idea
+- **THEN** Nightshift refuses that
+
+### Requirement: Queue ideas for a busy routine
+
+Nightshift SHALL save queued ideas and start them once their routine is free, one at a time for each routine, in the board's order. They SHALL wait while everything is paused and while an update is being tested or installed.
+
+#### Scenario: Restart
+
+- **WHEN** Nightshift restarts with an idea in the queue
+- **THEN** the idea is still queued and starts once
+
+#### Scenario: The routine can't do it
+
+- **WHEN** the routine is deleted, turned off, paused after failures, not approved or doesn't see the board
+- **THEN** the idea stays queued and its card says why
+
+#### Scenario: An agent starts the same routine
+
+- **WHEN** an agent asks for a routine that the user queued an idea for
+- **THEN** it hears that the routine is already running or about to, and a run that was queued before keeps its place
+
+#### Scenario: The run didn't finish the idea
+
+- **WHEN** the run for an idea ends and the idea isn't done
+- **THEN** the card says how it ended and links to it, and it isn't started again by itself
+
+### Requirement: Keep the user's order
+
+Nightshift SHALL save an order of open ideas that only the user changes. New, approved and reopened ideas go to the end. Editing and rating don't move an idea, and one that's given back keeps its place. Agents and Discord SHALL see open ideas in that order.

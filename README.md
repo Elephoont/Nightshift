@@ -248,6 +248,12 @@ You can send pictures to the agent, and it can show you some. This works in a ch
 
 The **Ideas** page is a board of things that a routine could do some day. Add one there, or say `idea` and what should be done to the bot on [Discord](#discord). A second line becomes the description.
 
+- **To have an idea done,** press one of these on its card. The card says which routine gets it: the one it's meant for, or else **Ask Claude**. That routine gets the idea as it's written at that moment, and no more access than it has.
+  - **Start** does it now, like **Run now**. It's there when that routine is free.
+  - **Queue** starts it by itself once the routine is free and your plan has room. Queued ideas start one at a time for each routine, from the top of the board down. They wait while everything is paused or an update is being installed, and they survive a restart. **Take out of the queue** undoes it.
+  - **The card shows how far it is:** its place in the queue, what it waits for, the run that's at work, or how that run ended. If a run ends without finishing the idea, it isn't started again by itself. If the routine had taken the idea, press **Take it back** first to start it again.
+  - **An idea never gets two runs at once,** also if you press twice or have two pages open. What you queued goes before what another agent wants to start that routine for. A routine that doesn't see the board can't be started for an idea.
+- **The order is yours.** Move open ideas with **↑**, **↓** and **To the top**. New ones go to the end. Routines and `ideas` on Discord show them in that order too.
 - **Routines with the connection Ideas board** see it, and can take an open idea that fits their task when a run has room for it. They still only do what their rules allow. **Ask Claude** has the connection from the start. For other routines you turn it on.
 - **Only one routine can have an idea.** Once it's taken, others can't take it until it's given back, or you press **Take it back**. A routine that you delete lets go of its ideas. You can also mean an idea for one routine only.
 - **What routines suggest waits for your approval,** in your inbox and on the board. No routine can take it before that. A routine can have 5 suggestions waiting. You don't get a notification or a direct message for these unless you've chosen to get everything. Say `ideas` to the bot to see and approve them there.

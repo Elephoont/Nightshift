@@ -1,0 +1,6 @@
+- [x] Save the order, the queue and the started run on an idea, also in an older database.
+- [x] Start an idea, queue it, and start queued ones in order.
+- [x] Say on the card who does it, what it waits for and how its run ended.
+- [x] Move open ideas with buttons, and show that order to agents and on Discord.
+- [x] Make the tests that stop a subagent's command independent of how long stopping takes.
+- [ ] Verify the full preinstall and restart of 1.18.61.

@@ -89,6 +89,7 @@ textarea.mono, input.mono { font-family: var(--mono); font-size: 13px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
 .card.unread { border-left: 3px solid var(--accent); padding-left: 14px; }
 .card.approval { border-color: var(--warn); }
+.moves { display: flex; gap: 8px; margin-left: auto; }
 .item { display: flex; gap: 14px; align-items: flex-start; justify-content: space-between; }
 .item > :first-child { min-width: 0; flex: 1; }
 .title { font-weight: 600; overflow-wrap: anywhere; }

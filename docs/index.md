@@ -15,6 +15,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [Browser tools](../openspec/specs/browser-tools/spec.md) | OpenSpec: which runs get a browser, how the website rules hold for pages and what they load, which addresses stay closed, what's deleted afterwards, and who sees a screenshot |
 | [Pictures](../openspec/specs/pictures/spec.md) | OpenSpec: which pictures can go with a message, how long they're kept, how each model gets them or who's told if it can't, which files an agent may attach, and how pictures go through Discord both ways |
 | [Discord messages and presence](../openspec/specs/discord-presence/spec.md) | OpenSpec: when your inbox waits while you're at the PC, when you count as away, and what's sent anyway |
+| [Ideas board](../openspec/specs/ideas-board/spec.md) | OpenSpec: how an idea is started once, when queued ideas start or wait, and who sets the order |
 | [Pull request collaboration](../openspec/specs/pull-request-collaboration/spec.md) | OpenSpec: whose news on a pull request starts a routine, how what agents write there is marked and limited, and when a merge needs your yes |
 | [Update validation](../openspec/specs/update-validation/spec.md) | OpenSpec: what an update notice says about the preinstall tests and the release file's smoke test, how it tells a timeout from a failed test, and when a run that should fix a failed update is tried again or ends |
 | [Release publishing](../openspec/specs/release-publishing/spec.md) | OpenSpec: what has to be right before a tested version is published on GitHub, how an interrupted one goes on, and how updates from releases are turned on |
@@ -31,7 +32,7 @@ These files are in the source folder. The installer and the GitHub release bundl
 - [Runs that wait](../README.md#runs-that-wait)
 - [Pictures in chats and replies](../README.md#pictures)
 - [Discord, also with pictures or only while you're away](../README.md#discord)
-- [Ideas and how hard they are](../README.md#ideas)
+- [Ideas: start, queue, order and rate them](../README.md#ideas)
 - [Review pull requests from friends](../README.md#review-pull-requests-from-friends)
 - [Let a routine manage a GitHub repository](../README.md#let-a-routine-manage-a-repository)
 - [Publish a version of Nightshift](../README.md#publish-a-version-of-nightshift)

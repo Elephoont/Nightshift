@@ -1281,7 +1281,7 @@ export class Discord implements ServerAccess {
     const { db } = this.#d;
     const all = db.ideas();
     const now = [...all.filter((i) => i.status === "taken"), ...all.filter((i) => i.status === "open")];
-    const lines = now.slice(0, IDEAS_SHOWN).map((i) => `- **${i.id}** ${i.title.length > 100 ? `${i.title.slice(0, 97)}...` : i.title}${i.status === "taken" ? ` (${i.takenName} has it)` : ""}`);
+    const lines = now.slice(0, IDEAS_SHOWN).map((i) => `- **${i.id}** ${i.title.length > 100 ? `${i.title.slice(0, 97)}...` : i.title}${i.status === "taken" ? ` (${i.takenName} has it)` : i.queuedAt ? " (queued)" : ""}`);
     const waiting = db.inbox().filter((i) => i.kind === "idea" && i.answer === "pending");
     const text = [
       lines.length ? `On your board:\n${lines.join("\n")}${now.length > lines.length ? `\nAnd ${now.length - lines.length} more.` : ""}` : "There's nothing open on your board. Say **idea** and then what should be done to add something.",

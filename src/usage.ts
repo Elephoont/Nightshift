@@ -16,7 +16,7 @@ const LEAST_DAYS = 7;
 /** How many of its last runs tell what one usually takes. */
 const RUNS = 10;
 /** What starts runs without a plan, so only their pace says something. */
-const BY_HAND: Trigger[] = ["manual", "discord", "chat", "update", "agent"];
+const BY_HAND: Trigger[] = ["manual", "discord", "chat", "update", "agent", "idea"];
 const LOOSE: Trigger[] = [...BY_HAND, "files", "spare", "pc", "github", "web"];
 
 export const PERIODS = ["week", "month", "next-week", "next-month"] as const;

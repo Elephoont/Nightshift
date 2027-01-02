@@ -179,7 +179,7 @@ export type RunStatus =
 
 export const ACTIVE: readonly RunStatus[] = ["queued", "running", "waiting"];
 
-export type Trigger = "schedule" | "missed" | "manual" | "reply" | "after" | "files" | "spare" | "pc" | "github" | "web" | "discord" | "chat" | "update" | "agent";
+export type Trigger = "schedule" | "missed" | "manual" | "reply" | "after" | "files" | "spare" | "pc" | "github" | "web" | "discord" | "chat" | "update" | "agent" | "idea";
 
 /** Whether it ever starts by itself, as opposed to only when you start it. */
 export const hasTrigger = (r: Pick<Routine, "schedule" | "after" | "watch" | "spare" | "pc" | "github" | "web">): boolean => !!(r.schedule || r.after || r.watch || r.spare || r.pc || r.github || r.web);
@@ -215,7 +215,8 @@ export interface Run {
   reply: string | null;
   /**
    * After another routine: the run that finished. Started by files: their paths, one per line. Started by
-   * another routine's agent: its run, and its note from the second line on. Otherwise what happened, in words.
+   * another routine's agent: its run, and its note from the second line on. Started for an idea on your board: the idea, in words
+   * for the agent. Otherwise what happened, in words.
    */
   cause: string | null;
   /** The conversation it's a message in, if it is: a thread on Discord, or one on the Chat page (see APP_CHAT). */
@@ -344,6 +345,26 @@ export interface Idea {
   /** How hard it is, as JSON (see Rating). Null if nobody said. */
   rating: string | null;
   changedAt: number;
+  /** Its place in your order, lowest first. Null until it has been open. */
+  rank: number | null;
+  /** When you put it in the queue for its worker, or null if it isn't there. */
+  queuedAt: number | null;
+  /** The run that was last started for it from the board. */
+  startedRun: string | null;
+}
+
+/** Who would do an idea, and how far that is, for its card on the board. */
+export interface IdeaWork {
+  /** The routine it's for, or else the one that answers you. The id is null if that one is gone. */
+  worker: { id: string | null; name: string };
+  /** What pressing the main button does. Null if it can't be started as things are. */
+  can: "start" | "queue" | null;
+  /** Why it can't start this moment, in a sentence. */
+  why: string | null;
+  /** Its place among what's queued for the same worker, from 1. */
+  place: number | null;
+  /** The run that was last started for it, and why that one waits if it does. */
+  run: { id: string; status: RunStatus; wait: Wait | null } | null;
 }
 
 /** Something an agent asks you. You can always write an answer of your own. */

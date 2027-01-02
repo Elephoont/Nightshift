@@ -184,8 +184,9 @@ export const MISSING = "The Claude CLI isn't on this PC. Install Claude Code, th
 
 export function killTree(child: ChildProcess): void {
   if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-  if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
-  else child.kill("SIGKILL");
+  if (process.platform === "win32" && spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true }).status === 0) return;
+  // taskkill can fail on a busy PC. Then at least the program itself has to go.
+  child.kill("SIGKILL");
 }
 
 const clip = (text: string) => (text.length > 20_000 ? `${text.slice(0, 20_000)}\n[cut short]` : text);

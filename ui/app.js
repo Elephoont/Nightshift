@@ -54,7 +54,7 @@ const STATUS = {
   queued: "Waiting to start", running: "Running", waiting: "Needs your answer", succeeded: "Finished",
   failed: "Failed", stopped: "Stopped", limit: "Hit a limit", interrupted: "Cut off",
 };
-const TRIGGER = { schedule: "On schedule", missed: "Late, the PC was off", manual: "Started by you", reply: "Your reply", after: "After another routine", files: "Files changed", spare: "Plan left over", pc: "Something on this PC", github: "News on GitHub", web: "Another program", discord: "You, from Discord", chat: "You, in a chat", update: "To fix an update", agent: "Started by another routine" };
+const TRIGGER = { schedule: "On schedule", missed: "Late, the PC was off", manual: "Started by you", reply: "Your reply", after: "After another routine", files: "Files changed", spare: "Plan left over", pc: "Something on this PC", github: "News on GitHub", web: "Another program", discord: "You, from Discord", chat: "You, in a chat", update: "To fix an update", agent: "Started by another routine", idea: "From your queue of ideas" };
 const active = (run) => ["queued", "running", "waiting"].includes(run.status);
 
 function when(ms) {
@@ -449,19 +449,58 @@ function IdeaForm({ idea, routines, close }) {
   </form>`;
 }
 
-function IdeaCard({ idea, routines }) {
+/** The button that had the focus when an idea moved. Moving its card takes that away. */
+let moved = null;
+const moveId = (idea, where) => `move-${idea.id}-${where}`;
+
+/** Gives an open idea another place. */
+function Moves({ idea, first, last }) {
+  const move = async (where) => {
+    moved = [moveId(idea, where), moveId(idea, where === "down" ? "up" : "down")];
+    await act("POST", `/ideas/${idea.id}/move`, { where });
+  };
+  const button = (where, label, sign, off) => html`<button id=${moveId(idea, where)} aria-label=${`${label}: ${idea.title}`} title=${label} disabled=${off} onClick=${() => move(where)}>${sign}</button>`;
+  return html`<span class="moves">${button("up", "Move up", "↑", first)}${button("down", "Move down", "↓", last)}${button("top", "To the top", "To the top", first)}</span>`;
+}
+
+/** Who does an idea, and how far that is. */
+function IdeaWork({ idea: { status, queuedAt, work }, blind }) {
+  const { worker, why, place, run } = work;
+  const name = worker.id ? html`<a href="#/routines/${worker.id}">${worker.name}</a>` : worker.name;
+  const link = run && html`<a href="#/runs/${run.id}">See the run</a>`;
+  const because = !blind && why ? ` ${why}` : "";
+  if (run && active(run)) return status === "open" && html`<div class="small">${run.wait ? html`The run for it by ${name} ${waitWords(run.wait)}.` : html`${name} has started on it.`} ${link}</div>`;
+  if (status === "taken") return run && html`<div class="small">That run is over, and it didn't hand this in. To start it again, press Take it back first.</div>`;
+  return html`<div class="small">${queuedAt ? html`Queued for ${name}, ${place === 1 ? "next in line" : `number ${place} in line`}.${because || " It starts in a moment."}` : html`Goes to ${name}.${because}`}</div>
+    ${run && html`<div class="small">Its last run ended without finishing it (${STATUS[run.status].toLowerCase()}). ${link}</div>`}`;
+}
+
+function IdeaCard({ idea, routines, first, last }) {
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const work = async (job) => {
+  const { work } = idea;
+  const until = async (job) => {
     setBusy(true);
     await job;
     setBusy(false);
   };
-  const set = (status) => work(act("POST", `/ideas/${idea.id}/status`, { status }));
+  const set = (status) => until(act("POST", `/ideas/${idea.id}/status`, { status }));
   const button = (label, status, main) => html`<button class=${main ? "main" : ""} disabled=${busy} onClick=${() => set(status)}>${label}</button>`;
-  const remove = () => confirm(`Delete "${idea.title}"? You can't get it back.`) && work(act("DELETE", `/ideas/${idea.id}`));
+  const remove = () => confirm(`Delete "${idea.title}"? You can't get it back.`) && until(act("DELETE", `/ideas/${idea.id}`));
+  const start = async (queue) => {
+    const done = await act("POST", `/ideas/${idea.id}/start`, { queue });
+    if (!done) return;
+    toast(done.run ? (done.wait ? `Its run ${waitWords(done.wait)}.` : `${work.worker.name} has started on it.`) : `Queued. ${done.why ?? "It starts in a moment."}`);
+  };
+  const unqueue = async () => {
+    const done = await act("DELETE", `/ideas/${idea.id}/queue`);
+    if (done && !done.out) toast("It wasn't in the queue any more.");
+  };
   const target = routines.find((r) => r.id === idea.routineId);
-  const [label, tone] = IDEA[idea.status];
+  const open = idea.status === "open";
+  const doer = open && routines.find((r) => r.id === work.worker.id);
+  const blind = !!doer && !doer.problems.length && !seesBoard(doer);
+  const [label, tone] = open && active(work.run ?? {}) ? [STATUS[work.run.status], work.run.status === "running" ? "running" : "waiting"] : open && idea.queuedAt ? ["Queued", "waiting"] : IDEA[idea.status];
   const past = idea.status === "done" || idea.status === "dropped";
   if (editing) return html`<div class="card"><${IdeaForm} idea=${idea} routines=${routines} close=${() => setEditing(false)} /></div>`;
   return html`<div class="card ${idea.status === "suggested" ? "approval" : ""}">
@@ -469,27 +508,38 @@ function IdeaCard({ idea, routines }) {
       <div class="title">${idea.title}</div>
       <div class="small soft">${idea.byName ? html`Suggested by <a href="#/runs/${idea.byRun}">${idea.byName}</a>` : "Added by you"}, ${when(idea.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}${idea.routineId ? `. Only for ${target?.name ?? "a routine that's gone"}` : ""}</div>
       ${idea.runId && (idea.status === "taken" || idea.status === "done") && html`<div class="small">${idea.status === "done" ? "Done by" : "Taken by"} ${idea.takenName}. <a href="#/runs/${idea.runId}">See the run</a></div>`}
+      ${work && html`<${IdeaWork} idea=${idea} blind=${blind} />`}
       <${Difficulty} rating=${idea.rating} />
     </div><span class="status ${tone}">${label}</span></div>
     ${idea.about && html`<${Markdown} text=${idea.about} />`}
     ${idea.note && html`<h4>${idea.status === "done" ? "What it did" : "What the last routine that had it wrote"}</h4><${Markdown} text=${idea.note} />`}
-    ${idea.status === "open" && target && !seesBoard(target) && html`<div class="note">${target.name} doesn't see this board yet. Turn on <b>Ideas board</b> under <a href="#/routines/${target.id}/edit">its settings</a>.</div>`}
+    ${blind && html`<div class="note">${doer.name} doesn't see this board, so it can't start on this. Turn on <b>Ideas board</b> under <a href="#/routines/${doer.id}/edit">its settings</a>.</div>`}
     <div class="row" style=${{ marginTop: "12px" }}>
+      ${work?.can === "start" && html`<button class="main" disabled=${busy} title="Now, whatever is left of your plan" onClick=${() => until(start(false))}>Start</button>`}
+      ${work?.can && html`<button class=${work.can === "queue" ? "main" : ""} disabled=${busy} title="By itself, in the order of this board, once its routine is free and your plan has room" onClick=${() => until(start(true))}>Queue</button>`}
+      ${open && idea.queuedAt && html`<button disabled=${busy} onClick=${() => until(unqueue())}>Take out of the queue</button>`}
       ${idea.status === "suggested" && html`${button("Approve", "open", true)}${button("Turn down", "dropped")}`}
       ${idea.status === "taken" && button("Take it back", "open")}
       ${(idea.status === "open" || idea.status === "taken") && html`${button("Mark as done", "done")}${button("Drop", "dropped")}`}
       ${past && button("Open again", "open")}
       ${!past && html`<button onClick=${() => setEditing(true)}>Edit</button>`}
       ${past && html`<button class="danger" disabled=${busy} onClick=${remove}>Delete</button>`}
+      ${open && !(first && last) && html`<${Moves} idea=${idea} first=${first} last=${last} />`}
     </div>
   </div>`;
 }
 
 function Ideas({ state: { routines } }) {
   const [b, error] = useData("/ideas");
-  const cards = (ideas) => ideas.map((i) => html`<${IdeaCard} key=${i.id} idea=${i} routines=${routines} />`);
+  useEffect(() => {
+    const button = moved?.map((id) => document.getElementById(id)).find((e) => e && !e.disabled);
+    moved = null;
+    if (button && document.activeElement !== button) button.focus();
+  }, [b]);
+  const cards = (ideas) => ideas.map((i, n) => html`<${IdeaCard} key=${i.id} idea=${i} routines=${routines} first=${n === 0} last=${n === ideas.length - 1} />`);
   return html`<div class="head"><h1>Ideas</h1></div>
     <p class="soft">Things that a routine could do some day. A routine that sees this board can take an idea that fits its task, and no two can take the same one. What routines suggest waits for your approval first.</p>
+    <p class="soft"><b>Start</b> has an idea done now. <b>Queue</b> has it start by itself once its routine is free. Open ideas are in your order, and queued ones start in that order too.</p>
     ${!routines.some(seesBoard) && html`<div class="note">No routine sees this board yet. Edit a routine and turn on <b>Ideas board</b> to let it take ideas.</div>`}
     <${IdeaForm} routines=${routines} />
     ${!b ? html`<${Missing} error=${error} />` : BOARD.map(([status, title]) => {
@@ -972,6 +1022,7 @@ function RunView({ id, state }) {
     ${r.reply && html`<div class="card"><div class="small soft">You replied to <a href="#/runs/${r.continues}">an earlier run</a></div>${!isOnlyPictures(r.reply, sent) && html`<div style=${{ whiteSpace: "pre-wrap" }}>${r.reply}</div>`}<${Pictures} list=${sent} label="Pictures you sent" /></div>`}
     ${!r.reply && sent.length > 0 && html`<div class="card"><div class="small soft">Pictures you sent</div><${Pictures} list=${sent} label="Pictures you sent" /></div>`}
     ${r.cause && ["spare", "pc", "github", "web", "update", "discord", "chat"].includes(r.trigger) && html`<details class="small"><summary>What started it</summary><pre>${r.cause}</pre></details>`}
+    ${r.cause && ["manual", "idea"].includes(r.trigger) && html`<details class="small"><summary>The idea it was started for</summary><${Markdown} text=${r.cause} /></details>`}
     ${note.length > 0 && html`<details class="small" open><summary>The note it got</summary><${Markdown} text=${note.join("\n")} /></details>`}
     ${r.continuedBy && html`<p class="small">You replied to this. <a href="#/runs/${r.continuedBy.id}">${r.continuedBy.headline ?? "See what it did next"}</a></p>`}
     ${r.status === "waiting" && html`<div class="note">It's waiting for your answer in the <a href="#/inbox">inbox</a>.</div>`}
