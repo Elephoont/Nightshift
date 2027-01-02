@@ -33,13 +33,14 @@ export const providerSettings = (db: Db): ProviderSettings => {
   return { ...DEFAULTS, ...saved, order: normalizeOrder(saved.order) };
 };
 
-export function parseProviderSettings(r: Reader): ProviderSettings {
+/** Without an order in it, the result has none either, so the saved one can stay. */
+export function parseProviderSettings(r: Reader): Omit<ProviderSettings, "order"> & Partial<Pick<ProviderSettings, "order">> {
   r.known("provider", "codexModel", "order");
   const provider = r.oneOf("provider", PROVIDER_CHOICES, "claude");
   const codexModel = r.optional("codexModel");
   if (codexModel && (isClaudeModel(codexModel) || /^gemini-/i.test(codexModel))) r.fail("codexModel", "must be an OpenAI model");
   const rawOrder = r.list("order");
-  let order = [...DEFAULT_PROVIDER_ORDER];
+  let order: Provider[] | undefined;
   if (rawOrder.length) {
     const seen = new Set(rawOrder);
     if (rawOrder.length !== DEFAULT_PROVIDER_ORDER.length || !DEFAULT_PROVIDER_ORDER.every((p) => seen.has(p))) {
@@ -47,7 +48,7 @@ export function parseProviderSettings(r: Reader): ProviderSettings {
     } else order = [...rawOrder] as Provider[];
   }
   r.done();
-  return { provider, codexModel, order };
+  return { provider, codexModel, ...(order && { order }) };
 }
 
 const isClaudeModel = (model: string) => /^(claude|fable|opus|sonnet|haiku)/i.test(model);

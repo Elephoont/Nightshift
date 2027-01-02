@@ -1351,21 +1351,23 @@ function ClaudeAccount({ claude }) {
 /** For routines that don't pick a provider themselves. */
 function WhoWorks({ codex }) {
   const savedOrder = Array.isArray(codex.order) && codex.order.length === 4 ? codex.order : DEFAULT_ORDER;
+  const plans = savedOrder.filter((p) => p !== "gemini"); // the paid API always comes last
   const save = (change) => act("PUT", "/providers", { provider: codex.provider, codexModel: codex.codexModel, order: savedOrder, ...change });
   const move = (index, delta) => {
-    const next = [...savedOrder];
+    const next = [...plans];
     const target = index + delta;
     if (target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target], next[index]];
-    save({ order: next });
+    save({ order: [...next, "gemini"] });
   };
   return html`<h2>Who does the work</h2>
     <${Field} label="Provider" hint="Default for routines that don't pick one. Automatic balances task difficulty, quota, and your priority order below; each run's log explains who was chosen. Gemini API is only used as a paid fallback if enabled below."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
     <div class="field"><span>Priority order (Automatic)</span>
-      <div class="order-list">${savedOrder.map((p, i) => html`<div class="order-row" key=${p}>
+      <div class="order-list">${plans.map((p, i) => html`<div class="order-row" key=${p}>
         <span><span class="rank">${i + 1}.</span> <${ProviderLabel} provider=${p} /></span>
-        <span class="row"><button type="button" aria-label=${`Move ${providerInfo(p).name} up`} disabled=${i === 0} onClick=${() => move(i, -1)}>↑</button><button type="button" aria-label=${`Move ${providerInfo(p).name} down`} disabled=${i === savedOrder.length - 1} onClick=${() => move(i, 1)}>↓</button></span>
-      </div>`)}</div>
+        <span class="row"><button type="button" aria-label=${`Move ${providerInfo(p).name} up`} disabled=${i === 0} onClick=${() => move(i, -1)}>↑</button><button type="button" aria-label=${`Move ${providerInfo(p).name} down`} disabled=${i === plans.length - 1} onClick=${() => move(i, 1)}>↓</button></span>
+      </div>`)}
+        <div class="order-row"><span><span class="rank">${plans.length + 1}.</span> <${ProviderLabel} provider="gemini" /></span><span class="small soft">Always last</span></div></div>
       <small>Sets tie-breaking and fallback order while keeping task-difficulty and quota-sparing rules. Paid Gemini still requires opt-in below.</small>
     </div>`;
 }
@@ -1388,7 +1390,7 @@ function CodexAccount({ codex }) {
     return ok1 && ok2;
   }, () => setF(was));
   return html`<h2>Codex</h2>
-    <p class="small">Runs routines with OpenAI's Codex CLI on your own ChatGPT/OpenAI plan.</p>
+    <p class="small">Runs routines with OpenAI's Codex CLI on your own ChatGPT/OpenAI plan. What a routine reads then goes to OpenAI.</p>
     <div class="card item"><div>
         <div class="title">${!a.path ? "Codex CLI isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
@@ -1706,7 +1708,7 @@ function AntigravityAccount({ antigravity: s, chosen }) {
   }, () => setF(was));
   const signIn = async () => (await act("POST", "/antigravity/sign-in")) && toast("Sign in with Google in the browser that opened. This page notices when it's done.");
   return html`<h2>Antigravity</h2>
-    <p class="small">Runs routines with Google's Antigravity CLI on your own Google plan, without an API key.</p>
+    <p class="small">Runs routines with Google's Antigravity CLI on your own Google plan, without an API key. What a routine reads then goes to Google.</p>
     <div class="card item"><div>
         <div class="title">${!a.path ? "Antigravity CLI isn't on this PC" : a.signedIn ? "Signed in with Google" : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
@@ -1734,7 +1736,7 @@ function GeminiAccount({ g }) {
     return ok1 && ok2;
   }, () => setF(was));
   return html`<h2>Gemini</h2>
-    <p class="small">Runs routines through Google's paid Gemini API using your Google AI Studio key.</p>
+    <p class="small">Runs routines through Google's paid Gemini API using your Google AI Studio key. Google receives prompts, conversation history and tool results on these runs.</p>
     <${Token} label="Google AI Studio API key" path="/gemini/token" has=${g.has}
       hint="Use a key restricted to the Gemini API. Windows encrypts it for this account. Saving checks available models and turns off automatic fallback. Charges may apply." />
     ${g.has && html`<div style=${{ marginBottom: "14px" }}><button onClick=${() => act("POST", "/gemini/look")}>Look again</button></div>

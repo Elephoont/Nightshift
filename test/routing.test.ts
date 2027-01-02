@@ -594,8 +594,21 @@ test("provider priority order breaks ties and sets fallback while keeping diffic
   assert.equal(goToOther("claude", "signin", allBlocked, reading, ["codex", "antigravity", "claude", "gemini"])?.to, "codex");
 });
 
+test("a new install starts without limits to carry over, and Claude's later ones stay its own", async () => {
+  const { providerLimits, saveProviderLimits, splitLimits } = await import("../src/settings.ts");
+  const db = new Db(tempPaths().db);
+  try {
+    splitLimits(db);
+    saveProviderLimits(db, "claude", { runsAtOnce: 1, dailyTokens: 500_000 });
+    splitLimits(db);
+    assert.deepEqual(providerLimits(db, "gemini"), { runsAtOnce: 2, dailyTokens: 0 });
+  } finally {
+    db.close();
+  }
+});
+
 test("per-provider limits store and read independently while migrating Claude settings", async () => {
-  const { claudeSettings, parseProviderLimits, providerLimits, saveProviderLimits } = await import("../src/settings.ts");
+  const { claudeSettings, parseProviderLimits, providerLimits, saveProviderLimits, splitLimits } = await import("../src/settings.ts");
   const { Reader } = await import("../src/store/validate.ts");
   const { providerSettings, parseProviderSettings } = await import("../src/providers.ts");
   const paths = tempPaths();
@@ -603,11 +616,16 @@ test("per-provider limits store and read independently while migrating Claude se
   try {
     db.setSetting("claude", JSON.stringify({ model: "opus", runsAtOnce: 3, dailyTokens: 250_000 }));
     assert.deepEqual(providerLimits(db, "claude"), { runsAtOnce: 3, dailyTokens: 250_000 });
-    assert.deepEqual(providerLimits(db, "codex"), { runsAtOnce: 2, dailyTokens: 0 });
+    saveProviderLimits(db, "gemini", { runsAtOnce: 1, dailyTokens: 50_000 });
+    splitLimits(db);
+    for (const provider of ["codex", "antigravity"] as const) assert.deepEqual(providerLimits(db, provider), { runsAtOnce: 3, dailyTokens: 250_000 }, "the limits for all routines carry over");
+    assert.deepEqual(providerLimits(db, "gemini"), { runsAtOnce: 1, dailyTokens: 50_000 }, "but not over its own");
     saveProviderLimits(db, "codex", parseProviderLimits(new Reader({ runsAtOnce: 4, dailyTokens: 100_000 })));
     saveProviderLimits(db, "claude", { runsAtOnce: 1, dailyTokens: 500_000 });
     assert.deepEqual(providerLimits(db, "codex"), { runsAtOnce: 4, dailyTokens: 100_000 });
     assert.deepEqual(claudeSettings(db), { model: "opus", runsAtOnce: 1, dailyTokens: 500_000 });
+    splitLimits(db);
+    assert.deepEqual(providerLimits(db, "antigravity"), { runsAtOnce: 3, dailyTokens: 250_000 }, "only once");
     const now = Date.now();
     const r1 = db.addRun({ routineId: "a", routineName: "A", trigger: "manual", model: "x" });
     const r2 = db.addRun({ routineId: "b", routineName: "B", trigger: "manual", model: "y" });
@@ -619,6 +637,7 @@ test("per-provider limits store and read independently while migrating Claude se
     assert.deepEqual(providerSettings(db).order, ["claude", "codex", "antigravity", "gemini"]);
     assert.deepEqual(parseProviderSettings(new Reader({ provider: "auto", codexModel: null, order: ["codex", "claude", "antigravity", "gemini"] })).order, ["codex", "claude", "antigravity", "gemini"]);
     assert.throws(() => parseProviderSettings(new Reader({ provider: "auto", order: ["codex", "claude"] })), /all four providers/);
+    assert.ok(!("order" in parseProviderSettings(new Reader({ provider: "auto" }))), "so the saved one stays");
   } finally {
     db.close();
   }

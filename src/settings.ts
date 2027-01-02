@@ -42,6 +42,21 @@ export function saveProviderLimits(db: Db, provider: Provider, limits: ProviderL
   db.setSetting(`limits:${provider}`, JSON.stringify(limits));
 }
 
+/**
+ * The limits used to hold for all routines together. The first time each provider has its own, the others get a copy of
+ * what was saved, so nobody loses a limit without being told. It happens once, so a later change to Claude's stays Claude's.
+ */
+export function splitLimits(db: Db): void {
+  if (db.setting("limitsSplit")) return;
+  db.transaction(() => {
+    if (db.setting("claude")) {
+      const limits = providerLimits(db, "claude");
+      for (const provider of ["codex", "antigravity", "gemini"] as const) if (!db.setting(`limits:${provider}`)) saveProviderLimits(db, provider, limits);
+    }
+    db.setSetting("limitsSplit", "yes");
+  });
+}
+
 /** Where what's known about a plan is kept. */
 const PLAN: Record<Provider, string> = { claude: "plan", codex: "plan:codex", gemini: "plan:gemini", antigravity: "plan:antigravity" };
 

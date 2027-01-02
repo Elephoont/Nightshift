@@ -544,7 +544,7 @@ export function createServer(d: ServerDeps): Hono {
     return ok(c);
   });
   app.put("/api/providers", async (c) => {
-    d.db.setSetting("providers", JSON.stringify(parseProviderSettings(new Reader(await body(c)))));
+    d.db.setSetting("providers", JSON.stringify({ order: providerSettings(d.db).order, ...parseProviderSettings(new Reader(await body(c))) }));
     return ok(c);
   });
   app.post("/api/codex/look", async (c) => c.json(await d.codex.look()));
