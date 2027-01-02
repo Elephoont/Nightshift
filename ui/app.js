@@ -1392,25 +1392,44 @@ const INSTALL_STAGES = {
 };
 const TEST_OUTCOMES = { pass: "Passed", fail: "Failed", skip: "Skipped", todo: "Todo" };
 
-function UpdateProgress() {
+function UpdateProgress({ updating }) {
   const [progress, setProgress] = useState(null);
+  const wake = useRef(null);
   useEffect(() => {
     let live = true;
     let timer;
-    // Poll only this small endpoint, and let each request finish before starting the next.
+    let active = false;
+    let wakeRequested = false;
+    // Keep the last known cadence and progress if the installer briefly disconnects.
     const refresh = async () => {
+      timer = undefined;
+      wakeRequested = false;
       try {
         const next = await api("GET", "/update/progress");
+        active = !!next && next.stage !== "succeeded" && next.stage !== "failed";
         if (live) setProgress(next);
-      } catch {} // The server briefly disconnects while the installer restarts it.
-      if (live) timer = setTimeout(refresh, 1000);
+      } catch {}
+      if (live) timer = setTimeout(refresh, active || wakeRequested ? 1000 : 10000);
+    };
+    wake.current = () => {
+      if (timer === undefined) {
+        wakeRequested = true;
+        return;
+      }
+      clearTimeout(timer);
+      refresh();
     };
     refresh();
     return () => {
       live = false;
       clearTimeout(timer);
+      wake.current = null;
     };
   }, []);
+  // The install button and server change notifications wake the idle poll.
+  useEffect(() => {
+    if (updating) wake.current?.();
+  }, [updating]);
   if (!progress) return null;
   const { version, stage, elapsedMs, tests, detail } = progress;
   const duration = (ms) => took({ startedAt: 1, endedAt: ms + 1 });
@@ -1456,7 +1475,7 @@ function UpdateSettings({ version, handoff, routines }) {
         ${n > 0 && !u.stage && html`<details class="small"><summary>Which files</summary>${u.files.map((f) => html`<div><code>${f}</code></div>`)}</details>`}
       </div>
       ${n > 0 && !u.stage && html`<button class=${u.older ? "" : "main"} disabled=${busy} onClick=${install}>${busy ? "Starting..." : u.older ? "Install older version" : "Install"}</button>`}</div>
-    <${UpdateProgress} />
+    <${UpdateProgress} updating=${u.stage || busy} />
     <${ReleaseCheck} releases=${u.releases} version=${version} busy=${!!u.stage} />
     ${u.own && (u.own.length
       ? html`<details class="small"><summary>This version has changes of your own in ${u.own.length} file${u.own.length === 1 ? "" : "s"}, merged with the release</summary>${u.own.map((f) => html`<div><code>${f}</code></div>`)}</details>`

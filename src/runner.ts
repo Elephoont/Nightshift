@@ -1609,7 +1609,7 @@ export class Runner extends EventEmitter<{ change: [] }> {
       const addRule = (call: { tool: string; input: unknown }) => {
         try {
           // Start from what's saved now, in case you edited the rules while it waited.
-          const added = alwaysAllow(call, rules);
+          const added = currentPermissions() && alwaysAllow(call, rules);
           if (!added) return log("note", "Couldn't add a rule for that under the current permissions");
           routines.change(run.routineId, { permissions: moveRules(added.permissions, folder, real.folder) });
           log("note", `Added a rule: always allow ${added.label.replaceAll(folder, real.folder)}`);

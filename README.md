@@ -283,7 +283,7 @@ You can send pictures to the agent, and it can show you some. This works in a ch
 
 ## Ideas
 
-The **Ideas** page is a board of things that a routine could do some day. Add one there, or say `idea` and what should be done to the bot on [Discord](#discord). A second line becomes the description. In [Chat](#chat), ask to change an idea’s title or description by its number.
+The **Ideas** page is a board of things that a routine could do some day. Add one there, or say `idea` and what should be done to the bot on [Discord](#discord). A second line becomes the description. In [Chat](#chat) or a conversation on [Discord](#discord), ask to change an idea’s title or description by its number.
 
 - **To have an idea done,** press one of these on its card. The card says which routine gets it: the one it's meant for, or else **Ask Claude**. That routine gets the idea as it's written at that moment, and no more access than it has.
   - **Start** does it now, like **Run now**. It's there when that routine is free.

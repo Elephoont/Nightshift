@@ -111,6 +111,35 @@ test("your yes to a website counts for the browser until the run is over, and fo
   assert.deepEqual(await open("https://example.com/"), ["asked", false], "the next run asks again");
 });
 
+test("saved browser refusals override pending approvals and earlier grants", async (t) => {
+  const f = await fixture(t, { browser: true, permissions: permissions({ otherSites: "ask" }) });
+  const { routines } = f.deps;
+  const { events } = f.attempts[0];
+  const open = () => events.approve({ tool: BROWSER_OPEN, input: { url: "https://example.com/" } });
+  const save = (sites: NonNullable<Parameters<typeof permissions>[0]>["sites"]) =>
+    routines.change(f.routineId, { permissions: permissions({ sites, otherSites: "ask" }) });
+  const refuse = () => save([{ match: "example.com", answer: "refuse" }]);
+
+  const pending = open();
+  const { id } = f.approval();
+  refuse();
+  assert.equal(await f.runner.answer(id, true), true);
+  assert.equal((await pending).allowed, false);
+
+  save([]);
+  const retry = open();
+  const retryApproval = f.approval();
+  assert.ok(retryApproval, "the refused approval did not grant access");
+  assert.equal(await f.runner.answer(retryApproval.id, true), true);
+  assert.equal((await retry).allowed, true);
+  assert.equal((await open()).allowed, true);
+  assert.equal(f.approval(), undefined);
+
+  refuse();
+  assert.equal((await open()).allowed, false);
+  assert.equal(f.approval(), undefined);
+});
+
 test("active runs use saved file and command rules, including changes while approval is pending", async (t) => {
   const f = await fixture(t);
   const { routines } = f.deps;
@@ -132,7 +161,17 @@ test("active runs use saved file and command rules, including changes while appr
   assert.equal((await read()).allowed, false);
   assert.doesNotMatch(await list(), /visible\.txt/);
 
-  save({ otherCommands: "allow" }, false);
+  save({ otherCommands: "ask" });
+  const revoked = f.askApproval();
+  const revokedApproval = f.approval();
+  assert.ok(revokedApproval.always);
+  const unapproved = permissions({ otherCommands: "allow" });
+  save(unapproved, false);
+  assert.equal(await f.runner.answer(revokedApproval.id, true, true), true);
+  assert.equal((await revoked).allowed, false);
+  const savedWhileUnapproved = routines.load(f.routineId);
+  assert.ok(savedWhileUnapproved?.ok);
+  assert.deepEqual(savedWhileUnapproved.routine.permissions, unapproved);
   assert.equal((await f.askApproval()).allowed, false);
   save({ otherCommands: "ask" });
   const next = f.askApproval();
