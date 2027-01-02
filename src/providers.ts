@@ -282,13 +282,13 @@ function resetAfter(text: string, from: number): number | null {
 }
 
 /** What its report says about the limits of the model that would run, or null for its own default. */
-export function agyStanding(report: string | null, checkedAt: number | null, model: string | null, now = Date.now()): Pick<Standing, "plan" | "unknown" | "lacks" | "report"> {
+export function agyStanding(report: string | null, checkedAt: number | null, model: string | null, now = Date.now(), oldest = AGY_REPORT_FRESH): Pick<Standing, "plan" | "unknown" | "lacks" | "report"> {
   const unknown = (why: string) => ({ plan: null, unknown: why });
   if (!report?.trim()) return unknown("it gave no report");
   const shown = report.trim().slice(0, REPORT_SHOWN);
   const unreadable = { ...unknown("its report couldn't be read"), report: shown };
   if (checkedAt === null || !Number.isFinite(checkedAt) || checkedAt > now + 60_000) return unknown("its report has no usable time");
-  if (now - checkedAt > AGY_REPORT_FRESH) return unknown("its report is too old");
+  if (now - checkedAt > oldest) return unknown("its report is too old");
 
   const limits: { name: string; used: number; resetsAt: number | null; model: string[] }[] = [];
   let heading = "";
@@ -329,6 +329,33 @@ export function agyStanding(report: string | null, checkedAt: number | null, mod
   // It normally gives both. One that's missing may be the tighter one, so that has to be visible.
   const [five, week] = ["five_hour", "seven_day"].map((name) => mine.some((l) => l.name === name));
   return five === week ? { plan } : { plan, lacks: five ? "weekly limit" : "5-hour limit", report: shown };
+}
+
+/** What's known about a plan's limits, for you to look at. */
+export interface ShownLimits {
+  windows: { name: string; used: number; resetsAt: number | null }[];
+  blockedUntil: number | null;
+  /** When that was heard. */
+  at: number | null;
+  /** It was so long ago that Automatic doesn't go by it any more. */
+  old: boolean;
+  /** What isn't known and why, in a sentence. */
+  note: string | null;
+}
+
+/**
+ * The same reading for you to look at. An old report still says what it was then, like the last answer from Claude or
+ * Codex. A limit in it that doesn't say when it starts again may have done so since, so that one is left out.
+ */
+export function agyShown(report: string | null, checkedAt: number | null, model: string | null, now = Date.now()): ShownLimits {
+  const old = checkedAt !== null && now - checkedAt > AGY_REPORT_FRESH;
+  const { plan, unknown, lacks } = agyStanding(report, checkedAt, model, now, old ? Infinity : undefined);
+  const windows = (plan?.windows ?? []).filter((w) => !old || w.resetsAt !== null);
+  const shown = { windows, blockedUntil: plan?.blockedUntil ?? null, at: report?.trim() ? checkedAt : null, old };
+  if (!windows.length) return { ...shown, note: `Its limits aren't known right now, because ${unknown ?? "its report is too old"}.` };
+  if (lacks) return { ...shown, note: `Its report doesn't say how much of its ${lacks} is left.` };
+  const [five, week] = ["five_hour", "seven_day"].map((name) => windows.some((w) => w.name === name));
+  return { ...shown, note: five === week ? null : `How much of its ${five ? "weekly limit" : "5-hour limit"} is used isn't known any more.` };
 }
 
 /** After this long a refusal is tried again, in case it was a fault on the other side. A try that's refused costs nothing. */

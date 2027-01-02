@@ -45,7 +45,7 @@ const WHY: Record<Trigger, string> = {
   manual: "the user started it by hand",
   after: "another routine finished",
   files: "files that it watches have changed",
-  spare: "there's room left in the user's Claude plan that would otherwise go unused",
+  spare: "there's room left in the user's plan that would otherwise go unused",
   pc: "something it waits for happened on this PC",
   github: "something new happened in a GitHub repository that it follows",
   web: "another program of the user's asked for it",
@@ -174,7 +174,7 @@ export function buildCarryOn(input: Pick<PromptInput, "routine" | "policy" | "st
   return [
     ...addedNotes(input.added),
     ...(input.replies.length ? [section("Pending answers and notes", `Some of these may already be in this conversation. Check what you've already acted on before doing it again.\n\n${notes(input.replies)}`)] : []),
-    section("Carry on", `It's now ${moment(input.now)}. You were cut off in the middle of this run, because Claude couldn't be reached or a usage limit was used up. That's over. Carry on where you left off, and don't repeat what you've already done. If a step was cut off halfway, check whether it worked first.`),
+    section("Carry on", `It's now ${moment(input.now)}. You were cut off in the middle of this run, because the AI service it runs on couldn't be reached or a usage limit was used up. That's over. Carry on where you left off, and don't repeat what you've already done. If a step was cut off halfway, check whether it worked first.`),
     ...ground(input),
   ].join("\n\n");
 }
@@ -198,7 +198,7 @@ export function buildPrompt(input: PromptInput): string {
 
   if (input.chat) {
     parts.push(section("How you talk with the user", talk(input.inApp)));
-    // Normally Claude still has the conversation itself. This is for when that's gone.
+    // Normally the provider still has the conversation itself. This is for when that's gone.
     const said = input.chat.slice(-CHAT_KEPT).map((r) => `**The user:** ${clip(r.reply ?? r.cause ?? "", 2_000)}\n\n**You:** ${clip(r.summary ?? `(no answer: ${r.error ?? OUTCOME[r.status] ?? r.status})`, 2_000)}`);
     if (said.length) parts.push(section("The conversation so far", said.join("\n\n")));
   }

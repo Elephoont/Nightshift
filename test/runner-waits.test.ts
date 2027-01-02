@@ -227,6 +227,9 @@ test("a carry-on with no pending replies keeps its ordinary prompt", async (t) =
   const resume = await pauseForLimit(f);
   const attempt = await resume();
   assert.match(attempt.prompt, /^# Carry on\b/);
+  const why = /You were cut off[^\n]*/.exec(attempt.prompt)![0];
+  assert.match(why, /the AI service it runs on couldn't be reached/);
+  assert.doesNotMatch(why, /Claude|Codex|Gemini|Antigravity/, "it runs on Gemini here, and the prompt doesn't know");
   assert.doesNotMatch(attempt.prompt, /Pending answers and notes/);
 });
 
@@ -358,7 +361,8 @@ test("every reason to wait is told the same way in the app, past_runs and Discor
   const parked = runner.queue(other("Parked"), "schedule")!;
   told(parked.id, /^waits for Gemini's usage limit to start again$/, reset);
   // Runs from before this was noted.
-  for (const [change, reason] of [[{ quotaWait: "codex" }, /Codex's usage limit/], [{ error: "Your plan's usage limit is used up." }, /Claude's usage limit/], [{ error: "No answer", tries: 2, provider: "codex" }, /Codex couldn't be reached \(try 3 of 5/]] as const) {
+  for (const [change, reason] of [[{ quotaWait: "codex" }, /Codex's usage limit/], [{ error: "Your plan's usage limit is used up." }, /Claude's usage limit/], [{ error: "No answer", tries: 2, provider: "codex" }, /Codex couldn't be reached \(try 3 of 5/], [{ error: "No answer", tries: 2, provider: "claude" }, /because Claude couldn't be reached/], [{ quotaWait: "antigravity" }, /Antigravity's usage limit/],
+    [{ error: "No answer", tries: 2 }, /^waits to try again, because its provider couldn't be reached \(try 3 of 5/], [{ error: "Used up" }, /^waits for a usage limit to start again$/]] as const) {
     const old = db.addRun({ routineId, routineName: "Old", trigger: "schedule", model: "default" });
     db.updateRun(old.id, { notBefore: reset, ...change });
     told(old.id, reason, reset);

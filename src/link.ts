@@ -25,12 +25,12 @@ const MAX_WAITING = 5;
 
 const SKILL = `---
 name: nightshift
-description: Create, change, start and check routines in Nightshift, the app on the user's Windows PC that runs Claude agents unattended. Use when the user wants something done regularly, on a schedule, later, overnight or whenever something happens on their PC or in a coding project, when they mention Nightshift or a routine, or when they ask how a run went.
+description: Create, change, start and check routines in Nightshift, the app on the user's Windows PC that runs AI agents unattended. Use when the user wants something done regularly, on a schedule, later, overnight or whenever something happens on their PC or in a coding project, when they mention Nightshift or a routine, or when they ask how a run went.
 ---
 
 # Nightshift
 
-Nightshift runs routines: Claude agents that work by themselves on the user's own PC, with their own instructions, folder, permissions and memory. You reach it through the tools of the \`nightshift\` connection, such as \`all_routines\` and \`make_routine\`. If they aren't there, tell the user to turn on "Let Claude on this PC control Nightshift" in Nightshift's settings and to follow the steps there.
+Nightshift runs routines: AI agents that work by themselves on the user's own PC, with their own instructions, folder, permissions and memory. You reach it through the tools of the \`nightshift\` connection, such as \`all_routines\` and \`make_routine\`. If they aren't there, tell the user to turn on "Let Claude on this PC control Nightshift" in Nightshift's settings and to follow the steps there.
 
 ## When to use it
 

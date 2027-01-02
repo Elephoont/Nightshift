@@ -175,6 +175,10 @@ describe("on the desktop", { skip: process.platform !== "win32", concurrency: tr
     Date.now = clock;
     runner.emit("change");
     assert.deepEqual(await until("the seventh", () => lines()[6]), { waiting: 6, paused: true, notify: { title: "Slow answer", text: "Ask Claude", page: "/chat/app-1" } });
+    db.updateRun(run.id, { provider: "codex" });
+    db.addInbox(db.run(run.id), "approval", "Ask Claude wants to open a page", "example.com");
+    runner.emit("change");
+    assert.deepEqual((await until("the eighth", () => lines()[7])).notify, { title: "Ask Claude wants to open a page", text: "Codex: example.com", page: "/chat/app-1" }, "who really did it");
     tray.close();
     await until("it to end", () => fs.readFileSync(told, "utf8").endsWith("end"));
     db.close();

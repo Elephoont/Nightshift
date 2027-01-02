@@ -2,6 +2,15 @@
 
 Versions here are versions of the source. Being listed doesn't mean that a version was published on GitHub. This list starts at 1.18.5, and earlier versions aren't reconstructed.
 
+## 1.18.51
+
+- **Settings** and **Usage** show Antigravity's limits with a bar for each, like those of Claude and Codex, and when Nightshift last checked them. It's the same reading that **Automatic** goes by, for the model from **Settings**. If a limit or its reset time is missing, or the report can't be read, the page says so. A report that's more than 30 minutes old is shown with its age, but without limits that may have started again since. **What it said** has the report in the CLI's own words. Before, only **Settings** had that text. The tests use made-up reports, and nobody has looked at the new card with a signed-in account yet. See [Antigravity](../README.md#antigravity-on-your-google-plan), [`src/providers.ts`](../src/providers.ts), [`ui/app.js`](../ui/app.js), [the tests](../test/plans.test.ts) and [the Antigravity quota spec](../openspec/specs/antigravity-quota/spec.md).
+- On Discord, `limits` and the pinned overview show Antigravity's limits too, and each line names its provider. Neither asks Antigravity for a new report. If the overview gets too long for one message, it shortens names and results and lists fewer runs, but keeps every limit. See [Discord's commands and overview](../README.md#discord) and [`src/board.ts`](../src/board.ts).
+- A notice at the top of the app names each plan that's used up, if the default under **Who does the work** or a routine that's on can use it. Before, there was only one for Claude. See [`ui/app.js`](../ui/app.js).
+- Windows notifications, and Discord's messages about reports and requests, name the provider that did the run. Discord's `status` and overview do that for running work. If an old run that waits has no provider recorded, the reason doesn't name one. Answers in Discord's chat threads and to `report` don't name the provider yet. See [`src/tray.ts`](../src/tray.ts), [`src/discord.ts`](../src/discord.ts), [`src/runner.ts`](../src/runner.ts) and [the provider display spec](../openspec/specs/provider-display/spec.md).
+- General texts on Discord and the instructions for a run that carries on say "the agent" or "the AI service" instead of Claude. See [`src/prompt.ts`](../src/prompt.ts).
+- The hints under **Settings** say that a task rated small can go to Antigravity first. The warning about a routine that can read files anywhere names the company that gets what it reads, for each provider. How **Automatic** chooses hasn't changed. See [`ui/app.js`](../ui/app.js).
+
 ## 1.18.50
 
 It includes the changes listed under 1.18.49, which was never installed.

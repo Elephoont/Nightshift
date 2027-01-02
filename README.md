@@ -1,6 +1,6 @@
 # Nightshift for your own PC
 
-Runs Claude on a schedule, on your own PC and your own Claude plan. Each routine has its own instructions, folder, permissions and memory. The design and what's next are in [PLAN.md](PLAN.md). In the source folder, [docs/index.md](docs/index.md) lists the other documents and recent changes.
+Runs AI agents on a schedule, on your own PC and your own plan: Claude, and Codex, Antigravity or Gemini if you like. Each routine has its own instructions, folder, permissions and memory. The design and what's next are in [PLAN.md](PLAN.md). In the source folder, [docs/index.md](docs/index.md) lists the other documents and recent changes.
 
 It uses the Claude CLI, and Codex if you like, with their own sign-ins, so there are no keys to set up.
 
@@ -92,7 +92,8 @@ Routines can also run on OpenAI's Codex, on your own ChatGPT plan. Under **Setti
 - **A model** only counts with its own provider. A routine set to `opus` uses Codex's model from **Settings** when it runs on Codex.
 - **The same rules go for both.** Codex doesn't ask before each of its own tools, so Nightshift switches those off and gives it its own tools for files, commands and web pages. They ask first, like Claude's. The one exception is Codex's web search, which a routine only gets [if you turn it on and allow every website](#permissions).
 - **Both can use [subagents](#subagents).**
-- Each run shows who did it.
+- Each run shows who did it, and so do its notifications, its messages on Discord and its entry in the log there. Runs from before that was recorded don't name anyone.
+- **Settings** and **Usage** show the limits of Claude, Codex and Antigravity in the same way. When one of these plans is used up, and a routine that's on would use it, a notice at the top says which one and until when.
 
 ## Antigravity, on your Google plan
 
@@ -107,7 +108,7 @@ Routines can also run with Google's Antigravity CLI, on your own Google plan and
 - **Models.** Leave the model empty for Antigravity's own default. If your account doesn't offer the one you picked, a run uses that default too and says so in its log.
 - **Automatic** can choose it once you're signed in, mostly when Claude has used 80% or more of a limit, and for routines with a Gemini model also before that. See [how it chooses](#codex-next-to-claude). It goes by the CLI's own quota report, counts only the limits of the model that would run, and asks for a new report if the last one is more than 10 minutes old. If the report can't be read or is more than 30 minutes old, it counts as not known how much is left. For a report that can't be read, the details of the log line about the choice show how it starts. They do that too if the report gives only one of the 5-hour and weekly limits, and say which one is missing. If Antigravity was used here before but a check couldn't tell whether it's signed in, for example because it took too long, **Automatic** leaves it out for now. Nightshift asks it again after at least 2 minutes, when a run on **Automatic** starts or while one waits for a usage limit. Antigravity doesn't need the permission for the paid Gemini API. It's passed over if the CLI isn't on this PC, if that copy once got around the rules, or if it failed the check since Nightshift last started. An updated copy gets its own check. If you picked **Antigravity** yourself, the run fails with the reason instead.
 - **Plan left over** doesn't use it, because Google doesn't document how its CLI says what's left.
-- **Google plan quota** under **Settings** shows what the CLI says in its own words, with reset times if it gives them, and when Nightshift got that answer. Press **Look again** for a new one. If the CLI gives no usable answer or you're signed out, it says the quota is unavailable instead of showing an old one.
+- **What's left of your plan** is under **Settings** and **Usage**, with a bar for each limit, when it starts again and when Nightshift last checked. It's the same reading that **Automatic** goes by, for the model from **Settings**. Press **Look again** under **Settings** for a new one. If a limit or its reset time is missing, or the report can't be read, it says so. A report that's more than 30 minutes old is still shown with its age, but without limits that may have started again since. **What it said** has the report in the CLI's own words.
 - Your own Antigravity settings, hooks and tool servers don't count here and aren't changed.
 
 ## Gemini, with a Google API key
@@ -272,13 +273,13 @@ A private bot of your own sends you what lands in your inbox, and takes orders. 
 2. Under **Bot**, press **Reset Token**, copy the token and save it in Nightshift. It needs no special intents. Turn off **Public Bot**, so nobody else can add it.
 3. In Nightshift, press **Add it to a server** and pick a server of yours. Discord only lets a bot write to people it shares a server with. Then press **Send a test**.
 
-Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/server`, `/board`, `/run`, `/report`, `/routines`, `/status`, `/inbox`, `/idea`, `/ideas`, `/limits`, `/stop`, `/pause`, `/resume` or `/help`. `/run`, `/report` and `/stop` suggest names while you type. The same words work without the slash, and then `run git summary: only today` adds a note. If that routine already has a [run that waits](#runs-that-wait), `run` starts that one. `status` shows what's running or waiting, and why. Discord's **Reply** on a report answers that report. Questions and changes come with buttons.
+Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/server`, `/board`, `/run`, `/report`, `/routines`, `/status`, `/inbox`, `/idea`, `/ideas`, `/limits`, `/stop`, `/pause`, `/resume` or `/help`. `/run`, `/report` and `/stop` suggest names while you type. The same words work without the slash, and then `run git summary: only today` adds a note. If that routine already has a [run that waits](#runs-that-wait), `run` starts that one. `status` shows what's running or waiting, and why. `limits` shows the limits of Claude, Codex and Antigravity as last heard, and how old that is. Discord's **Reply** on a report answers that report. Questions and changes come with buttons.
 
-**Ask Claude anything.** `/ask`, or just a whole sentence, gives Claude something to do that no routine is for. A routine called **Ask Claude** does it, which is made the first time. It can use the web and its own folder, and asks before it touches your files or runs a command. You can change its rules like any other's. Use **Reply** on an answer to go on about it.
+**Ask anything.** `/ask`, or just a whole sentence, gives the agent something to do that no routine is for. A routine called **Ask Claude** does it, which is made the first time. It can use the web and its own folder, and asks before it touches your files or runs a command. You can change its rules like any other's. Use **Reply** on an answer to go on about it.
 
 **Chat in a channel.** Say `chat` and the name of a channel to the bot, or pick one under **Settings**. There you can write without a command:
 
-- Each message in the channel starts a thread, and Claude answers in it. A thread is one conversation that Claude remembers, also after Nightshift restarts. Use **Reply** on a message to show which one you mean.
+- Each message in the channel starts a thread, and the agent answers in it. A thread is one conversation that it remembers, also after Nightshift restarts. Use **Reply** on a message to show which one you mean.
 - It goes by the rules of **Ask Claude**. Permission requests, questions and problems appear in the thread. Say `stop` there to stop what it's doing.
 - Messages in one thread are answered in order. Threads don't wait for each other, or for other runs.
 - It only answers you, but whoever can see the channel can read along.
@@ -287,11 +288,11 @@ Write to it in direct messages. Type `/` to pick a command: `/ask`, `/chat`, `/s
 
 **A log in your server.** Say `server` to the bot, or pick a server under **Settings**. It makes a channel called `nightshift-log` that only you and the bot can see, as long as nobody else is an administrator there. Every run and everything else from your inbox goes there. Your direct messages then only get what needs you, problems, messages from routines and answers to what you asked. If the bot may not make channels yet, it gives you a link that makes it an administrator of that server.
 
-**A live overview.** Say `board` to the bot, or turn it on under **Settings**. One message stays pinned in the log's channel and shows what's running or waiting to start and why, what waits for you, what comes next, the latest results and how much of your plan is used. Nightshift keeps it up to date by itself, within about 10 seconds, and it uses no tokens. If you delete it, it comes back. `board off` removes it.
+**A live overview.** Say `board` to the bot, or turn it on under **Settings**. One message stays pinned in the log's channel and shows what's running or waiting to start and why, what waits for you, what comes next, the latest results and how much of each plan is used. It never asks Antigravity for a new report just for this, so an older one is shown with its age. Nightshift keeps it up to date by itself, within about 10 seconds, and it uses no tokens. If you delete it, it comes back. `board off` removes it.
 
-**Files on your phone.** Ask Claude for a file from your PC, and it sends it to the thread you're in or to your direct messages, up to 10 MB. Any routine with **Your Discord server** turned on can do that, 10 times a run at most. It can only send what it may read, and asks you first where its rules say so.
+**Files on your phone.** Ask the agent for a file from your PC, and it sends it to the thread you're in or to your direct messages, up to 10 MB. Any routine with **Your Discord server** turned on can do that, 10 times a run at most. It can only send what it may read, and asks you first where its rules say so.
 
-**Let Claude manage your server.** Routines with **Your Discord server** turned on can set up and change the server you picked, and Ask Claude has that from the start. Deleting things, removing people, invites and webhooks wait for your yes. No routine can reach another server or your direct messages, or see the bot's token. `server off` stops both this and the log.
+**Let the agent manage your server.** Routines with **Your Discord server** turned on can set up and change the server you picked, and Ask Claude has that from the start. Deleting things, removing people, invites and webhooks wait for your yes. No routine can reach another server or your direct messages, or see the bot's token. `server off` stops both this and the log.
 
 **Messages from routines.** Any routine can send you a message before it's done, 3 times a run at most. It goes to your inbox, and to your direct messages too.
 

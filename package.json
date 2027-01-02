@@ -1,10 +1,10 @@
 {
   "name": "nightshift-personal",
-  "version": "1.18.50",
+  "version": "1.18.51",
   "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
-  "description": "Runs Claude on a schedule on your own PC, through the Claude CLI and its own sign-in",
+  "description": "Runs AI agents on a schedule on your own PC, through Claude, Codex, Antigravity or Gemini",
   "engines": {
     "node": ">=22.21"
   },

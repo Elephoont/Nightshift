@@ -278,6 +278,25 @@ describe("Automatic in real runs", { skip: process.platform !== "win32" && "need
     assert.doesNotMatch(await f.runner.limitsText(pinned), /Antigravity|Claude:/);
   });
 
+  test("what you see of Antigravity's limits is what Automatic goes by, and looking at it asks nothing", (t) => {
+    const f = fixture(t, { agy: true });
+    Object.assign(f.agyState, { usage: "5-hour limit 15% left Resets in 2h\nWeekly limit 60% left" });
+    const routine = f.routines.load(f.create("antigravity"));
+    assert.ok(routine?.ok);
+    assert.deepEqual(f.runner.agyLimits()!.windows, f.runner.planFor(routine.routine)!.windows);
+    f.agyState.usage = "See your dashboard";
+    assert.match(f.runner.agyLimits()!.note!, /because its report couldn't be read\.$/);
+    const until = Date.now() + HOUR;
+    markBlocked(f.db, "antigravity", until);
+    const { at, ...found } = f.runner.agyLimits()!;
+    assert.deepEqual([found, at !== null], [{ windows: [], blockedUntil: until, old: false, note: null }, true], "a run found that out");
+    f.agyState.signedIn = null;
+    assert.match(f.runner.agyLimits()!.note!, /couldn't say whether it's signed in/);
+    f.agyState.signedIn = false;
+    assert.equal(f.runner.agyLimits(), null);
+    assert.equal(f.look.mock.callCount(), 0);
+  });
+
   test("the same for Codex", async (t) => {
     const f = fixture(t, { codexReady: true });
     f.plan("claude", 0.95);

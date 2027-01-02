@@ -2,11 +2,11 @@
 // reply from your phone. Nightshift connects out to Discord, so nothing on this PC is open to the
 // internet. The bot only listens to one account: yours if you entered its ID, and otherwise the one that
 // made the bot. It does so in direct messages, and in one channel that you can pick for chatting with
-// Claude (see chat.ts). In a server that you pick, it keeps a log of everything that happened, and
+// the agent (see chat.ts). In a server that you pick, it keeps a log of everything that happened, and
 // routines that may do so can change that server (see guild.ts).
 import { createHash } from "node:crypto";
 import { askRoutine } from "./ask.ts";
-import { bar, boardOn, boardText, waitLine } from "./board.ts";
+import { boardOn, boardText, limitsText, waitLine } from "./board.ts";
 import { type ChatChannel, chatChannel, chatText, inApp, splitAnswer, threadName } from "./chat.ts";
 import { accessOf, checkCall, isAdministrator, type SentFile, type ServerAccess, type ServerCall } from "./guild.ts";
 import { IDEAS, readIdea, saveIdea } from "./ideas.ts";
@@ -14,7 +14,7 @@ import { inWords, reach } from "./reach.ts";
 import type { Runner } from "./runner.ts";
 import type { Secrets } from "./secrets.ts";
 import { describe } from "./policy.ts";
-import { currentPlan } from "./settings.ts";
+import { NAMES } from "./providers.ts";
 import type { Db } from "./store/db.ts";
 import type { Routines } from "./store/routines.ts";
 import { ValidationError } from "./store/validate.ts";
@@ -125,7 +125,7 @@ const TEXT = 3;
 const WHICH = { type: TEXT, name: "routine", description: "Which routine", required: true, autocomplete: true };
 /** Discord shows these when you type a slash. "contexts" keeps them to direct messages with the bot. */
 export const COMMANDS = [
-  { name: "ask", description: "Ask Claude anything, or have it do something", options: [{ type: TEXT, name: "request", description: "What you'd like", required: true, max_length: 6_000 }] },
+  { name: "ask", description: "Ask the agent anything, or have it do something", options: [{ type: TEXT, name: "request", description: "What you'd like", required: true, max_length: 6_000 }] },
   { name: "run", description: "Start a routine", options: [WHICH, { type: TEXT, name: "note", description: "Something to tell it, only for this time", max_length: 4_000 }] },
   { name: "report", description: "What a routine reported last", options: [WHICH] },
   { name: "routines", description: "Your routines, with buttons to start them" },
@@ -133,23 +133,23 @@ export const COMMANDS = [
   { name: "inbox", description: "What waits for your answer" },
   { name: "idea", description: "Put something on your ideas board, for a routine to pick up", options: [{ type: TEXT, name: "idea", description: "What should be done some day", required: true, max_length: 5_000 }] },
   { name: "ideas", description: "Your ideas board, and what routines suggest for it" },
-  { name: "limits", description: "How much of your Claude limits is used" },
+  { name: "limits", description: "How much is used of your Claude, Codex and Antigravity limits" },
   { name: "stop", description: "Stop a run", options: [{ type: TEXT, name: "run", description: "Which one. Leave it out if only one is running", autocomplete: true }] },
   { name: "pause", description: "Start nothing new until you resume" },
   { name: "resume", description: "Go on after a pause" },
-  { name: "server", description: "Keep a log in your server, and let Claude manage it", options: [{ type: TEXT, name: "name", description: "Which server, or off. Leave it out if the bot is in only one", max_length: 100 }] },
+  { name: "server", description: "Keep a log in your server, and let the agent manage it", options: [{ type: TEXT, name: "name", description: "Which server, or off. Leave it out if the bot is in only one", max_length: 100 }] },
   { name: "board", description: "Keep a live overview pinned in your log's channel", options: [{ type: TEXT, name: "switch", description: "Say off to stop it. Leave it out to start", max_length: 100 }] },
-  { name: "chat", description: "Pick a channel where you can chat with Claude without a command", options: [{ type: TEXT, name: "name", description: "Which channel, or off", max_length: 100 }] },
+  { name: "chat", description: "Pick a channel where you can chat with the agent without a command", options: [{ type: TEXT, name: "name", description: "Which channel, or off", max_length: 100 }] },
   { name: "help", description: "What you can say here" },
 ].map((c) => ({ type: 1, contexts: [1], integration_types: [0], ...c }));
 const VERSION = createHash("sha256").update(JSON.stringify(COMMANDS)).digest("hex").slice(0, 16);
 
 const OFF: DiscordState = { status: "off", problem: null, bot: null, owner: null, invite: null, slash: null, logProblem: null, chat: null };
-/** These take nothing after them, so a sentence that begins with one is something for Claude. */
+/** These take nothing after them, so a sentence that begins with one is something for the agent. */
 const BARE = ["routines", "list", "status", "inbox", "ideas", "limits", "pause", "resume", "help"];
 const READ_ONLY: Post = { text: "I only tell you things here. You can change that in Nightshift, under Settings." };
 const HELP: Post = {
-  text: ["Here's what you can say, with or without a slash:", "**ask** *anything* gives Claude something to do that has nothing to do with a routine. A whole sentence does that too, without the word.","**run** *name* starts a routine. Without the slash, add a note after a colon, like *run git summary: only the last two days*.", "**report** *name* shows what a routine reported last.", "**routines** lists them, with buttons to start them.", "**status** says what's running.", "**inbox** shows what waits for you.", "**idea** *anything* puts it on your ideas board, and **ideas** shows the board.","**limits** shows how much of your Claude limits is used.", "**stop** *name* stops a run.", "**pause** and **resume** are for everything.", "**server** puts a log of everything in your server, and lets Claude manage it when you ask. **server off** stops that.", "**board** keeps a live overview pinned in the log's channel. **board off** removes it.", "**chat** *channel* picks a channel in your server where you can chat with Claude without a command. **chat off** stops that.", "To answer a report, use Discord's Reply on it."].join("\n"),
+  text: ["Here's what you can say, with or without a slash:", "**ask** *anything* gives the agent something to do that has nothing to do with a routine. A whole sentence does that too, without the word.","**run** *name* starts a routine. Without the slash, add a note after a colon, like *run git summary: only the last two days*.", "**report** *name* shows what a routine reported last.", "**routines** lists them, with buttons to start them.", "**status** says what's running.", "**inbox** shows what waits for you.", "**idea** *anything* puts it on your ideas board, and **ideas** shows the board.","**limits** shows how much is used of your Claude, Codex and Antigravity limits.", "**stop** *name* stops a run.", "**pause** and **resume** are for everything.", "**server** puts a log of everything in your server, and lets the agent manage it when you ask. **server off** stops that.", "**board** keeps a live overview pinned in the log's channel. **board off** removes it.", "**chat** *channel* picks a channel in your server where you can chat with the agent without a command. **chat off** stops that.", "To answer a report, use Discord's Reply on it."].join("\n"),
 };
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** Links into Nightshift's own page mean nothing on a phone. */
@@ -222,7 +222,7 @@ export class Discord implements ServerAccess {
   /** Channels known to be in the server you picked, with their names. */
   readonly #inServer = new Map<string, string>();
   #lastTrouble = "";
-  /** Shows that Claude is at work in your conversations, and looks whether it may read them by now. */
+  /** Shows that the agent is at work in your conversations, and looks whether it may read them by now. */
   #ticker: NodeJS.Timeout | undefined;
   #ticks = 0;
   /** Discord said no to reading messages, although the switch seemed to be on. */
@@ -233,7 +233,7 @@ export class Discord implements ServerAccess {
   readonly #threads = new Map<string, boolean>();
   /** How much of a long answer was sent, in case the connection fails halfway. */
   #half = { item: 0, sent: 0 };
-  /** Runs in conversations that wait for Claude, and until when. You're told once. */
+  /** Runs in conversations that wait for their provider, and until when. You're told once. */
   readonly #told = new Map<string, number>();
   #channel = "";
   #sending: Promise<void> = Promise.resolve();
@@ -542,7 +542,7 @@ export class Discord implements ServerAccess {
     const { server } = this;
     if (!boardOn(db) || !server || this.state.status !== "online" || this.state.logProblem) return;
     const turn = this.#turn;
-    const text = boardText(db, routines.all(), runner.paused, runner.active());
+    const text = boardText(db, routines.all(), runner.paused, runner.active(), runner.agyLimits());
     const save = (id: string) => db.setSetting("discordBoardAt", JSON.stringify({ channel: server.channel, id, text }));
     const shown = shownBoard(db);
     if (shown?.channel === server.channel) {
@@ -577,7 +577,7 @@ export class Discord implements ServerAccess {
   async #useNamed(which: string): Promise<Post> {
     if (["off", "none", "stop"].includes(which.toLowerCase())) {
       await this.useServer("");
-      return { text: "The log is off, and Claude can't change your server any more. What's in the server stays." };
+      return { text: "The log is off, and routines can't change your server any more. What's in the server stays." };
     }
     const all = await this.servers();
     if (!all.length) return { text: `I'm not in a server yet. Add me to one, then say **server** again:\n${this.state.invite}` };
@@ -586,8 +586,8 @@ export class Discord implements ServerAccess {
     const [server] = found;
     if (!server.may) return { text: `I may not change **${server.name}** yet. Open this link and authorize me there, then say **server** again. It makes me an administrator of that server, so I can set up all of it for you.\n${server.link}` };
     const picked = await this.useServer(server.id);
-    const full = server.full ? "" : `\n\nI may make channels there, but not everything. To let Claude do all of it, open this link:\n${server.link}`;
-    return { text: `The log now goes to <#${picked!.channel}> in **${server.name}**. Here you only get what's important or needs you.\n\nYou can also ask Claude to change that server, for example: *set up channels for my projects*. It asks you before it deletes anything.${full}` };
+    const full = server.full ? "" : `\n\nI may make channels there, but not everything. To let the agent do all of it, open this link:\n${server.link}`;
+    return { text: `The log now goes to <#${picked!.channel}> in **${server.name}**. Here you only get what's important or needs you.\n\nYou can also ask the agent to change that server, for example: *set up channels for my projects*. It asks you before it deletes anything.${full}` };
   }
 
   /** Makes sure that a channel is in your server, and returns its name. Your direct messages aren't. */
@@ -669,12 +669,12 @@ export class Discord implements ServerAccess {
         if (e instanceof Refused && e.status === 404) return null;
         throw new ValidationError([`Nightshift couldn't look up which channels this is about, so nothing was changed. ${e.message}`]);
       });
-      if (channels.includes(id) || (found?.parent_id && channels.includes(found.parent_id))) return "It changes who can use Nightshift's log or the channel where you chat with Claude";
+      if (channels.includes(id) || (found?.parent_id && channels.includes(found.parent_id))) return "It changes who can use Nightshift's log or the channel where you chat with the agent";
     }
     return null;
   }
 
-  // The channel where you chat with Claude
+  // The channel where you chat with the agent
 
   /** Whether it can read there, going by what Discord says about the bot. */
   #chatState(app: { flags?: number }): DiscordState["chat"] {
@@ -766,7 +766,7 @@ export class Discord implements ServerAccess {
     if (++this.#ticks % 8 === 0 && this.state.chat === "unread" && !this.#refused && this.state.status === "online") void this.#lookAtReading().catch(() => {});
   }
 
-  /** Shows "is typing" where Claude is at work, but not where it waits for you. */
+  /** Shows "is typing" where the agent is at work, but not where it waits for you. */
   #type(): void {
     if (this.state.status !== "online") return;
     const { db, runner } = this.#d;
@@ -809,7 +809,7 @@ export class Discord implements ServerAccess {
         for (const run of active.reverse()) await runner.stop(run.id);
         if (active.length) return void (await this.#put(d.channel_id, { text: "Stopped." }));
       }
-      // If Claude asked something and still waits for it, this is the answer. Later, only a reply to the question is.
+      // If the agent asked something and still waits for it, this is the answer. Later, only a reply to the question is.
       const about = d.message_reference?.message_id ? db.post(d.message_reference.message_id)?.inboxId : null;
       const open = db.inbox().filter((i) => i.kind === "question" && i.answer === "pending" && db.run(i.runId)?.thread === d.channel_id);
       const question = open.find((i) => i.id === about) ?? open.find((i) => !db.run(i.runId)!.endedAt);
@@ -820,7 +820,7 @@ export class Discord implements ServerAccess {
     this.#type();
   }
 
-  /** Whether a channel is a thread where you talk with Claude, also one you made yourself. */
+  /** Whether a channel is a thread where you talk with the agent, also one you made yourself. */
   async #isConversation(id: string, chat: ChatChannel): Promise<boolean> {
     if (this.#d.db.runsInThread(id).length) return true;
     let is = this.#threads.get(id);
@@ -878,7 +878,7 @@ export class Discord implements ServerAccess {
       if (!run.thread || inApp(run.thread) || run.status !== "queued" || !run.notBefore || this.#told.get(run.id) === run.notBefore) continue;
       if (turn !== this.#turn) return;
       this.#told.set(run.id, run.notBefore);
-      await this.#put(run.thread, { text: `${run.error ?? "Claude can't be reached right now."}\n\nI'll go on by myself <t:${Math.ceil(run.notBefore / 1_000)}:R>. Say **stop** if you don't want that.` });
+      await this.#put(run.thread, { text: `${run.error ?? `It ${this.#d.runner.waitOf(run)?.reason ?? "can't start right now"}.`}\n\nI'll go on by myself <t:${Math.ceil(run.notBefore / 1_000)}:R>. Say **stop** if you don't want that.` });
     }
   }
 
@@ -943,7 +943,7 @@ export class Discord implements ServerAccess {
     const [asked, ...note] = text.split(/:|\n/);
     const named = this.#routines().filter((r) => words(r.name).length && words(r.name).join(" ") === words(asked).join(" "));
     if (named.length === 1 && !COMMANDS.some((c) => c.name === command)) return this.#send(await this.#do("run", named[0].id, note.join(":").trim()));
-    // A whole sentence that isn't a command is for Claude. A word or two is more likely a typo.
+    // A whole sentence that isn't a command is for the agent. A word or two is more likely a typo.
     const known = COMMANDS.some((c) => c.name === command) || command === "list";
     const sentence = text.split(/\s+/).length >= 3 || (!!rest && text.endsWith("?"));
     // A channel's name is one word, so "chat with me about birds" isn't about a channel.
@@ -1016,7 +1016,7 @@ export class Discord implements ServerAccess {
     const found = picked ? [picked] : findRoutine(which, routines);
     if (found.length === 1) return then(found[0]);
     if (found.length > 1 && found.length <= 10) return command === "run" ? { text: "Which one?", buttons: found.map((r) => ({ id: `run:${r.id}`, label: r.name })) } : { text: `Which one? ${found.map((r) => r.name).join(", ")}` };
-    return { text: which ? "I don't know a routine with that name. Say **routines** to see them. If that was meant for Claude, start with **ask**." : `Which one? Say **${command}** and its name, or **routines** to see them.` };
+    return { text: which ? "I don't know a routine with that name. Say **routines** to see them. If that was meant for the agent, start with **ask**." : `Which one? Say **${command}** and its name, or **routines** to see them.` };
   }
 
   /** Passes on your answer to a question, and says so in a thread or else in your direct messages. */
@@ -1041,13 +1041,13 @@ export class Discord implements ServerAccess {
     return { text: `Started **${run.routineName}**${woken ? ", which was waiting" : ""}. You'll hear how it went.` };
   }
 
-  /** Something for Claude that isn't a routine's work. */
+  /** Something for the agent that isn't a routine's work. */
   #askClaude(request: string): Post {
     const { db, routines, runner } = this.#d;
     if (!request) return { text: "What would you like? Say **ask** and then what it's about." };
     if (runner.paused) throw new ValidationError(["Everything is paused. Say resume first."]);
     const run = runner.queue(askRoutine(db, routines), "discord", { cause: request.slice(0, 10_000) });
-    if (!run) throw new ValidationError(["Claude is still busy with what you asked before. Wait for that, or say stop first."]);
+    if (!run) throw new ValidationError(["The agent is still busy with what you asked before. Wait for that, or say stop first."]);
     return { text: "On it. You'll get the answer here. To go on about it then, use Discord's Reply on the answer." };
   }
 
@@ -1073,18 +1073,13 @@ export class Discord implements ServerAccess {
   }
 
   #limits(): string {
-    const { db } = this.#d;
-    const names: Record<string, string> = { five_hour: "5-hour limit", seven_day: "Weekly limit" };
-    const plan = currentPlan(db);
-    const lines = (plan?.windows ?? []).map((w) => `**${names[w.name] ?? w.name}**: ${Math.round(w.used * 100)}% used, starts again <t:${Math.round(w.resetsAt / 1_000)}:R>\n${bar(w.used)}`);
-    const codex = (currentPlan(db, Date.now(), "codex")?.windows ?? []).map((w) => `**Codex, ${names[w.name] ?? w.name}**: ${Math.round(w.used * 100)}% used, starts again <t:${Math.round(w.resetsAt / 1_000)}:R>\n${bar(w.used)}`);
-    const known = lines.length ? `${lines.join("\n")}\nAs of <t:${Math.round(plan!.at / 1_000)}:R>, for everything you do with Claude.` : "Claude hasn't said lately how much of your limits is used. It does during a run.";
-    return `${[known, ...codex].join("\n")}\n\nYour routines used ${db.tokensToday().toLocaleString("en-US")} tokens today.`;
+    const { db, runner } = this.#d;
+    return `${limitsText(db, runner.agyLimits())}\n\nYour routines used ${db.tokensToday().toLocaleString("en-US")} tokens today.`;
   }
 
   #status(): string {
     const { db, runner } = this.#d;
-    const active = runner.active().map(({ run, wait }) => `- **${run.routineName}**: ${wait ? waitLine(wait) : `running since ${new Date(run.startedAt ?? run.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}`);
+    const active = runner.active().map(({ run, wait }) => `- **${run.routineName}**: ${wait ? waitLine(wait) : `running${run.provider ? ` on ${NAMES[run.provider]}` : ""} since ${new Date(run.startedAt ?? run.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}`);
     const last = db.recentRuns(20).filter((r) => r.endedAt).slice(0, 3).map((r) => `- **${r.routineName}**: ${r.status === "succeeded" ? (r.headline ?? "finished") : (r.error ?? r.status)}`);
     const waiting = db.inbox().filter((i) => i.answer === "pending").length;
     return [runner.paused && "Everything is paused.", active.length ? `Now:\n${active.join("\n")}` : "Nothing is running.", last.length && `Last:\n${last.join("\n")}`, waiting && `${plural(waiting, "thing")} waiting for your answer. Say **inbox** to see ${waiting === 1 ? "it" : "them"}.`].filter(Boolean).join("\n\n");
@@ -1245,7 +1240,7 @@ export class Discord implements ServerAccess {
   #logRun(run: Run): Post {
     const seconds = run.startedAt ? Math.round((run.endedAt! - run.startedAt) / 1_000) : 0;
     const files = run.changes ? this.#d.db.changes(run.id).length : 0;
-    const facts = [run.routineName, seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`, plural(run.toolCalls, "tool call"), `${(run.tokensIn + run.tokensOut).toLocaleString("en-US")} tokens`, files && `${plural(files, "file")} changed`];
+    const facts = [run.routineName, run.provider && NAMES[run.provider], seconds < 90 ? `${seconds} s` : `${Math.round(seconds / 60)} min`, plural(run.toolCalls, "tool call"), `${(run.tokensIn + run.tokensOut).toLocaleString("en-US")} tokens`, files && `${plural(files, "file")} changed`];
     const body = unlink([run.error && `It didn't finish: ${run.error}`, run.summary].filter(Boolean).join("\n\n"));
     const mark = run.status === "succeeded" && run.needsUser ? "⚠️" : (MARKS[run.status] ?? "❌");
     return this.#long(`${mark} **${run.headline ?? (run.status === "succeeded" ? "Finished" : run.status === "stopped" ? "Stopped" : "Didn't finish")}**\n${facts.filter(Boolean).join(", ")}\n\n${body}`, "report.md", body);
@@ -1323,8 +1318,10 @@ export class Discord implements ServerAccess {
   }
 
   #describe(item: InboxItem): Post {
-    const { runner, routines } = this.#d;
-    const title = `**${item.title}**${item.routineName && !item.title.startsWith(item.routineName) ? `\n${item.routineName}` : ""}`;
+    const { db, runner, routines } = this.#d;
+    const provider = item.runId ? db.run(item.runId)?.provider : null;
+    const from = [!item.title.startsWith(item.routineName) && item.routineName, provider && NAMES[provider]].filter(Boolean).join(", ");
+    const title = `**${item.title}**${from ? `\n${from}` : ""}`;
     if (item.kind === "approval") {
       const [reason, ...detail] = item.body.split("\n\n");
       const what = detail.join("\n\n");

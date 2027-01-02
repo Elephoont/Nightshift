@@ -4,6 +4,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { inApp } from "./chat.ts";
 import { APP_ROOT } from "./config.ts";
+import { NAMES } from "./providers.ts";
 import type { Runner } from "./runner.ts";
 import type { Db } from "./store/db.ts";
 import type { InboxItem, NotifyMe } from "./types.ts";
@@ -102,9 +103,15 @@ export class Tray {
       const thread = runOf(i)?.thread;
       return inApp(thread) ? `/chat/${thread}` : "/inbox";
     };
+    /** What it says below the title, with who did the run if that's known. */
+    const about = (i: InboxItem) => {
+      const provider = runOf(i)?.provider;
+      const text = i.kind === "report" ? i.routineName : i.body.replace(/[#*`>\s]+/g, " ").trim() || i.routineName;
+      return [provider && NAMES[provider], text].filter(Boolean).join(": ").slice(0, 200) || "Nightshift";
+    };
     const notify =
       tell.length === 1
-        ? { title: tell[0].title.slice(0, 63), text: (tell[0].kind === "report" ? tell[0].routineName : tell[0].body.replace(/[#*`>\s]+/g, " ").trim()).slice(0, 200) || tell[0].routineName || "Nightshift", page: page(tell[0]) }
+        ? { title: tell[0].title.slice(0, 63), text: about(tell[0]), page: page(tell[0]) }
         : tell.length ? { title: `${tell.length} new things in your inbox`, text: tell.map((i) => i.title).join("\n").slice(0, 200), page: "/inbox" } : undefined;
     const line = JSON.stringify({ waiting: inbox.filter((i) => !i.readAt).length, paused: runner.paused, notify });
     if (line === this.#last) return;

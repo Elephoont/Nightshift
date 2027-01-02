@@ -58,7 +58,7 @@ const controls = (runner.controls = new Controls({
   paths, db, routines, runner,
   settings: () => ({
     paused: runner.paused, claude: claudeSettings(db), plan: currentPlan(db), account: { signedIn: account.state.signedIn }, codex: { ...providerSettings(db), plan: currentPlan(db, Date.now(), "codex"), signedIn: codex.state.signedIn, models: codex.state.models },
-    antigravity: { installed: !antigravity.state.missing, version: antigravity.state.version, signedIn: antigravity.state.signedIn, problem: antigravity.state.problem, model: db.setting("antigravityModel") || null, models: antigravity.state.models, plan: currentPlan(db, Date.now(), "antigravity") }, notifications: notifyMe(db), brief: briefSettings(db),
+    antigravity: { installed: !antigravity.state.missing, version: antigravity.state.version, signedIn: antigravity.state.signedIn, problem: antigravity.state.problem, model: db.setting("antigravityModel") || null, models: antigravity.state.models, limits: runner.agyLimits() }, notifications: notifyMe(db), brief: briefSettings(db),
     discord: { ...discordSettings(db), ...discord.state, user: discordUser(db), server: discordServer(db), chatChannel: chatChannel(db), board: boardOn(db) },
     developmentHandoff: developmentHandoff(db),
     reachableFromTheNetwork: outside.enabled, updates: { source: updater.source, failedOnesStartAFix: updater.fixes, fromGitHubReleases: updater.releases, installing: updater.busy }, aboutTheUser: readFile(paths.aboutMe),

@@ -7,7 +7,8 @@ These files are in the source folder. The installer and the GitHub release bundl
 | [README](../README.md) | Setup, daily use, settings, permissions and where data is kept |
 | [Design and plans](../PLAN.md) | Why Nightshift works the way it does, and where to add things |
 | [Changes](changelog.md) | What changed in recent versions |
-| [Antigravity quota](../openspec/specs/antigravity-quota/spec.md) | OpenSpec: how the quota report is shown and cleared |
+| [Antigravity quota](../openspec/specs/antigravity-quota/spec.md) | OpenSpec: how Antigravity's limits are shown in the app and on Discord, what it says when something isn't known, and when they're cleared |
+| [Provider display](../openspec/specs/provider-display/spec.md) | OpenSpec: where Nightshift names the provider of a run, where it stays neutral, and when it says that a plan is used up |
 | [Automatic routing](../openspec/specs/automatic-routing/spec.md) | OpenSpec: when **Automatic** puts Claude first, how it otherwise chooses by kind of work and what's left of each plan, what a task's difficulty rating changes, when it can use the paid Gemini API, and when it waits |
 | [Command rules](../openspec/specs/command-rules/spec.md) | OpenSpec: how quotes and git's own options count for the rules that allow, ask or refuse a command |
 | [Native CLI tools](../openspec/specs/native-cli-tools/spec.md) | OpenSpec: how a routine's runs on Claude can use Claude Code's own file and web search, when such a search is refused, and when runs on Codex or Antigravity get the web search of that program |

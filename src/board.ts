@@ -1,15 +1,22 @@
 // The overview that stays pinned in the log's channel on Discord: what's running, what waits for you, what
-// comes next, how the last runs went and how much of your plan is used. Nightshift writes it itself, so it
+// comes next, how the last runs went and how much of your plans is used. Nightshift writes it itself, so it
 // costs no tokens. Times are written in Discord's own way, which keeps counting on your phone, so the
 // message only has to change when something has happened.
+import { NAMES, type ShownLimits } from "./providers.ts";
 import { nextRun } from "./scheduler.ts";
 import { currentPlan } from "./settings.ts";
 import type { Db } from "./store/db.ts";
 import type { LoadedRoutine } from "./store/routines.ts";
 import type { ActiveRun, Provider, Run, Wait } from "./types.ts";
 
-/** Few enough of each to fit in one message, however long the names are. */
-const MOST = { now: 5, waiting: 3, next: 3, last: 4 };
+/** What Discord takes in one message is 2,000. */
+const LONGEST = 1_950;
+/** How many of each there are, and how long names and results may be. The next one is used if it gets too long. */
+const SIZES = [
+  { now: 5, waiting: 3, next: 3, last: 4, name: 40, text: 80 },
+  { now: 4, waiting: 3, next: 3, last: 3, name: 30, text: 60 },
+  { now: 3, waiting: 2, next: 2, last: 2, name: 24, text: 40 },
+];
 const MARKS: Partial<Record<Run["status"], string>> = { succeeded: "✅", stopped: "⏹️" };
 const LIMITS: Record<string, string> = { five_hour: "5-hour limit", seven_day: "Weekly limit" };
 
@@ -28,32 +35,78 @@ export function bar(used: number): string {
 /** Why a run waits and until when, the way Discord shows times. */
 export const waitLine = ({ reason, until }: Wait): string => (until ? `${reason}, and can start ${at(until)}` : reason);
 
-export function boardText(db: Db, routines: LoadedRoutine[], paused: boolean, active: ActiveRun[]): string {
-  const section = (title: string, lines: string[], most: number) => (lines.length ? `**${title}**\n${[...lines.slice(0, most), ...(lines.length > most ? [`- and ${lines.length - most} more`] : [])].join("\n")}` : "");
-  const name = (r: Run) => `**${cut(r.routineName, 40)}**`;
+/** How much of a limit is used, and when it starts again if that's known. */
+const usedLine = (w: ShownLimits["windows"][number]): string => `${Math.round(w.used * 100)}% used, ${w.resetsAt === null ? "no reset time known" : `starts again ${at(w.resetsAt)}`}`;
 
-  const now = active.map(({ run, wait }) => `- ${name(run)}: ${wait ? waitLine(wait) : `started ${at(run.startedAt ?? run.createdAt)}`}`);
-  const waiting = db.inbox(1_000).filter((i) => i.answer === "pending").map((i) => `- ${cut(i.title, 80)}`);
+/** What's known about the limits of everyone with a plan. It asks nobody, so it's only as new as what was last heard. */
+function plans(db: Db, agy: ShownLimits | null): [Provider, ShownLimits][] {
+  const heard = (provider: Provider): [Provider, ShownLimits][] => {
+    const plan = currentPlan(db, Date.now(), provider);
+    return plan && (plan.windows.length || plan.blockedUntil) ? [[provider, { windows: plan.windows, blockedUntil: plan.blockedUntil, at: plan.at, old: false, note: null }]] : [];
+  };
+  return [...heard("claude"), ...heard("codex"), ...(agy ? [["antigravity", agy] as [Provider, ShownLimits]] : [])];
+}
+
+/** The answer to "limits": every limit with its bar, and how old that is. */
+export function limitsText(db: Db, agy: ShownLimits | null): string {
+  const all = plans(db, agy).map(([provider, p]) => {
+    const who = NAMES[provider];
+    return [
+      ...p.windows.map((w) => `**${who}, ${LIMITS[w.name] ?? w.name.replaceAll("_", " ")}**: ${usedLine(w)}\n${bar(w.used)}`),
+      p.blockedUntil && `**${who}** is used up until ${at(p.blockedUntil)}.`,
+      p.note && `**${who}**: ${p.note}`,
+      p.at && (provider === "antigravity" ? `Checked ${at(p.at)}${p.old ? ", so more may be used by now" : ""}.` : `As of ${at(p.at)}, for everything you do with ${who}.`),
+    ].filter(Boolean).join("\n");
+  });
+  return all.length ? all.join("\n\n") : "Nobody has said lately how much of your limits is used. They do during a run.";
+}
+
+function planLines(db: Db, agy: ShownLimits | null): string[] {
+  return plans(db, agy).flatMap(([provider, p]) => {
+    const who = NAMES[provider];
+    const known = p.windows.filter((w) => LIMITS[w.name] || provider === "antigravity").slice(0, 2);
+    return [
+      ...known.map((w) => `${bar(w.used)} ${who}, ${LIMITS[w.name] ?? w.name}: ${usedLine(w)}${p.old ? `, as of ${at(p.at!)}` : ""}`),
+      ...(p.blockedUntil && !known.length ? [`${who}: used up until ${at(p.blockedUntil)}`] : []),
+      ...(p.note ? [`${who}: ${cut(p.note, 110)}`] : []),
+    ];
+  });
+}
+
+export function boardText(db: Db, routines: LoadedRoutine[], paused: boolean, active: ActiveRun[], agy: ShownLimits | null = null): string {
+  const limits = planLines(db, agy);
+  let text = "";
+  for (const size of SIZES) {
+    text = written(db, routines, paused, active, limits, size);
+    if (text.length <= LONGEST) break;
+  }
+  return text;
+}
+
+function written(db: Db, routines: LoadedRoutine[], paused: boolean, active: ActiveRun[], limits: string[], most: (typeof SIZES)[number]): string {
+  const section = (title: string, lines: string[], most: number) => (lines.length ? `**${title}**\n${[...lines.slice(0, most), ...(lines.length > most ? [`- and ${lines.length - most} more`] : [])].join("\n")}` : "");
+
+  const now = active.map(({ run, wait }) => `- **${cut(run.routineName, most.name)}**: ${wait ? waitLine(wait) : `${run.provider ? `on ${NAMES[run.provider]}, ` : ""}started ${at(run.startedAt ?? run.createdAt)}`}`);
+  const waiting = db.inbox(1_000).filter((i) => i.answer === "pending").map((i) => `- ${cut(i.title, most.text)}`);
   const ok = routines.flatMap((r) => (r.ok ? [r.routine] : []));
-  const stuck = ok.filter((r) => db.pauseOf(r.id)).map((r) => `- **${cut(r.name, 40)}** is paused after failures`);
+  const stuck = ok.filter((r) => db.pauseOf(r.id)).map((r) => `- **${cut(r.name, most.name)}** is paused after failures`);
   const next = ok
     .flatMap((r) => {
       const time = db.pauseOf(r.id) ? null : nextRun(r);
       return time === null ? [] : [{ name: r.name, time }];
     })
     .sort((a, b) => a.time - b.time)
-    .slice(0, MOST.next)
-    .map((r) => `- **${cut(r.name, 40)}** ${at(r.time)}`);
-  const last = db.recentRuns(20).filter((r) => r.endedAt).slice(0, MOST.last).map((r) => `- ${r.status === "succeeded" && r.needsUser ? "⚠️" : (MARKS[r.status] ?? "❌")} ${cut((r.status === "succeeded" ? r.headline : r.error) ?? r.status, 80)} (${cut(r.routineName, 40)}, ${at(r.endedAt!)})`);
-  const limitsOf = (provider: Provider, who: string) => (currentPlan(db, Date.now(), provider)?.windows ?? []).filter((w) => LIMITS[w.name]).map((w) => `${bar(w.used)} ${who}${LIMITS[w.name]}: ${Math.round(w.used * 100)}% used, starts again ${at(w.resetsAt)}`);
+    .slice(0, most.next)
+    .map((r) => `- **${cut(r.name, most.name)}** ${at(r.time)}`);
+  const last = db.recentRuns(20).filter((r) => r.endedAt).slice(0, most.last).map((r) => `- ${r.status === "succeeded" && r.needsUser ? "⚠️" : (MARKS[r.status] ?? "❌")} ${cut((r.status === "succeeded" ? r.headline : r.error) ?? r.status, most.text)} (${cut(r.routineName, most.name)}, ${at(r.endedAt!)})`);
 
   return [
     "🌙 **Nightshift, live**",
     paused ? "⏸️ Everything is paused." : "",
-    section("Now", now, MOST.now) || "Nothing is running.",
-    section("Waiting for you", [...waiting, ...stuck], MOST.waiting),
-    section("Next", next, MOST.next),
-    section("Latest", last, MOST.last),
-    section("Your plan", [...limitsOf("claude", ""), ...limitsOf("codex", "Codex, ")], 4),
+    section("Now", now, most.now) || "Nothing is running.",
+    section("Waiting for you", [...waiting, ...stuck], most.waiting),
+    section("Next", next, most.next),
+    section("Latest", last, most.last),
+    section("Your plans", limits, limits.length),
   ].filter(Boolean).join("\n\n");
 }

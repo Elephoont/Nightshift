@@ -201,7 +201,7 @@ export function createServer(d: ServerDeps): Hono {
       gemini: { has: !!d.secrets.get("gemini"), models: JSON.parse(d.db.setting("geminiModels") ?? "[]"),
         model: d.db.setting("geminiModel"), auto: d.db.setting("geminiAuto") === "yes", plan: currentPlan(d.db, Date.now(), "gemini") },
       codex: { ...providerSettings(d.db), account: d.codex.state, plan: currentPlan(d.db, Date.now(), "codex") },
-      antigravity: { account: d.antigravity.state, model: d.db.setting("antigravityModel") || null, plan: currentPlan(d.db, Date.now(), "antigravity") },
+      antigravity: { account: d.antigravity.state, model: d.db.setting("antigravityModel") || null, limits: d.runner.agyLimits() },
       connections: CONNECTIONS.map(({ id, label, hint }) => ({ id, label, hint })),
       brief: briefSettings(d.db),
       discord: { ...discordSettings(d.db), ...d.discord.state, user: discordUser(d.db), server: discordServer(d.db), chatChannel: chatChannel(d.db), board: boardOn(d.db), hasToken: !!d.secrets.get("discord") },

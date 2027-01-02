@@ -22,7 +22,7 @@ import { decideIdea, ideaToStart, raiseIdea } from "./ideas.ts";
 import { abilities, AGENT_TOOL, alwaysAllow, decide, type Decision, everySite, FilePolicy, isInside, meaning, type Meaning, moveRules, type PolicyContext, realPath } from "./policy.ts";
 import { agyApproval, claudeApproval, cliKey, codexApproval, probe, probeAgy, probeAgySearch, probeAgySubagents, probeCodex, probeCodexSubagents, probeSubagents } from "./probe.ts";
 import { buildCarryOn, buildPrompt, buildReply, buildSubagent, SUBAGENTS_PER_RUN } from "./prompt.ts";
-import { agyStanding, claudeGoesFirst, goToOther, modelFor, NAMES, providerSettings, roomLeft, type Route, routeProvider, type Standing, suitsAntigravity, taskOf } from "./providers.ts";
+import { agyShown, agyStanding, claudeGoesFirst, goToOther, modelFor, NAMES, providerSettings, roomLeft, type Route, routeProvider, type ShownLimits, type Standing, suitsAntigravity, taskOf } from "./providers.ts";
 import { search } from "./search.ts";
 import { claudeSettings, currentPlan, markBlocked, savePlan } from "./settings.ts";
 import { spareNow, tight } from "./spare.ts";
@@ -318,7 +318,10 @@ export class Runner extends EventEmitter<{ change: [] }> {
       if (run.quotaWait || run.error === LEGACY_QUOTA_WAIT) kind = "limit";
       else if (run.error) kind = run.tries ? "offline" : "limit";
       else return run.trigger === "update" ? "waits before it tries to fix the update again" : "waits for the 5-hour limit to start again, as it was asked to";
-      provider = run.quotaWait ?? run.provider ?? "claude";
+      // That wording is from when there was only Claude. Any other old run without a provider doesn't say whose it was.
+      const noted = run.quotaWait ?? run.provider ?? (run.error === LEGACY_QUOTA_WAIT ? "claude" : null);
+      if (!noted) return kind === "limit" ? "waits for a usage limit to start again" : `waits to try again, because its provider couldn't be reached (try ${run.tries + 1} of ${RETRY_MINUTES.length + 1} is next)`;
+      provider = noted;
     }
     if (kind === "limit") return `waits for ${NAMES[provider]}'s usage limit to start again`;
     return `waits to try again, because ${NAMES[provider]} couldn't be reached (try ${run.tries + 1} of ${RETRY_MINUTES.length + 1} is next)`;
@@ -395,10 +398,25 @@ export class Runner extends EventEmitter<{ change: [] }> {
   #agyPlan(routine: Routine): Pick<Standing, "plan" | "unknown" | "lacks" | "report"> {
     const plan = currentPlan(this.#d.db, Date.now(), "antigravity");
     if (plan?.blockedUntil) return { plan };
-    const { usage = null, usageCheckedAt = null, models = [] } = this.#d.antigravity?.state ?? {};
-    const model = this.#model(routine, "antigravity");
-    // A model that it doesn't offer is left out when the run starts.
-    return agyStanding(usage, usageCheckedAt, model && models.length && !models.includes(model) ? null : model);
+    const { usage = null, usageCheckedAt = null } = this.#d.antigravity?.state ?? {};
+    return agyStanding(usage, usageCheckedAt, this.#agyModel(this.#model(routine, "antigravity")));
+  }
+
+  /** A model that it doesn't offer is left out when the run starts. */
+  #agyModel(model: string | null): string | null {
+    const { models = [] } = this.#d.antigravity?.state ?? {};
+    return model && models.length && !models.includes(model) ? null : model;
+  }
+
+  /** The same for you to look at, with the model from Settings. It only goes by what's known already. Null if it isn't used here. */
+  agyLimits(now = Date.now()): ShownLimits | null {
+    const { db, antigravity } = this.#d;
+    const nothing = { windows: [], blockedUntil: null, at: null, old: false };
+    if (antigravity?.state.signedIn !== true) return this.#agyUnsure() ? { ...nothing, note: "Its limits aren't known right now, because it couldn't say whether it's signed in." } : null;
+    const found = currentPlan(db, now, "antigravity");
+    if (found?.blockedUntil) return { ...nothing, at: found.at, blockedUntil: found.blockedUntil, note: null };
+    const { usage, usageCheckedAt } = antigravity.state;
+    return agyShown(usage, usageCheckedAt, this.#agyModel(db.setting("antigravityModel") || null), now);
   }
 
   /** Who can work right now, and how much of their limits is left. */

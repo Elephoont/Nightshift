@@ -209,3 +209,38 @@ test("Claude availability notice describes the routines that need Claude", () =>
   assert.match(app(), /Routines that need Claude can’t use it until it’s available/);
 });
 
+test("each used-up plan gets a notice with its own name, if a routine would use it", () => {
+  const plan = { blockedUntil: 5, windows: [] };
+  const state = (provider: string, routines: object[] = []) => ({
+    inbox: [], routines, claude: { account: { signedIn: true }, plan }, codex: { provider, account: {}, plan },
+    antigravity: { account: {}, limits: plan }, gemini: {},
+  });
+  const named = (s: object) => [...component("App", {
+    useData: () => [s], readRoute: () => ["inbox"], TABS: [["inbox", "Inbox"]], connections: [], Page: "", when: () => "Today 17:43",
+  })().matchAll(/usage limit of your <ProviderLabel provider=(\w+)/g)].map((m: string[]) => m[1]);
+  assert.deepEqual(named(state("auto")), ["claude", "codex", "antigravity"]);
+  assert.deepEqual(named(state("claude")), ["claude"]);
+  assert.deepEqual(named(state("codex", [{ provider: "antigravity", enabled: true }, { provider: "claude", enabled: false }])), ["codex", "antigravity"]);
+  assert.deepEqual(named({ ...state("auto"), claude: { account: {}, plan: { ...plan, blockedUntil: null } }, antigravity: { account: {}, limits: null } }), ["codex"]);
+});
+
+test("plan cards show bars for every provider, and say what isn't known", () => {
+  const card = component("PlanCard", { WINDOWS: { five_hour: "5-hour limit", seven_day: "Weekly limit" }, when: (ms: number) => `Today ${ms}` });
+  const window = { name: "five_hour", used: 0.2, resetsAt: 7 };
+  const agy = (more: object, raw = "5-hour limit 80% left") => card({ provider: "antigravity", raw, plan: { windows: [], blockedUntil: null, at: 3, old: false, note: null, ...more } });
+  const shown = agy({ windows: [window, { name: "seven_day", used: 0.1, resetsAt: null }] });
+  assert.match(shown, /ProviderLabel provider=antigravity[\s\S]*5-hour limit<[\s\S]*value=0\.2[\s\S]*20% used, starts again today 7[\s\S]*Weekly limit<[\s\S]*10% used, no reset time known/);
+  assert.match(shown, /Checked today 3\./);
+  assert.match(shown, /<details[\s\S]*<pre>5-hour limit 80% left<\/pre>/);
+  assert.doesNotMatch(shown, /last answer to a routine/);
+  assert.match(agy({ windows: [window], old: true }), /Checked today 3, so more may be used by now\./);
+  const unknown = agy({ note: "Its limits aren't known right now, because its report couldn't be read." });
+  assert.match(unknown, /couldn't be read/);
+  assert.doesNotMatch(unknown, /meter|% used/);
+  assert.match(agy({ blockedUntil: 9 }), /Used up\. Nightshift tries again today 9\./);
+  assert.equal(card({ provider: "antigravity", plan: null }), null, "signed out");
+  assert.match(card({ provider: "codex", plan: { windows: [window], at: 3 } }), /provider=codex[\s\S]*From the last answer to a routine, today 3\./);
+  assert.equal(card({ provider: "codex", plan: { windows: [], at: 3 } }), null);
+  for (const page of ["Usage", "AntigravityAccount"]) assert.match(appSource.match(new RegExp(`^function ${page}\\([\\s\\S]*?^}`, "m"))![0], /<\$\{PlanCard\} plan=\$\{\S+limits\} provider="antigravity" raw=/, page);
+});
+

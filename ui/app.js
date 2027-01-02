@@ -618,7 +618,7 @@ function RulesEditor({ p, set }) {
   const risks = [
     p.otherCommands === "allow" && "Any command can run. Commands aren't held to the file rules, so it could read or change anything your Windows account can.",
     p.elsewhere.change === "allow" && "It can change files anywhere your Windows account can.",
-    p.elsewhere.read === "allow" && "It can read files anywhere, including saved sign-ins and keys, and what it reads is sent to Claude.",
+    p.elsewhere.read === "allow" && "It can read files anywhere, including saved sign-ins and keys, and what it reads is sent to whoever does the work: Anthropic for Claude, OpenAI for Codex, Google for Antigravity and Gemini.",
   ].filter(Boolean);
   return html`<div class="row small" style=${{ marginBottom: "14px" }}><span class="soft">Start from:</span>${STARTS.map(([label, change]) => html`<button type="button" onClick=${() => set(change)}>${label}</button>`)}</div>
     <${FileRules} p=${p} set=${set} />
@@ -978,12 +978,20 @@ const ModelField = ({ value, set, models, blank, id = "models", hint = "A short 
 
 const WINDOWS = { five_hour: "5-hour limit", seven_day: "Weekly limit", seven_day_opus: "Weekly limit for Opus", seven_day_sonnet: "Weekly limit for Sonnet" };
 
-/** What Anthropic or OpenAI said about your plan with the last answer. It covers everything you do with it. */
-function PlanCard({ plan, provider }) {
-  if (!plan?.windows.length) return null;
+/**
+ * What was last heard about your plan. It covers everything you do with it. Claude and Codex say it with each answer,
+ * and Antigravity in a report, of which "note" says what isn't known and "raw" is the wording.
+ */
+function PlanCard({ plan, provider, raw }) {
+  if (!plan || !(plan.windows.length || plan.blockedUntil || plan.note)) return null;
+  const low = (ms) => when(ms).replace(/^(Today|Tomorrow|Yesterday)/, (d) => d.toLowerCase());
+  const report = provider === "antigravity";
   return html`<div class="card"><b>Your <${ProviderLabel} provider=${provider} /> plan</b>
-    ${plan.windows.map((w) => html`<div class="plan" key=${w.name}><span>${WINDOWS[w.name] ?? w.name.replaceAll("_", " ")}</span><meter min="0" max="1" low="0.75" high="0.95" optimum="0" value=${w.used}></meter><span class="small">${Math.round(w.used * 100)}% used, starts again ${when(w.resetsAt).replace(/^(Today|Tomorrow)/, (d) => d.toLowerCase())}</span></div>`)}
-    <div class="small soft">Includes what you use yourself. From the last answer to a routine, ${when(plan.at).replace(/^(Today|Yesterday)/, (d) => d.toLowerCase())}.</div></div>`;
+    ${plan.windows.map((w, i) => html`<div class="plan" key=${i}><span>${WINDOWS[w.name] ?? w.name.replaceAll("_", " ").replace(/^[a-z]/, (l) => l.toUpperCase())}</span><meter min="0" max="1" low="0.75" high="0.95" optimum="0" value=${w.used} aria-label="How much is used"></meter><span class="small">${Math.round(w.used * 100)}% used, ${w.resetsAt === null ? "no reset time known" : `starts again ${low(w.resetsAt)}`}</span></div>`)}
+    ${plan.blockedUntil && html`<div class="small">Used up. Nightshift tries again ${low(plan.blockedUntil)}.</div>`}
+    ${plan.note && html`<div class="small">${plan.note}</div>`}
+    ${plan.at && html`<div class="small soft">Includes what you use yourself. ${report ? "Checked" : "From the last answer to a routine,"} ${low(plan.at)}${plan.old ? ", so more may be used by now" : ""}.</div>`}
+    ${raw && html`<details class="small"><summary>What it said</summary><pre>${raw}</pre></details>`}</div>`;
 }
 
 const INSTALL = "irm https://claude.ai/install.ps1 | iex";
@@ -1040,7 +1048,7 @@ function CodexAccount({ codex }) {
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>
     <${PlanCard} plan=${codex.plan} provider="codex" />
-    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic chooses between Claude, Codex and signed-in Antigravity each time a run starts, out of those that can work. Claude goes first while less than 80% of its tightest limit is used. From then on, or if that isn't known, it goes by the kind of work and how much each has left. A routine with a model of another maker goes by that from the start. The paid Gemini API is only used if you allow that below and none of them can work. The log of each run says who was chosen and why."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
+    <${Field} label="Who does the work" hint="For routines that don't pick one themselves. With Codex, what a routine reads goes to OpenAI instead of Anthropic. Automatic chooses between Claude, Codex and signed-in Antigravity each time a run starts, out of those that can work. Claude goes first while less than 80% of its tightest limit is used, except that a task rated small goes to Antigravity if that's known to have more than 30% left. From then on, or if that isn't known, it goes by the kind of work and how much each has left. A routine with a model of another maker goes by that from the start. The paid Gemini API is only used if you allow that below and none of them can work. The log of each run says who was chosen and why."><select value=${codex.provider} onChange=${(e) => save({ provider: e.target.value })}>${providerChoices.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><//>
     ${codex.provider === "codex" && a.signedIn === false && html`<div class="note bad">Routines can't run on Codex until you've signed in.</div>`}
     <${ModelField} id="codex-models" value=${model} set=${setModel} models=${a.models} blank="Codex's own default" hint="For runs on Codex." />
     <button class="main" onClick=${async () => (await save({ codexModel: model })) && toast("Saved.")}>Save model</button>`;
@@ -1168,10 +1176,10 @@ function DiscordServer({ discord: s }) {
     <${Field} label="Server"><select value=${chosen} disabled=${!servers} onChange=${(e) => setId(e.target.value)}><option value="">None</option>${(servers ?? (s.server ? [s.server] : [])).map((x) => html`<option key=${x.id} value=${x.id}>${x.name}</option>`)}</select><//>
     ${picked && !picked.full && html`<p class="small">${picked.may ? "The bot can keep the log there, but can't change everything." : "The bot may not do anything there yet."} This makes it an administrator of that server: <a href=${picked.link} target="_blank" rel="noreferrer">Let it manage ${picked.name}</a>. Then <button onClick=${look}>Look again</button></p>`}
     ${(id !== null || s.logProblem) && html`<div class="row"><button disabled=${busy || (!!chosen && !picked?.may)} onClick=${() => use(chosen)}>${busy ? "Saving..." : "Save server"}</button>${id !== null && html`<button onClick=${() => setId(null)}>Cancel</button>`}</div>`}
-    ${s.server && !s.logProblem && html`<${Check} checked=${s.board} set=${async (on) => (await act("PUT", "/discord/board", { on })) && toast(on ? "It's pinned in the log's channel." : "The overview is gone.")} label="Keep a live overview pinned in the log's channel" hint="One message that Nightshift keeps up to date: what's running, what waits for you, what comes next, the latest results and how much of your plan is used. It uses no tokens and doesn't notify you when it changes." />`}`;
+    ${s.server && !s.logProblem && html`<${Check} checked=${s.board} set=${async (on) => (await act("PUT", "/discord/board", { on })) && toast(on ? "It's pinned in the log's channel." : "The overview is gone.")} label="Keep a live overview pinned in the log's channel" hint="One message that Nightshift keeps up to date: what's running, what waits for you, what comes next, the latest results and how much of your plans is used. It uses no tokens and doesn't notify you when it changes." />`}`;
 }
 
-/** The channel where you can chat with Claude without a command. */
+/** The channel where you can chat with the agent without a command. */
 function DiscordChat({ discord: s }) {
   const [channels, setChannels] = useState(null);
   const [problem, setProblem] = useState(null);
@@ -1191,8 +1199,8 @@ function DiscordChat({ discord: s }) {
   const saved = s.chatChannel;
   const all = channels ?? (saved ? [saved] : []);
   const gone = channels && saved && !channels.some((x) => x.id === saved.id);
-  return html`<h3>Chat with Claude</h3>
-    <p class="small">In this channel you can write without a command. Each message there starts a thread, which is a conversation that Claude remembers. It has the rules of the Ask Claude routine, and asks in the thread before it does something that needs your yes. Whoever can see the channel can read along, but it only answers you.</p>
+  return html`<h3>Chat in a channel</h3>
+    <p class="small">In this channel you can write without a command. Each message there starts a thread, which is a conversation that the agent remembers. It has the rules of the Ask Claude routine, and asks in the thread before it does something that needs your yes. Whoever can see the channel can read along, but it only answers you.</p>
     ${problem && html`<p class="small">${problem}</p>`}
     ${gone && html`<div class="note">#${saved.name} isn't there any more. Pick another channel.</div>`}
     ${s.chat === "unread" && html`<div class="note">Discord doesn't let the bot read messages in your server yet, so it can't answer there. Everything else works. <button disabled=${busy} onClick=${allow}>Turn it on</button> Or do it yourself: on <a href="https://discord.com/developers/applications" target="_blank" rel="noreferrer">Discord's developer page</a>, pick the bot, open Bot, turn on <b>Message Content Intent</b> and save.</div>`}
@@ -1271,17 +1279,11 @@ function AntigravityAccount({ antigravity: s, chosen }) {
     ${chosen && a.signedIn === false && html`<div class="note bad">Routines can't run on Antigravity until you've signed in.</div>`}
     ${a.problem && html`<div class="note bad">${a.problem}</div>`}
     ${s.model && a.models.length > 0 && !a.models.includes(s.model) && html`<div class="note">Your account doesn't offer the model <code>${s.model}</code>, so runs use Antigravity's own default. Pick another one below, or leave it empty.</div>`}
-    ${s.plan?.blockedUntil && html`<div class="note">Antigravity says your quota is used up. Nightshift tries again ${when(s.plan.blockedUntil).replace(/^(Today|Tomorrow)/, (d) => d.toLowerCase())}.</div>`}
+    <${PlanCard} plan=${s.limits} provider="antigravity" raw=${a.usage} />
     ${a.signedIn && html`
-      <div class="card small">
-        <b>Google plan quota</b>
-        ${a.usage && a.usageCheckedAt
-          ? html`<p class="soft">Checked ${new Date(a.usageCheckedAt).toLocaleString()}. Select Look again for a fresh report.</p><pre>${a.usage}</pre>`
-          : html`<p class="soft">Quota and reset times are unavailable. Select Look again to check.</p>`}
-      </div>
       <${ModelField} id="antigravity-models" value=${model} set=${setModel} models=${a.models} blank="Antigravity's own default" hint="For runs on Antigravity. A routine's own model only counts there if it starts with gemini-." />
       <button class="main" onClick=${async () => (await act("PUT", "/antigravity", { model })) && toast("Saved.")}>Save model</button>
-      <p class="small soft">Pick Antigravity directly, or let Automatic use it when Claude has used 80% or more of a limit and Antigravity has more room, or when Claude and Codex can't work. Automatic goes by the report above and asks for a new one when it's older than 10 minutes. If the report can't be read, Antigravity's room counts as unknown. Plan left over still needs a provider that reports comparable quota windows. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
+      <p class="small soft">Pick Antigravity directly, or let Automatic use it: first for a task that's rated small, if more than 30% is left of each limit, and otherwise when Claude has used 80% or more of a limit and Antigravity has more room, or when Claude and Codex can't work. Automatic goes by the limits above and asks for a new report when the last one is older than 10 minutes. Look again does that too. If the report can't be read, Antigravity's room counts as unknown. Plan left over still needs a provider that reports comparable quota windows. AI credits are switched off for these runs, so they only use what your plan includes.</p>`}`;
 }
 
 function GeminiAccount({ g }) {
@@ -1367,6 +1369,7 @@ function Usage({ state }) {
     ${u.overLimit && html`<div class="note">Your routines will probably go over your limit of ${count(u.overLimit)} tokens a day. Once they're there, none starts until the next day. You can change the limit under <a href="#/settings">Settings</a>.</div>`}
     <${PlanCard} plan=${state.claude.plan} provider="claude" />
     <${PlanCard} plan=${state.codex.plan} provider="codex" />
+    <${PlanCard} plan=${state.antigravity.limits} provider="antigravity" raw=${state.antigravity.account.usage} />
     ${u.tips?.length > 0 && html`<div class="card"><b>Worth a look</b>${u.tips.map((t) => html`<p class="small" key=${t.id + t.text}><a href="#/routines/${t.id}">${t.name}</a>: ${t.text}</p>`)}
       <div class="small soft">From each routine's last 5 runs. Nightshift works this out itself, so it uses no tokens.</div></div>`}
     <div class="card"><${DaysChart} days=${u.days} count=${count} label=${`Tokens per day. ${count(u.used)} used so far, ${whole(u)} expected by ${lastDay}. The same numbers are in the table below.`} />
@@ -1434,7 +1437,9 @@ function App() {
   useEffect(() => void (document.title = `${waiting ? `(${waiting}) ` : ""}${TABS.find(([v]) => v === view)[1]} - Nightshift`), [view, waiting]);
   if (state) connections = state.connections;
   const account = state?.claude.account;
-  const plan = state?.claude.plan;
+  /** Plans that are used up, as far as a routine that's on would use them. */
+  const usedUp = !state ? [] : [["claude", state.claude.plan], ["codex", state.codex.plan], ["antigravity", state.antigravity.limits]].filter(([id, plan]) =>
+    plan?.blockedUntil && [state.codex.provider, ...state.routines.filter((r) => r.enabled).map((r) => r.provider)].some((p) => p === id || p === "auto"));
   const codexWorks = state && ((state.antigravity.account.signedIn === true && state.codex.provider === "antigravity") || (state.codex.account.signedIn === true && ["codex", "auto"].includes(state.codex.provider)) || (state.gemini.has && (state.codex.provider === "gemini" || (state.codex.provider === "auto" && state.gemini.auto))));
   return html`<div id="layout">
     <nav id="side" aria-label="Main">
@@ -1446,7 +1451,7 @@ function App() {
       ${gone ? html`<${Problems} list=${[gone]} />` : error && state && html`<${Problems} list=${error.problems} />`}
       ${state?.paused && html`<div class="note">Everything is paused. Runs in progress will finish, but nothing new starts.</div>`}
       ${account && !codexWorks && view !== "settings" && (account.signedIn === false || account.missing) && html`<div class="note bad item"><span>${account.path ? "The Claude CLI isn't signed in" : "The Claude CLI isn't on this PC"}. Routines that need Claude can’t use it until it’s available.</span><a class="button" href="#/settings">${account.path ? "Sign in" : "See Settings"}</a></div>`}
-      ${plan?.blockedUntil && html`<div class="note">Your Claude plan's usage limit is used up. Routines waiting for Claude quota can retry ${when(plan.blockedUntil).replace(/^Today /, "at ")}.</div>`}
+      ${usedUp.map(([id, plan]) => html`<div class="note" key=${id}>The usage limit of your <${ProviderLabel} provider=${id} /> plan is used up. Routines waiting for it can try again ${when(plan.blockedUntil).replace(/^Today /, "at ").replace(/^Tomorrow/, "tomorrow")}.</div>`)}
       ${state ? html`<${Page} route=${route} state=${state} />` : html`<${Missing} error=${error} />`}
     </main>
     ${message && html`<div id="toast" role="status">${message}</div>`}

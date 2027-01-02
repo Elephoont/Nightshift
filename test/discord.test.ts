@@ -159,7 +159,7 @@ describe("Discord", { skip, timeout: 420_000 }, () => {
     discord.slash("run", { routine: "backup" });
     await message("that it doesn't know that one", (m) => m.content.startsWith("I don't know a routine"));
     discord.slash("limits");
-    await message("the limits", (m) => m.content.includes("tokens today"));
+    await message("the limits", (m) => /^\*\*Claude, 5-hour limit\*\*: 25% used, starts again <t:\d+:R>\n[\s\S]*tokens today/.test(m.content));
     discord.slash("stop");
     await message("that nothing runs", (m) => m.content === "Nothing is running.");
     discord.slash("pause");
@@ -298,11 +298,11 @@ describe("Discord", { skip, timeout: 420_000 }, () => {
     await app.run(quiet);
     const entry = await message("the entry", (m) => m.content.includes("**Nothing new today**"));
     assert.deepEqual([entry.channel, entry.buttons], [log.id, []]);
-    assert.match(entry.content, /^✅ .*\nQuiet one, \d+ (?:s|min), \d+ tool calls?, [\d,]+ tokens\n\nNothing new today in full$/);
+    assert.match(entry.content, /^✅ .*\nQuiet one, Claude, \d+ (?:s|min), \d+ tool calls?, [\d,]+ tokens\n\nNothing new today in full$/);
 
     const tell = (title: string) => `[[tool:mcp__nightshift__message_user ${JSON.stringify({ title, message: "The disk is almost full" })}]]`;
     const run = await app.run(await create("Messenger", `${["One", "Two", "Three", "Four"].map(tell).join(" ")} ${report("Told you")}`));
-    await message("the third message", (m) => m.channel === "77" && m.content.startsWith("**Three**\nMessenger\n\nThe disk"));
+    await message("the third message", (m) => m.channel === "77" && m.content.startsWith("**Three**\nMessenger, Claude\n\nThe disk"));
     await message("its entry", (m) => m.channel === log.id && m.content.includes("**Told you**"));
     assert.ok(!discord.sent.some((m) => m.content.includes("**Four**") || (m.channel === "77" && /Nothing new today|Told you/.test(m.content))));
     assert.deepEqual((await app.api("GET", "/state")).inbox.filter((i: any) => i.runId === run.id).map((i: any) => [i.kind, i.title]).reverse(), [["message", "One"], ["message", "Two"], ["message", "Three"]]);
@@ -325,7 +325,7 @@ describe("Discord", { skip, timeout: 420_000 }, () => {
     assert.match(asked.content, /It deletes something[\s\S]*#general in My place[\s\S]*DELETE \/channels\/901/);
     assert.equal(asked.channel, "77");
     discord.say("ask something else meanwhile");
-    await message("that it's still busy", (m) => m.content.startsWith("Claude is still busy"));
+    await message("that it's still busy", (m) => m.content.startsWith("The agent is still busy"));
     discord.press(asked.buttons[1].custom_id);
     await message("the answer", (m) => m.channel === "77" && m.content.startsWith("**Set it up**"));
     const names = () => discord.guild.channels.map((c) => c.name);
@@ -430,7 +430,7 @@ describe("Discord", { skip, timeout: 420_000 }, () => {
     const asked = async () => (await app.api("GET", "/state")).waits.find((w: any) => w.routineName === "Ask Claude");
     await until("the question to wait", async () => (await asked())?.until);
     discord.say("ask what's the second thing");
-    await message("that it's busy", (m) => m.content.startsWith("Claude is still busy with what you asked before"));
+    await message("that it's busy", (m) => m.content.startsWith("The agent is still busy with what you asked before"));
     assert.equal((await asked()).until, api.resetsAt);
 
     api.trouble = null;
