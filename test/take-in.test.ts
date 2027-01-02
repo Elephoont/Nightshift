@@ -9,7 +9,7 @@ import { describe, test, type TestContext } from "node:test";
 import { APP_ROOT } from "../src/config.ts";
 import { type ConnectionContext, CONNECTIONS } from "../src/connections.ts";
 import { GITHUB_MANAGE, type GitHubHands, manageGitHubRepo, type TakesIn } from "../src/github-management.ts";
-import { aboutRole, setStanding, standing, standingSettings } from "../src/role.ts";
+import { aboutRole, beforeContributing, setStanding, type Standing, standing, standingSettings } from "../src/role.ts";
 import { Runner, type RunnerDeps } from "../src/runner.ts";
 import { Db } from "../src/store/db.ts";
 import { Routines } from "../src/store/routines.ts";
@@ -420,7 +420,12 @@ test("a contributor's pull request into the main repository comes from their for
   let db = new Db(paths.db);
   const sent: { at: string; body: unknown }[] = [];
   let status = 201;
-  const send = (async (url, init) => (sent.push({ at: new URL(String(url)).pathname, body: JSON.parse(String(init?.body)) }), Response.json({ number: 8 }, { status }))) as typeof fetch;
+  const send = (async (url, init) => {
+    // Whether the branch is recent enough has a test of its own.
+    if (new URL(String(url)).pathname.includes("/compare/")) return Response.json({ behind_by: 0 });
+    sent.push({ at: new URL(String(url)).pathname, body: JSON.parse(String(init?.body)) });
+    return Response.json({ number: 8 }, { status });
+  }) as typeof fetch;
   const open = (head: string, into = repo) => manageGitHubRepo(into, () => ({ repo: into, token: "secret-token" }), "create_pull", { title: "Add a thing", body: "Why", head, base: "main" }, send, undefined, { standing: () => standing(db) });
   const goes = async (head: string, into = repo) => {
     sent.length = 0;
@@ -473,6 +478,100 @@ test("a contributor's pull request into the main repository comes from their for
   } finally {
     db.close();
   }
+});
+
+test("a contributor's pull request is only sent from a branch that's pushed and recent", async () => {
+  const clone = tempDir();
+  const commit = (name: string, hoursAgo: number) => {
+    const at = new Date(Date.now() - hoursAgo * 3_600_000).toISOString();
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", name], { cwd: clone, env: { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at }, stdio: "ignore" });
+  };
+  git(clone, "init", "-b", "main");
+  commit("Start", 90);
+  git(clone, "branch", "stale");
+  commit("Second", 30);
+  git(clone, "branch", "drifted");
+  commit("Third", 2);
+  commit("Fourth", 1);
+  for (const branch of ["stale", "drifted"]) {
+    git(clone, "switch", branch);
+    commit(`A feature on ${branch}`, 0);
+  }
+  git(clone, "switch", "-c", "feature/fresh", "main");
+  commit("A fresh feature", 0);
+
+  const asked: string[] = [];
+  let posts = 0;
+  let broken: RegExp | null = null;
+  /** Answers like GitHub, from that folder. The fork has the same branches. */
+  const send = (async (url, init) => {
+    const { pathname, searchParams } = new URL(String(url));
+    const at = decodeURIComponent(pathname).replace(/^\/repos\/[^/]+\/[^/]+/, "");
+    if (init?.method === "POST") return posts++, Response.json({ number: 8 }, { status: 201 });
+    asked.push(at);
+    if (broken?.test(at)) return Response.json({}, { status: 500 });
+    try {
+      if (at.startsWith("/branches/")) return Response.json({ commit: { sha: git(clone, "rev-parse", "--verify", at.slice(10)) } });
+      if (at === "/commits") {
+        const found = git(clone, "rev-list", "-1", `--before=${searchParams.get("until")}`, searchParams.get("sha")!);
+        return Response.json(found ? [{ sha: found }] : []);
+      }
+      const [, base, head] = /^\/compare\/(.+)\.\.\.friend:(.+)$/.exec(at)!;
+      assert.equal(searchParams.get("page"), "2", "without the changed files, which can be too large to read");
+      return Response.json({ behind_by: Number(git(clone, "rev-list", "--count", `${head}..${base}`)) });
+    } catch {
+      return Response.json({}, { status: 404 });
+    }
+  }) as typeof fetch;
+  const db = new Db(tempPaths().db);
+  const open = async (head: string, { into = repo, base = "main" } = {}) => {
+    asked.length = posts = 0;
+    const said = await manageGitHubRepo(into, () => ({ repo: into, token: "secret-token" }), "create_pull", { title: "Add a thing", head, base }, send, undefined, { standing: () => standing(db) }).then(() => "sent", (e: Error) => e.message);
+    assert.equal(posts, said === "sent" ? 1 : 0);
+    return said;
+  };
+  try {
+    setStanding(db, "contributor", repo, "friend/app");
+    assert.equal(await open("friend:feature/fresh"), "sent");
+    assert.deepEqual(asked, ["/compare/main...friend:feature/fresh"]);
+    assert.equal(await open("friend:drifted"), "sent", "main moved on in the last hours");
+    assert.match(await open("friend:stale"), /^friend:stale is 3 commits behind main of me\/app\. It may only lack commits from the last 6 hours.*nothing was sent.*git fetch upstream and git merge upstream\/main.*push/);
+    assert.match(await open("friend:unpushed"), /doesn't know the branch friend:unpushed\. Push it to the fork friend\/app first/);
+    assert.match(await open("friend:feature/fresh", { base: "nowhere" }), /couldn't check whether friend:feature\/fresh is recent enough, so nothing was sent/);
+    for (const at of [/^\/compare/, /^\/commits/]) {
+      broken = at;
+      assert.match(await open("friend:drifted"), /couldn't check whether friend:drifted is recent enough, so nothing was sent\. GitHub request failed \(HTTP 500\)/);
+    }
+    broken = null;
+
+    // Everyone else goes on as before, without a question to GitHub.
+    const free = async (head: string, into = repo) => {
+      assert.equal(await open(head, { into }), "sent");
+      assert.deepEqual(asked, []);
+    };
+    await free("stale", "friend/app");
+    for (const role of ["main", "use", ""]) {
+      db.setSetting("role", role);
+      await free("friend:stale");
+    }
+    db.setSetting("role", "contributor");
+    db.setSetting("forkRepo", "");
+    await free("friend:stale");
+  } finally {
+    db.close();
+  }
+});
+
+test("a contributor's ready-made routine says what has to be done first", () => {
+  const ready = { origin: "Friend/App", upstream: "me/app", github: true };
+  const friend = { role: "contributor" as const, repo, fork: "friend/app" };
+  assert.deepEqual(beforeContributing(friend, ready), []);
+  const first = (who: Standing, now = ready) => beforeContributing(who, now)[0];
+  for (const role of [null, "use" as const]) assert.match(first({ role, repo: null, fork: null }), /choose Contributor/);
+  assert.match(first({ ...friend, fork: null }), /enter your fork/);
+  assert.match(first(friend, { ...ready, origin: "me/app" }), /isn't a clone of friend\/app/);
+  assert.match(first(friend, { ...ready, upstream: null! }), /git remote add upstream https:\/\/github\.com\/me\/app\.git/);
+  assert.match(first(friend, { ...ready, github: false }), /save a token/);
 });
 
 test("an installation from before is asked once, and goes on as it was until then", async () => {

@@ -52,7 +52,7 @@ Under **Settings**, **Updates**, you choose what this copy is for:
 | **Contributor** | Someone who sends changes to the main repository as pull requests | Publish releases, take in pull requests, merge into the main repository |
 | **Main** | The one where versions are made | Nothing extra. It may publish releases and [take in pull requests](#take-in-a-pull-request) |
 
-Contributor and Main need the name of the main repository. A Contributor also enters their fork, their own copy of it on GitHub, and then pull requests into the main repository can only come from there, as [the guide for contributors](#work-on-nightshift-from-a-fork) explains. Nightshift suggests both from the source folder's Git if it can. A Contributor from before 1.18.63 is asked for the fork on that page, and can go on as before until it's saved. If you enter a main repository for **Only use it**, routines can't merge into it either. Only you can change this. Agents that can update Nightshift or manage a repository are told what it is. Changing it doesn't change any file or routine.
+Contributor and Main need the name of the main repository. A Contributor also enters their fork, their own copy of it on GitHub, and then pull requests into the main repository can only come from there, as [the guide for contributors](#work-on-nightshift-from-a-fork) explains. Nightshift suggests both from the source folder's Git if it can. A Contributor from before 1.18.63 is asked for the fork on that page, and can go on as before until it's saved. If you go back to **Only use it**, the main repository you saved is kept, and routines still can't merge into it. Only you can change this. Agents that can update Nightshift or manage a repository are told what it is. Changing it doesn't change any file or routine.
 
 An installation from before 1.18.62 isn't any of these until you choose, and its inbox asks you once. Until then it goes on as before, but it can't take in pull requests, and it doesn't merge someone else's pull request on GitHub if its own source comes from that repository.
 
@@ -172,15 +172,17 @@ If a run can't start yet or needs your answer, **Waiting** at the top of the **R
 
 ## Ready-made routines
 
-**New routine** offers three to start from. Pick a folder, change what you like and save.
+**New routine** offers these to start from. Fill in what's missing, change what you like and save.
 
 | | What it does | When |
 |---|---|---|
+| Contribute to Nightshift | Builds one small feature at a time in your clone of Nightshift and sends it as a pull request. For [a contributor](#work-on-nightshift-from-a-fork), and not shown on the main Nightshift. | When you start it |
 | Daily git summary | What changed since the last summary, and what isn't committed or pushed yet | Weekdays at 07:45 |
 | Dependency check | Which npm packages are vulnerable or outdated, and which updates are worth doing | Mondays at 07:30 |
+| [Review pull requests](#review-pull-requests-from-friends) | Reviews and discusses pull requests from people you name, and asks you before it merges one | On news from GitHub |
 | Workflow review | At most five suggestions to save you time, with evidence for each | Fridays at 15:00 |
 
-They only read. Each one is a file in `templates\`. To add your own, copy one under a new name.
+Only the first one can change files or run commands. Each one is a file in `templates\`. To add your own, copy one under a new name.
 
 ## Connections
 
@@ -405,12 +407,21 @@ This is for a friend who adds something to Nightshift and sends it to the main r
 
    **A classic token reaches more than this one repository.** Whoever has it can change code, issues and pull requests in every public repository that you may write to, and comment on any other. It doesn't reach private ones. So give it an end date, and delete it on GitHub when you stop. Nightshift only lets a routine use it for the repository you enter for that routine.
 6. Sign Git in on this PC, because it doesn't use that token. Git for Windows opens a sign-in in your browser at the first `git push`.
-7. Create a routine for the work:
-   - **Folder:** your clone, with **Work directly in the folder**. In a copy, its commits would be thrown away.
-   - **GitHub repository management:** the **main** repository, `Elephoont/Nightshift`, and not your fork, because that's where pull requests are opened.
-   - **Commands:** let it ask you for `git push *`, at least at first.
+7. Under **New routine**, pick **Contribute to Nightshift**. It's recommended there once you've done steps 4 and 5, and otherwise says what's missing. Your clone and the main repository are filled in. Look at its rules and press **Create routine**. It works directly in the clone, because in a copy its commits would be thrown away.
 
-**For each change:**
+**The routine does this each time you start it:**
+
+1. It answers reviews on your open pull requests. Only if there are none does it start something new, one feature at a time.
+2. It takes an idea about Nightshift from your ideas board, an open issue, or something small of its own. It skips what someone else says they're working on.
+3. It says on GitHub what it takes on, in a comment on the issue or in a new issue called `Working on: ...`. Do the same if you build something by hand, so that nobody else builds it too.
+4. It builds it with a test on a branch from the newest main, and runs the type check and all tests.
+5. It pushes the branch to your fork and opens the pull request, or updates the one there is.
+
+**It asks you** before each `git push`, and for every command that isn't on its list, such as `npm test` and `npm run typecheck`. If you press **Always allow** for those two, it can work while you're away until it wants to push. Tests run the code in the folder with everything your Windows account can do, so only do that if you trust what's in it. Force pushes and `git reset --hard` are refused.
+
+Start it by hand until you like what it does. Then you can give it a schedule.
+
+**For a change that you make yourself:**
 
 1. Start a new branch from the newest main. One branch per feature:
 
@@ -421,7 +432,9 @@ This is for a friend who adds something to Nightshift and sends it to the main r
 
 2. Make the change, with a test for it. Leave the version number as it is, because the main Nightshift sets it. `npm test` runs the tests and `npm run typecheck` checks the types. To try it in your own Nightshift, press **Install** under **Settings**, **Updates**. That installs what's in the folder at that moment.
 3. Commit it and push the branch to your fork: `git push -u origin my-feature`
-4. Have the routine open the pull request with `create_pull`: `YOU:my-feature` as `head` and `main` as `base`. You can also do it on GitHub.
+4. Open the pull request on GitHub, or have a routine do it with `create_pull`: `YOU:my-feature` as `head` and `main` as `base`.
+
+**The branch has to be recent.** Main moves several times a day. Before Nightshift sends a contributor's pull request, it asks GitHub which commits of main the branch lacks. Ones from the last 6 hours may be missing. If an older one is missing, nothing is sent, and the routine is told to fetch main, merge it, test and push. If GitHub can't answer, nothing is sent either. This is only checked when a pull request is opened, and not when you open it on GitHub yourself.
 
 **What happens then:** the pull request is reviewed, and comments on it can come from an AI. If the owner of the main Nightshift says yes, it's [taken into its source](#take-in-a-pull-request), tested and published with the next version. It isn't merged on GitHub. It's closed with a comment that says which version has it, and the commit on main names you. So **Closed** doesn't mean it was turned down.
 
@@ -439,7 +452,10 @@ If Git reports a conflict, solve it in the files it names, or go back with `git 
 If the pull request can't be opened:
 
 - **It has to come from its fork:** the head needs your name in front, as `YOU:my-feature`.
-- **GitHub refused this pull request:** the branch isn't pushed, has nothing that main doesn't, or has a pull request already.
+- **It's some commits behind main:** run the two commands above on your branch, test it, push it and try again.
+- **GitHub doesn't know the branch:** it isn't pushed to your fork yet, or its name is different there.
+- **Nightshift couldn't check whether it's recent enough:** the message says why, such as GitHub being out of reach. Try again later.
+- **GitHub refused this pull request:** the branch has nothing that main doesn't, or has a pull request already.
 - **GitHub denied access, or couldn't find it:** usually the token is a fine-grained one, or lacks `public_repo`.
 
 ### Take in a pull request
@@ -466,7 +482,7 @@ The inbox then names the pull request, and the line that credits its author in t
 3. `git -C "SOURCE" diff --cached --name-only` has to show nothing.
 4. `git -C "SOURCE" fetch origin main`
 5. `git -C "SOURCE" reset --mixed FETCH_HEAD` moves Git to main and changes no file. Never use `--hard` here, because that overwrites your work.
-6. `git -C "SOURCE" ls-files --deleted` has to show nothing. What it does show is on main and missing in your folder.
+6. `git -C "SOURCE" ls-files --deleted` has to show nothing. What it does show is on main and missing in your folder, such as `.github`. Unless someone deleted it on purpose, bring it back with `git -C "SOURCE" restore` and its paths, such as `git -C "SOURCE" restore .github`. Only give it paths from this list, because it overwrites files that are there.
 7. `git -C "SOURCE" diff --stat` should only show work that's newer than main. Anything else is something that main has and your folder would undo.
 
 To go back, use `git -C "SOURCE" reset --mixed` with the commit from step 2. Each time main moves, the folder needs steps 3 to 7 again.

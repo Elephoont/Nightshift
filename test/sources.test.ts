@@ -231,10 +231,26 @@ describe("past sessions", () => {
   });
 });
 
-test("every template makes a routine that only reads", () => {
+test("the contributor's template may do what it says, asks before a push, and can't throw work away", () => {
+  const t = templates().find((t) => t.for === "contributor")!;
+  const routine = parseRoutine(t.id, { name: t.title, ...t.settings }, t.instructions, "C:\\data");
+  assert.deepEqual([routine.changes, routine.updates, routine.createRoutines, routine.schedule, routine.permissions.elsewhere], ["direct", "refuse", "refuse", null, { read: "refuse", change: "refuse" }]);
+  const ctx = { ...context(tempDir()), permissions: routine.permissions };
+  const answers = (command: string) => decide({ tool: "PowerShell", input: { command } }, ctx).action;
+  // Every command that its instructions name, so the two can't drift apart.
+  const named = [...new Set([...t.instructions.matchAll(/`((?:git|npm) [^`]+)`/g)].map(([, command]) => command))];
+  assert.ok(named.length >= 8, named.join(", "));
+  for (const command of named.filter((c) => c !== "git add")) assert.equal(answers(command), /^(git push|npm)/.test(command) ? "ask" : "allow", command);
+  for (const command of ["git add src/role.ts test/take-in.test.ts", 'git commit -m "Add a button (and a test)"', "git switch my-feature", "git log --oneline -5 upstream/main", "git diff upstream/main", "git show HEAD"]) assert.equal(answers(command), "allow", command);
+  for (const command of ["git push --force", "git push -f", "git push origin my-feature --force-with-lease", "git push origin -f my-feature", "git push origin +my-feature", 'git -C . push "--force"', "git reset --hard", "git reset --hard upstream/main", "git reset -q --hard", "git switch --discard-changes main", "git switch --forc main", "git switch -f main"]) assert.equal(answers(command), "refuse", command);
+  for (const command of ["git push", "git push upstream main", "git push origin --delete my-feature", "git reset", "git clean -fd", "git checkout .", "git rebase main", "git diff --output=x.txt", "npm publish", "gh pr merge 7"]) assert.equal(answers(command), "ask", command);
+});
+
+test("every template for everyone makes a routine that only reads", () => {
   const all = templates();
-  assert.deepEqual(all.map((t) => t.id), ["dependency-check", "git-summary", "review-pull-requests", "workflow-review"]);
-  for (const t of all) {
+  assert.deepEqual(all.map((t) => t.id), ["contribute-to-nightshift", "dependency-check", "git-summary", "review-pull-requests", "workflow-review"]);
+  assert.deepEqual(all.filter((t) => t.for).map((t) => [t.id, t.for]), [["contribute-to-nightshift", "contributor"]]);
+  for (const t of all.filter((t) => !t.for)) {
     const routine = parseRoutine(t.id, { name: t.title, ...t.settings }, t.instructions, "C:\\data");
     const { ownFolder, elsewhere, files, otherCommands, commands, otherSites, sites } = routine.permissions;
     assert.deepEqual([ownFolder, elsewhere.change, otherCommands, commands, otherSites, sites], [{ read: "allow", change: "refuse" }, "refuse", "refuse", [], "refuse", []], t.id);
@@ -243,6 +259,7 @@ test("every template makes a routine that only reads", () => {
   const own = tempDir();
   put(path.join(own, "good.yaml"), "title: T\nabout: A\ninstructions: Do it");
   put(path.join(own, "bad.yaml"), "title: T\ntypo: 1");
+  put(path.join(own, "role.yaml"), "title: T\nabout: A\nfor: main\ninstructions: Do it");
   const { error } = console;
   console.error = () => {};
   try {

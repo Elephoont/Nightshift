@@ -777,7 +777,7 @@ function useDraft(name, start) {
   return [f, setF, note, drop];
 }
 
-function RoutineForm({ id, initial, state, draft }) {
+function RoutineForm({ id, initial, state, draft, before }) {
   const [f, setF, restored, drop] = useDraft(id ?? `new ${draft}`, () => ({
     ...initial,
     own: initial.folder !== "sandbox", path: initial.folder === "sandbox" ? "" : initial.folder,
@@ -824,6 +824,7 @@ function RoutineForm({ id, initial, state, draft }) {
 
   return html`<a class="back" href=${id ? `#/routines/${id}` : "#/routines"}>${id ? initial.name : "Routines"}</a>
     <div class="head" ref=${top}><h1>${id ? "Edit routine" : "New routine"}</h1></div>
+    ${before?.length > 0 && html`<div class="note"><b>Before this routine can work</b><ul>${before.map((step) => html`<li>${step}</li>`)}</ul>Then open this form again. It fills in what you chose. <a href="#/settings">Open Settings</a></div>`}
     ${restored}
     <${Problems} list=${problems} />
     <form onSubmit=${save}>
@@ -921,12 +922,12 @@ function NewRoutine({ from, copyOf, state }) {
   if (from === "copy") return html`<${EditRoutine} id=${copyOf} state=${state} copy />`;
   if (from === "blank") return html`<${RoutineForm} initial=${BLANK} state=${state} draft="blank" />`;
   const chosen = templates?.find((t) => t.id === from);
-  if (chosen) return html`<${RoutineForm} initial=${chosen.routine} state=${state} draft=${from} />`;
+  if (chosen) return html`<${RoutineForm} initial=${chosen.routine} state=${state} draft=${from} before=${chosen.before} />`;
   if (!templates || from) return html`<${Missing} error=${error ?? (templates && { problems: ["There's no template with that name."] })} />`;
-  const card = (id, title, about, when) => html`<a class="card pick" href="#/routines/new/${id}" key=${id}><b>${title}</b><span>${about}</span>${when && html`<span class="small soft">${when}</span>`}</a>`;
+  const card = (id, title, about, when, { recommended, before = [] } = {}) => html`<a class="card pick" href="#/routines/new/${id}" key=${id}><b>${title}</b>${recommended && html`<span class="small"><b>Recommended,</b> because you're a contributor</span>`}<span>${about}</span>${before.length > 0 && html`<span class="small"><b>First:</b> ${before[0]}</span>`}${when && html`<span class="small soft">${when}</span>`}</a>`;
   return html`<a class="back" href="#/routines">Routines</a><div class="head"><h1>New routine</h1></div>
     <p>Start from an empty form or a ready-made routine. You can change everything before you save it.</p>
-    <div class="picks">${card("blank", "Empty form", "Write your own instructions.")}${templates.map((t) => card(t.id, t.title, t.about, describeStart(t.routine)))}</div>`;
+    <div class="picks">${card("blank", "Empty form", "Write your own instructions.")}${templates.map((t) => card(t.id, t.title, t.about, describeStart(t.routine), t))}</div>`;
 }
 
 function EditRoutine({ id, state, copy }) {

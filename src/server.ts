@@ -32,13 +32,15 @@ import type { Db } from "./store/db.ts";
 import { googleModels, validModel } from "./gemini.ts";
 import { checkPc } from "./check.ts";
 import { claudeSettings, currentPlan, parseClaudeSettings } from "./settings.ts";
+import { beforeContributing, sameRepo } from "./role.ts";
 import type { LoadedRoutine, Routines } from "./store/routines.ts";
 import { Reader, ValidationError } from "./store/validate.ts";
 import { developmentHandoff, DEVELOPMENT_HANDOFF_SETTING } from "./start.ts";
 import { MOST_BYTES, onlyPictures, shown } from "./pictures.ts";
 import { hasShortcut, PLACES, setShortcut } from "./shortcuts.ts";
 import { listChats, markChatRead, readChat, sayInChat, stopChat } from "./talk.ts";
-import { templates } from "./templates.ts";
+import { originOf } from "./take-in.ts";
+import { type Template, templates } from "./templates.ts";
 import { tips } from "./tips.ts";
 import { notifyMe } from "./tray.ts";
 import { type BriefSettings, NOTIFY_ME, type Routine } from "./types.ts";
@@ -655,19 +657,31 @@ export function createServer(d: ServerDeps): Hono {
 
   /** Ready to fill in the form with. The folder is left for you to choose, and so are a repository and people on GitHub. */
   const unfilled = ({ github, githubManageRepo }: Routine) => ({ github: github && { ...github, repo: "", ...(github.people && { people: [] }) }, githubManageRepo: githubManageRepo && "" });
-  app.get("/api/templates", (c) =>
-    c.json(
-      templates().flatMap(({ id, title, about, settings, instructions }) => {
+  app.get("/api/templates", (c) => {
+    const { standing, source } = d.updater;
+    const [origin, upstream] = [source && originOf(source), source && originOf(source, "upstream")];
+    const contributor = standing.role === "contributor";
+    const github = d.db.setting("githubManagement") === "yes" && !!d.secrets.get("github");
+    /** What a contributor has chosen already. The source folder only if it's a clone of their fork. */
+    const known = () => ({ githubManageRepo: (contributor && standing.repo) || "", folder: contributor && sameRepo(origin, standing.fork) ? source! : "" });
+    const shown = templates().filter((t) => !t.for || standing.role !== "main");
+    // What's made for this role comes first, and what's made for another one last.
+    const place = (t: Template) => (!t.for ? 1 : contributor ? 0 : 2);
+    return c.json(
+      shown.sort((a, b) => place(a) - place(b)).flatMap(({ id, title, about, for: role, settings, instructions }) => {
         try {
           const routine = d.routines.check({ name: title, ...settings }, instructions);
-          return [{ id, title, about, routine: { ...routine, ...unfilled(routine), folder: settings.folder === "sandbox" ? "sandbox" : "" } }];
+          return [{
+            id, title, about, recommended: !!role && contributor, before: role ? beforeContributing(standing, { origin, upstream, github }) : [],
+            routine: { ...routine, ...unfilled(routine), folder: settings.folder === "sandbox" ? "sandbox" : "", ...(role && known()) },
+          }];
         } catch (e) {
           console.error(`Skipped the template ${id}: ${(e as Error).message}`);
           return [];
         }
       }),
-    ),
-  );
+    );
+  });
 
   app.get("/api/about-me", (c) => c.json({ text: readFile(d.paths.aboutMe) }));
   app.put("/api/about-me", async (c) => {

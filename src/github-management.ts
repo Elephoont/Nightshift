@@ -286,6 +286,8 @@ const oneLine = (value: unknown, max = 300) => String(value ?? "unknown").replac
 const SHOWN_FILES = 100;
 /** GitHub lists no more commits of a pull request than this. */
 const MOST_COMMITS = 250;
+/** A contributor's branch may lack commits of the main repository that are newer than this. */
+const RECENT_HOURS = 6;
 
 /** Bind the run to its starting repository, checking saved settings again before every request. */
 export function githubManagementAccess(db: Db, routines: Routines, id: string, startRepo: string | null, getToken?: () => string | null) {
@@ -513,6 +515,35 @@ export async function manageGitHubRepo(
     return role === "main" ? sameRepo(main, repo) : role === null && sameRepo(hands.takeIn?.origin(), repo);
   };
 
+  /** How many commits of "base" a branch lacks. */
+  const lacks = async (head: string, base: string): Promise<number> => {
+    // The first page also has every changed file, which can be more than is read here. The counts are on each page.
+    const found = await request(`${root}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1&page=2`) as { behind_by?: unknown } | null;
+    if (!Number.isSafeInteger(found?.behind_by)) throw new Error("GitHub didn't say how many commits are missing.");
+    return found!.behind_by as number;
+  };
+  /**
+   * A contributor's pull request starts from a recent base, so that what's reviewed is what gets tested. The base moves
+   * several times a day, so the newest commits may be missing. Throws if it's older, or if that isn't certain.
+   */
+  const checkFresh = async (head: string, base: string, fork: string): Promise<void> => {
+    let missing: number;
+    try {
+      missing = await lacks(head, base);
+      if (!missing) return;
+      const query = new URLSearchParams({ sha: base, until: new Date(Date.now() - RECENT_HOURS * 3_600_000).toISOString(), per_page: "1" });
+      const older = await request(`${root}/commits?${query}`) as { sha?: unknown }[];
+      if (!Array.isArray(older)) throw new Error("GitHub did not return a list of commits.");
+      if (!older.length || !(await lacks(head, sha(older[0]?.sha)))) return;
+    } catch (error) {
+      // It says the same if it doesn't know the base, or if the token may not see the repository.
+      const notPushed = error instanceof GitHubError && error.status === 404 && await request(`${root}/branches/${encodeURIComponent(base)}`).then(() => true, () => false);
+      if (notPushed) throw new Error(`GitHub doesn't know the branch ${head}. Push it to the fork ${fork} first, and check its name. Nothing was sent.`);
+      throw new Error(`Nightshift couldn't check whether ${head} is recent enough, so nothing was sent. ${error instanceof Error ? error.message : ""}`.trim());
+    }
+    throw new Error(`${head} is ${missing} commit${missing === 1 ? "" : "s"} behind ${base} of ${repo}. It may only lack commits from the last ${RECENT_HOURS} hours, and it lacks an older one, so nothing was sent. In the clone, run git fetch upstream and git merge upstream/${base}, test the result, push the branch and try again.`);
+  };
+
   switch (operation) {
     case "read_repo": return request(root);
     case "list_branches": return list("/branches");
@@ -590,6 +621,7 @@ export async function manageGitHubRepo(
       const standing = hands.standing?.();
       const from = standing && forkOwner(standing, repo);
       if (from && owner?.toLowerCase() !== from.toLowerCase()) throw new Error(`This Nightshift is a contributor's, so a pull request into ${repo} has to come from its fork ${standing.fork}. Push the branch there and give the head as ${from}:branch, with the branch's own name after the colon. Nothing was sent.`);
+      if (from) await checkFresh(head, body.base, standing.fork!);
       try {
         return await request(`${root}/pulls`, "POST", body);
       } catch (error) {

@@ -102,3 +102,26 @@ The head of a new pull request SHALL be a branch or `owner:branch`, with account
 
 - **WHEN** a contributor's routine gives a plain branch or another owner for the main repository
 - **THEN** nothing is sent, and the answer names the right form
+
+### Requirement: Send only recent branches
+
+Before a contributor with a saved fork opens a pull request into the main repository, GitHub SHALL be asked which commits of the base the branch lacks. Commits from the last 6 hours MAY be missing. If an older one is missing, the branch isn't on GitHub, or GitHub can't answer, nothing SHALL be sent, each with its own message. Every other role and repository SHALL go on without that question.
+
+#### Scenario: Main moved on while the feature was built
+
+- **WHEN** the branch lacks only commits from the last 6 hours
+- **THEN** the pull request is sent
+
+#### Scenario: A stale branch
+
+- **WHEN** the branch lacks an older commit of the base
+- **THEN** nothing is sent, and the answer says how many commits are missing and how to merge them
+
+### Requirement: Offer a contributor a ready-made routine
+
+The list of ready-made routines SHALL recommend the one for contributors if that's the role, and SHALL leave it out on the main Nightshift. Otherwise it SHALL say what to set first. The main repository, and a source folder that's a clone of the fork, SHALL be filled in. Only the user's press on the form SHALL create it. Its rules SHALL allow the Git commands that it needs, ask for each push, and refuse a force push and `git reset --hard`.
+
+#### Scenario: The fork isn't saved
+
+- **WHEN** a contributor without a saved fork opens the list
+- **THEN** the routine says to enter the fork first

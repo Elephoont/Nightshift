@@ -50,6 +50,17 @@ export function forkOwner({ role, repo: main, fork }: Standing, repo: string): s
   return role === "contributor" && fork && sameRepo(main, repo) ? ownerOf(fork) : null;
 }
 
+/** What still has to be done before a contributor's ready-made routine can work, in that order. "origin" and "upstream" are those of the source folder. */
+export function beforeContributing({ role, repo, fork }: Standing, now: { origin: string | null; upstream: string | null; github: boolean }): string[] {
+  const steps: string[] = [];
+  if (role !== "contributor") steps.push("Under Settings, Updates, choose Contributor and enter the main repository and your fork.");
+  else if (!fork) steps.push("Under Settings, Updates, enter your fork.");
+  else if (!sameRepo(now.origin, fork)) steps.push(`The source folder under Settings, Updates isn't a clone of ${fork}. Choose your clone there, or enter it in the form as the folder it works in.`);
+  else if (!sameRepo(now.upstream, repo)) steps.push(`In your clone, run: git remote add upstream https://github.com/${repo}.git`);
+  if (!now.github) steps.push("Under Settings, GitHub, save a token and allow routines to manage GitHub repositories.");
+  return steps;
+}
+
 /** What an agent is told that could change Nightshift or its repository. Null if nothing was chosen. */
 export function aboutRole({ role, repo, fork }: Standing): string | null {
   if (role === "main") return `This is the main Nightshift, and \`${repo}\` is its repository. Versions are made, tested and published here. Someone else's pull request gets into its source with the operation take_in_pull, and never with a merge on GitHub, because the next version would undo that.`;

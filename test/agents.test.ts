@@ -172,7 +172,7 @@ describe("agents and replies", { skip, concurrency: 4, timeout: 300_000 }, () =>
 
   test("templates come ready to fill in, and work once they have a folder", async () => {
     const templates: any[] = await app.api("GET", "/templates");
-    assert.deepEqual(templates.map((t) => [t.title, t.routine.folder]), [["Dependency check", ""], ["Daily git summary", ""], ["Review pull requests", "sandbox"], ["Workflow review", ""]]);
+    assert.deepEqual(templates.map((t) => [t.title, t.routine.folder]), [["Dependency check", ""], ["Daily git summary", ""], ["Review pull requests", "sandbox"], ["Workflow review", ""], ["Contribute to Nightshift", ""]]);
     const { id: _, createdBy: _by, approved: _yes, ...review } = templates[3].routine;
     const { id } = await app.api("POST", "/routines", { ...review, folder: work });
     const saved = await app.api("GET", `/routines/${id}`);

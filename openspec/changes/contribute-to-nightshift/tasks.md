@@ -1,0 +1,6 @@
+- [x] Check before sending which commits of the base are missing, with the answers GitHub gives without the changed files.
+- [x] Add the routine with careful rules, and hold its instructions and rules together in a test.
+- [x] Recommend it to a contributor, fill in the form and say what's missing.
+- [x] Use it in the README guide, and explain the rule for recent branches.
+- [ ] Verify the full preinstall and restart of 1.18.64.
+- [ ] Let a real contributor send a pull request with it.
