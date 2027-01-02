@@ -20,7 +20,7 @@ const isHarder = (a: Difficulty, b: Difficulty): boolean => DIFFICULTIES.indexOf
 export function checkRating(level: unknown, why: unknown, by: string | null): Rating {
   if (!DIFFICULTIES.includes(level as Difficulty)) throw new ValidationError([`A difficulty can be ${DIFFICULTIES.join(", ")}.`]);
   if (why !== undefined && why !== null && typeof why !== "string") throw new ValidationError(["The reason for a difficulty must be text."]);
-  const words = (why ?? "").replace(/\s+/g, " ").trim();
+  const words = (why ?? "").replace(/\r\n?/g, "\n").split("\n").map((line) => line.replace(/[^\S\n]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
   if (!words && by !== null) throw new ValidationError(["Say in a sentence why it has that difficulty."]);
   if (words.length > LONGEST_WHY) throw new ValidationError([`The reason for a difficulty is limited to ${LONGEST_WHY} characters.`]);
   return { level: level as Difficulty, why: words, by };

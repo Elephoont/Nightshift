@@ -76,7 +76,8 @@ test("the note says what it was rated, by whom, and what that changed", () => {
 });
 
 test("ratings are checked, only go up by themselves, and a guess is never small", () => {
-  assert.deepEqual(checkRating("small", "  one\n file ", "Planner"), { level: "small", why: "one file", by: "Planner" });
+  assert.deepEqual(checkRating("small", "  one\n file ", "Planner"), { level: "small", why: "one\nfile", by: "Planner" });
+  assert.deepEqual(checkRating("medium", "First line\r\n  Second   line  \n\n\nThird line", null), { level: "medium", why: "First line\nSecond line\n\nThird line", by: null });
   assert.deepEqual(checkRating("large", undefined, null), { level: "large", why: "", by: null }, "you don't have to explain yourself");
   for (const level of ["tiny", "", null, undefined, 1, ["small"], "Small"]) assert.throws(() => checkRating(level, "x", null), /can be small, medium, large/, String(level));
   for (const why of ["", " ", null, undefined]) assert.throws(() => checkRating("small", why, "Planner"), /Say in a sentence why/);

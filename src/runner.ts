@@ -326,10 +326,12 @@ export class Runner extends EventEmitter<{ change: [] }> {
 
   // Ideas that you start or queue from the board
 
-  /** The routine that does an idea. The one that answers you is only made if "make" is set, which your click does. */
+  /** The routine that does an idea. Uses the configured default for unassigned ideas, or Ask Claude if unset. */
   #workerOf(idea: Idea, make = false): string | null {
     const { db, routines } = this.#d;
-    return idea.routineId ?? (make ? askRoutine(db, routines) : db.setting("askRoutine"));
+    if (idea.routineId) return idea.routineId;
+    const chosen = db.setting("defaultIdeaRoutine");
+    return chosen || (make ? askRoutine(db, routines) : db.setting("askRoutine"));
   }
 
   /** What keeps a routine from doing ideas until you change something, in a sentence. "never" means that waiting won't help. */
@@ -367,7 +369,8 @@ export class Runner extends EventEmitter<{ change: [] }> {
     const id = this.#workerOf(idea);
     const loaded = id ? routines.load(id) : null;
     // It's made when you first need it.
-    const unmade = !idea.routineId && !loaded;
+    const defaultId = db.setting("defaultIdeaRoutine");
+    const unmade = !idea.routineId && !defaultId && !loaded;
     const worker = { id: loaded ? id : null, name: loaded?.ok ? loaded.routine.name : unmade ? "Ask Claude" : (loaded ? id! : "a routine that's gone") };
     const last = runFor(db, idea) ?? (idea.startedRun ? db.run(idea.startedRun) : null);
     const run = last && { id: last.id, status: last.status, wait: this.waitOf(last) };

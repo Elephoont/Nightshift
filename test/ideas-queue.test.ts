@@ -377,4 +377,24 @@ test("the board's buttons start, queue and move ideas", { skip: !browser && "nee
   await press("Second", "Start");
   await until("its run to end", async () => /Its last run ended without finishing it \(failed\)/.test(await shows("Second")), 90_000);
   assert.equal((await app.api("GET", `/routines/${worker}`)).runs.length, 1);
+
+  // Default routine for unassigned ideas + bulk assign API preserve order/ratings and validate missing routines.
+  const other = (await app.api("POST", "/routines", { name: "Builder", instructions: "Build.", folder: "sandbox", connections: ["ideas"] })).id;
+  assert.equal((await app.api("GET", "/ideas")).defaultRoutine, null);
+  await assert.rejects(app.api("PUT", "/ideas/default-routine", { routineId: "missing" }), /doesn't exist/);
+  assert.equal((await app.api("PUT", "/ideas/default-routine", { routineId: other })).defaultRoutine, other);
+  const unassigned = (await app.api("POST", "/ideas", { title: "Unassigned", about: "Goes to default", routineId: null })).id;
+  let board = await app.api("GET", "/ideas");
+  assert.equal(board.defaultRoutine, other);
+  assert.equal(board.ideas.find((i: any) => i.id === unassigned).work.worker.id, other);
+  const a = (await app.api("POST", "/ideas", { title: "Bulk A", about: "A", routineId: null, rating: { level: "small", why: "Line 1\nLine 2" } })).id;
+  const b = (await app.api("POST", "/ideas", { title: "Bulk B", about: "B", routineId: null })).id;
+  await assert.rejects(app.api("POST", "/ideas/assign", { ids: [], routineId: other }), /at least one/);
+  await assert.rejects(app.api("POST", "/ideas/assign", { ids: [a], routineId: "missing" }), /doesn't exist/);
+  assert.equal((await app.api("POST", "/ideas/assign", { ids: [a, b], routineId: worker })).count, 2);
+  board = await app.api("GET", "/ideas");
+  assert.deepEqual(board.ideas.filter((i: any) => [a, b].includes(i.id)).map((i: any) => i.routineId), [worker, worker]);
+  assert.equal(JSON.parse(board.ideas.find((i: any) => i.id === a).rating).why, "Line 1\nLine 2");
+  // Resetting default falls back to Ask Claude cleanly.
+  assert.equal((await app.api("PUT", "/ideas/default-routine", { routineId: null })).defaultRoutine, null);
 });
