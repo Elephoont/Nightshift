@@ -83,6 +83,39 @@ test("what isn't a picture, is too large or is too many is refused, whatever it'
   assert.deepEqual([onlyPictures(1), onlyPictures(3)], ["[Picture]", "[3 pictures]"]);
 });
 
+test("sending a reply again takes the reply's own pictures, and a copy that fails leaves none behind", (t) => {
+  const { db, files, pictures, paths } = stored(t);
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  const add = (n: number) => pictures.add(png(n), `${n}`).id;
+  const reply = [1, 2, 3].map(add);
+  const noted = [4, 5].map(add);
+  clock += 1_000;
+  const run = db.addRun({ routineId: "r", routineName: "R", trigger: "reply", model: "default" }).id;
+  pictures.claim(reply, { routineId: "r", runId: run });
+  // A note that it read, and an answer to what it asked.
+  const note = db.addReply("r", "x", "x");
+  pictures.claim(noted, { routineId: "r", replyId: note });
+  db.useReplies(db.unusedReplies("r"), run);
+  clock += 1_000;
+  pictures.claim([6, 7].map(add), { routineId: "r", runId: run });
+  assert.equal(pictures.ofRun(run).length, 7);
+
+  const copies = pictures.again(run);
+  assert.deepEqual(pictures.chosen(copies).map((id) => pictures.serve(id)!.data), [1, 2, 3].map((n) => png(n)));
+  for (const id of copies) pictures.drop(id);
+  assert.equal(files().length, 7);
+  assert.deepEqual(pictures.again("no such run"), []);
+
+  // The last one can't be read, so what was copied before goes too.
+  const last = path.join(paths.pictures, `${reply[2]}.png`);
+  fs.rmSync(last);
+  fs.mkdirSync(last);
+  assert.throws(() => pictures.again(run));
+  assert.equal(files().length, 7);
+  assert.equal(db.allPictures().length, 7);
+});
+
 function saved(t: TestContext, data: Buffer, folder = tempDir(), name = "made.png"): string {
   const file = path.join(folder, name);
   fs.writeFileSync(file, data);

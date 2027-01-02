@@ -42,6 +42,9 @@ const KEEP_PICTURES = 30 * 86_400_000;
 const LOAD = 30_000;
 const AFTER_LOAD = 3_000;
 const COMMAND = 30_000;
+/** How long the end of a run waits for its browser and the profile to be gone, and how long deleting that goes on afterwards. */
+const LEAVES = 8_000;
+const LINGERS = 120_000;
 const PAGES = 5;
 const MESSAGES = 200;
 const PROFILE = "run-";
@@ -385,9 +388,10 @@ export class Browser {
       killTree(live.child);
       live.pipe.close();
       live.proxy.close();
+      const until = Date.now() + LEAVES;
       if (gone) await Promise.race([gone, pause(5_000)]);
-      // Windows holds on to its files for a moment. What's left all the same is deleted when Nightshift starts again.
-      await fs.promises.rm(live.profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch((e) => console.error("Couldn't delete the profile of a browser:", e));
+      // The run doesn't wait for more than that. What's left all the same is deleted when Nightshift starts again.
+      if (!(await dropProfile(live.profile, until, pause))) dropLater(live.profile);
     })());
   }
 
@@ -748,10 +752,31 @@ export function loggable(tool: string, input: unknown): unknown {
   return { ...rest, text: typeof words === "string" ? `(${words.length} characters, not kept)` : "(not text)" };
 }
 
+/**
+ * Deletes a profile, and says whether that worked in time. Windows holds on to its files for a moment after the browser
+ * ended, and for longer on a busy PC. Node's own retries wait longer each time and count for each file, which adds up.
+ */
+async function dropProfile(profile: string, until: number, wait: (ms: number) => Promise<void>): Promise<boolean> {
+  for (;;) {
+    try {
+      await fs.promises.rm(profile, { recursive: true, force: true });
+      return true;
+    } catch {
+      if (Date.now() >= until) return false;
+    }
+    await wait(100);
+  }
+}
+
+/** Goes on trying for a while. Nothing waits for it, and it doesn't keep Nightshift from ending. */
+function dropLater(profile: string): void {
+  void dropProfile(profile, Date.now() + LINGERS, (ms) => new Promise((r) => void setTimeout(r, ms).unref())).then((done) => done || console.error("Couldn't delete the profile of a browser:", profile));
+}
+
 /** Deletes what browsers left behind when Nightshift was cut off. They end by themselves then, because their pipe breaks. */
 export function sweepProfiles(folder: string): void {
   if (!fs.existsSync(folder)) return;
-  for (const name of fs.readdirSync(folder)) if (name.startsWith(PROFILE)) void fs.promises.rm(path.join(folder, name), { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }).catch((e) => console.error("Couldn't delete an old browser profile:", e));
+  for (const name of fs.readdirSync(folder)) if (name.startsWith(PROFILE)) dropLater(path.join(folder, name));
 }
 
 /** Deletes pictures of runs from long ago. */

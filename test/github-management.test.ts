@@ -127,7 +127,8 @@ test("GitHub management builds fixed routes and pins merges to the head SHA", as
   const send: typeof fetch = async (url, init) => {
     // First it looks whose pull request it is. This one is its own, so nobody is asked (see github-pulls).
     if (url === "https://api.github.com/user") return Response.json({ id: 1 });
-    if (url === "https://api.github.com/repos/Elephoont/Nightshift/pulls/7") return Response.json({ number: 7, state: "open", user: { id: 1 }, head: { sha, repo: { full_name: repo } } });
+    if (url === "https://api.github.com/repos/Elephoont/Nightshift/pulls/7") return Response.json({ number: 7, state: "open", user: { id: 1 }, commits: 1, head: { sha, repo: { full_name: repo } } });
+    if (url === "https://api.github.com/repos/Elephoont/Nightshift/pulls/7/commits?per_page=100&page=1") return Response.json([{ sha, author: { id: 1 } }]);
     assert.equal(url, "https://api.github.com/repos/Elephoont/Nightshift/pulls/7/merge");
     assert.equal(init?.method, "PUT");
     assert.equal(init?.redirect, "manual");

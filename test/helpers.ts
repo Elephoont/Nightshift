@@ -5,13 +5,21 @@ import { crc32, deflateSync } from "node:zlib";
 import { makePaths } from "../src/config.ts";
 import type { FileAnswers, MatchRule, Permissions } from "../src/types.ts";
 
-export function tempDir(): string {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nightshift-test-")));
-  process.once("exit", () => {
+/** The folders this process made, which go when it ends. One listener for all: Node warns about a leak from the eleventh on. */
+const made: string[] = [];
+
+function removeMade(): void {
+  for (const dir of made) {
     try {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-    } catch {} // Windows may still hold a file for a moment. It's only a temp folder.
-  });
+    } catch {} // Windows may still hold a file for a moment. It's only a temp folder, and the others still go.
+  }
+}
+
+export function tempDir(): string {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "nightshift-test-")));
+  if (!made.length) process.once("exit", removeMade);
+  made.push(dir);
   return dir;
 }
 

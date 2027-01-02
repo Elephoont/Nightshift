@@ -73,6 +73,7 @@ async function fixture(t: TestContext, settings: Partial<DiscordSettings> = { on
       discord = await start();
     },
     change: () => runner.emit("change"),
+    close: () => discord.close(),
   };
 }
 
@@ -219,6 +220,71 @@ describe("messages that wait until you leave", { concurrency: true, timeout: 90_
     await until("the entry", () => f.titles("901").length === 1);
     assert.match(f.mock.sent[0].content, /in Nightshift on your PC\. To answer it here, say \*\*inbox\*\*/);
     assert.deepEqual(f.titles(), []);
+  });
+});
+
+describe("direct messages when the connection fails", { concurrency: true, timeout: 120_000 }, () => {
+  /** Longer than it waits before it tries again, and long enough to see a second timer if there were one. */
+  const TWO_TRIES = 20_000;
+
+  for (const [breaks, what] of [["before", "never arrived"], ["after", "arrived, but its answer was lost"]] as const) {
+    test(`a question that ${what} gets there once, while nothing else happens`, async (t) => {
+      const f = await fixture(t, {});
+      await pause(SETTLE);
+      f.mock.breaks.push(breaks);
+      f.add("Open", { kind: "approval", pending: true });
+      await until("the first try", () => f.mock.posts === 1);
+      assert.equal(f.titles().length, breaks === "before" ? 0 : 1);
+      await until("the next try", () => f.mock.posts === 2, 40_000);
+      await pause(TWO_TRIES);
+      assert.deepEqual([f.titles(), f.mock.posts], [["Open"], 2]);
+      const [post] = f.db.openPosts();
+      assert.equal(post.id, f.mock.sent[0].id, "so an answer there still finds its question");
+    });
+  }
+
+  test("if a conversation and a direct message both fail, there's one more try for the two", async (t) => {
+    const f = await fixture(t, {});
+    f.mock.threads.push({ id: "902", name: "Talk", parent_id: "901", guild_id: "900" });
+    await pause(SETTLE);
+    f.mock.breaks.push("before", "before");
+    f.db.addInbox(f.run("discord", "902"), "problem", "In a thread", "What happened", {});
+    f.add("Direct");
+    await until("both tries", () => f.mock.posts === 2);
+    await until("both", () => f.titles("902").length === 1 && f.titles().length === 1, 40_000);
+    await pause(TWO_TRIES);
+    assert.deepEqual([f.titles("902"), f.titles(), f.mock.posts], [["In a thread"], ["Direct"], 4]);
+  });
+
+  test("after many at once, the next try goes on where it broke off", async (t) => {
+    const f = await fixture(t, {});
+    await pause(SETTLE);
+    // The overview and the first question arrive, and the second question doesn't.
+    f.mock.breaks.push(null, null, "before");
+    for (let i = 0; i < 8; i++) f.db.addInbox(null, "problem", `Problem ${i}`, "What happened", {});
+    f.add("First", { kind: "approval", pending: true });
+    f.add("Second", { kind: "approval", pending: true });
+    await until("all", () => f.titles().length === 3, 40_000);
+    await pause(SETTLE);
+    assert.match(f.titles()[0], /^While I was offline, 10 things came in\. These are the ones/);
+    assert.deepEqual([f.titles().slice(1), f.mock.posts], [["First", "Second"], 4]);
+  });
+
+  test("what Discord refuses isn't tried again by itself, and neither is anything once it's turned off", async (t) => {
+    const f = await fixture(t, {});
+    await pause(SETTLE);
+    f.mock.refusesPosts = true;
+    f.add("Refused");
+    await until("the try", () => f.mock.posts === 1);
+    await pause(TWO_TRIES);
+    assert.equal(f.mock.posts, 1);
+    f.mock.refusesPosts = false;
+    f.mock.breaks.push("before");
+    f.change();
+    await until("the one that breaks", () => f.mock.posts === 2);
+    f.close();
+    await pause(TWO_TRIES);
+    assert.equal(f.mock.posts, 2);
   });
 });
 

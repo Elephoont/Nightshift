@@ -107,6 +107,20 @@ describe("in the app", { skip: noClaude, timeout: 300_000 }, () => {
     assert.notEqual(one.pictures[0].id, two.pictures[0].id);
     for (const word of ["REPLY-ONE", "REPLY-TWO"]) assert.ok(model.requests.find((r) => r.userText.includes(word))!.sent.includes(base64(png(6))), word);
 
+    // One that also read a note has more than fit in a message, and still goes again.
+    const fresh = (from: number) => Promise.all([0, 1, 2].map((i) => add(app, png(from + i))));
+    await app.api("POST", `/routines/${id}/reply`, { text: "", about: "your report", pictures: await fresh(20) });
+    const full = await reply({ text: "REPLY-FULL [[say:Fine]]", pictures: await fresh(30) });
+    assert.equal(full.pictures.length, 6);
+    const again = await reply({ text: "REPLY-MORE [[say:Fine]]", again: full.id });
+    assert.deepEqual([again.status, again.pictures.map((p: any) => p.fromUser)], ["succeeded", [true, true, true]], JSON.stringify(again));
+    const before = files().length;
+    await app.api("PUT", "/paused", { paused: true });
+    await assert.rejects(app.api("POST", `/runs/${run.id}/reply`, { text: "No", again: full.id }), /paused/);
+    await app.api("PUT", "/paused", { paused: false });
+    await assert.rejects(app.api("POST", "/runs/nothing/reply", { text: "No", again: full.id }), /doesn't exist/);
+    assert.equal(files().length, before, "a send that's refused leaves no copies");
+
     // A note for the next run.
     await app.api("POST", `/routines/${id}/reply`, { text: "", about: "your report", pictures: [await add(app, png(7))] });
     const next = await app.run(id);

@@ -29,5 +29,5 @@ test("no browser is left when the time is up", { skip: noClaude || noBrowser, ti
   assert.equal(run.status, "limit", JSON.stringify(run));
   assert.match(run.error, /minute/);
   await until("every profile to be gone", () => fs.readdirSync(profiles).length === 0, 30_000);
-  assert.equal(await running(profiles), 0);
+  await until("its programs to be gone", async () => (await running(profiles)) === 0, 10_000);
 });

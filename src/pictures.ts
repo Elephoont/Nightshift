@@ -148,9 +148,21 @@ export class Pictures {
     for (const id of ids) this.#db.updatePicture(id, owner);
   }
 
-  /** The pictures of a message once more, for sending it again. */
+  /**
+   * The pictures of the message that a run was started with once more, for sending it again. Those of notes belong to the
+   * note, and those of an answer came when the run was there already.
+   */
   again(runId: string): string[] {
-    return this.ofRun(runId).filter((p) => p.fromUser && this.#there(p)).map((p) => this.add(fs.readFileSync(this.#file(p)), p.name).id);
+    const run = this.#db.run(runId);
+    const all = run ? this.ofRun(runId).filter((p) => p.fromUser && p.runId === runId && p.at <= run.createdAt && this.#there(p)) : [];
+    const copies: string[] = [];
+    try {
+      for (const p of all) copies.push(this.add(fs.readFileSync(this.#file(p)), p.name).id);
+    } catch (e) {
+      for (const id of copies) this.drop(id);
+      throw e;
+    }
+    return copies;
   }
 
   /** Copies a file that an agent wants to show you. Whether it may read that file is decided before this. */

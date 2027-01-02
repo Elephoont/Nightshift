@@ -41,6 +41,8 @@ const NO_PREVIEWS = 1 << 2;
 const LONGEST = 1_900;
 /** After a long time offline, only what still needs an answer is sent one by one. */
 const AT_ONCE = 8;
+/** How long after the connection failed it tries to send again. */
+const RETRY = 15_000;
 /** Of how many runs it remembers that you asked for them there. */
 const ASKED_KEPT = 50;
 /** They have to fit in one message. */
@@ -227,6 +229,8 @@ export class Discord implements ServerAccess {
   #beat: NodeJS.Timeout | undefined;
   #again: NodeJS.Timeout | undefined;
   #timer: NodeJS.Timeout | undefined;
+  /** Sends once more what the connection failed on. */
+  #retry: NodeJS.Timeout | undefined;
   #tries = 0;
   #heard = true;
   #sequence: number | null = null;
@@ -279,6 +283,7 @@ export class Discord implements ServerAccess {
     clearInterval(this.#ticker);
     clearTimeout(this.#again);
     clearTimeout(this.#timer);
+    clearTimeout(this.#retry);
     this.#d.runner.off("change", this.#update);
     this.#socket?.close(1000);
     this.#socket = this.#session = this.#sequence = null;
@@ -1221,13 +1226,16 @@ export class Discord implements ServerAccess {
 
   #soon(): void {
     clearTimeout(this.#timer);
+    clearTimeout(this.#retry); // what comes now tries everything again
     const turn = this.#turn;
-    const chats = () => this.#chats().catch((e) => {
+    const failed = (e: Error) => {
       this.#trouble(e);
-      // You're waiting for that answer, so don't leave it until something else happens.
-      if (!(e instanceof Refused)) setTimeout(() => turn === this.#turn && this.#soon(), 15_000).unref();
-    });
-    this.#timer = setTimeout(() => (this.#sending = this.#sending.then(chats).then(() => this.#sync()).catch((e) => this.#trouble(e)).then(() => this.#log()).catch((e) => this.#trouble(e))), 500);
+      // You may be waiting for that answer or question, so don't leave it until something else happens. If both fail, it's one more try.
+      if (e instanceof Refused || turn !== this.#turn) return;
+      clearTimeout(this.#retry);
+      this.#retry = setTimeout(() => this.#soon(), RETRY).unref();
+    };
+    this.#timer = setTimeout(() => (this.#sending = this.#sending.then(() => this.#chats()).catch(failed).then(() => this.#sync()).catch(failed).then(() => this.#log()).catch((e) => this.#trouble(e))), 500);
   }
 
   /** Puts what's new in the log in your server: how every run went, and the rest of your inbox. */
@@ -1339,14 +1347,23 @@ export class Discord implements ServerAccess {
       });
       return this.#sendHeld(turn, list);
     }
-    const each = worth.length > AT_ONCE ? worth.filter((i) => i.answer === "pending").slice(-AT_ONCE) : worth;
-    if (each.length < worth.length) await this.#send({ text: `While I was offline, ${worth.length} things came in. ${each.length ? "These are the ones that wait for you. " : ""}The rest is in Nightshift's inbox.` });
-    for (const item of each) {
-      if (turn !== this.#turn) return;
-      await this.#deliver(item);
-      if (each === worth) db.setSetting("discordSeen", String(item.id));
+    const seen = String(Math.max(Number(last), ...fresh.map((i) => i.id)));
+    if (worth.length > AT_ONCE) {
+      const each = worth.filter((i) => i.answer === "pending").slice(-AT_ONCE).map((i) => i.id);
+      await this.#send({ text: `While I was offline, ${worth.length} things came in. ${each.length ? "These are the ones that wait for you. " : ""}The rest is in Nightshift's inbox.` }, `more-${seen}`);
+      // You've been told, so if the connection fails now, only these are left to send.
+      db.transaction(() => {
+        saveHeld(db, each);
+        db.setSetting("discordSeen", seen);
+      });
+      return this.#sendHeld(turn, each);
     }
-    db.setSetting("discordSeen", String(Math.max(Number(last), ...fresh.map((i) => i.id))));
+    for (const item of worth) {
+      if (turn !== this.#turn) return;
+      await this.#deliver(item, true);
+      db.setSetting("discordSeen", String(item.id));
+    }
+    db.setSetting("discordSeen", seen);
   }
 
   /** Sends what's on the list. While you're at the PC, that's only what you asked for on Discord, and the rest goes on waiting. */
@@ -1366,14 +1383,14 @@ export class Discord implements ServerAccess {
     let due = presence === "here" || presence === "soon" ? left.filter(wanted) : left;
     if (due.length > AT_ONCE) {
       const each = due.filter((i) => i.answer === "pending").slice(-AT_ONCE);
-      await this.#send({ text: `${due.length} things came in that you haven't seen yet. ${each.length ? "These are the ones that wait for you. " : ""}The rest is in Nightshift's inbox.` });
+      await this.#send({ text: `${due.length} things came in that you haven't seen yet. ${each.length ? "These are the ones that wait for you. " : ""}The rest is in Nightshift's inbox.` }, `more-${Math.max(...due.map((i) => i.id))}`);
       const rest = new Set(due.filter((i) => !each.includes(i)));
       keep(left.filter((i) => !rest.has(i)));
       due = each;
     }
     for (const item of due) {
       if (turn !== this.#turn) return;
-      await this.#deliver(item);
+      await this.#deliver(item, true);
       keep(left.filter((i) => i !== item));
     }
   }
@@ -1391,11 +1408,12 @@ export class Discord implements ServerAccess {
     return [{ id: `${item.id}:yes`, label: yes, style: "main" }, { id: `${item.id}:${item.kind === "changes" ? "drop" : "no"}`, label: no }];
   }
 
-  async #deliver(item: InboxItem): Promise<void> {
+  /** "once" is for what it sends by itself. If you ask for your inbox, you get the same item again. */
+  async #deliver(item: InboxItem, once = false): Promise<void> {
     const post = this.#describe(item);
     if (item.answer === "pending") post.buttons = this.#choices(item);
     const channel = await this.#dm();
-    const { id, content } = await this.#post(channel, post);
+    const { id, content } = await this.#post(channel, post, once ? `inbox-${item.id}` : undefined);
     this.#d.db.addPost({ id, channelId: channel, inboxId: item.id, runId: item.runId || null, text: content, open: item.answer === "pending" });
   }
 
@@ -1467,8 +1485,12 @@ export class Discord implements ServerAccess {
     return { content, flags: NO_PREVIEWS, allowed_mentions: { parse: [] }, components: this.#buttons(post.buttons ?? []) };
   }
 
-  async #post(channel: string, post: Post): Promise<{ id: string; content: string }> {
-    const body = this.#body(post);
+  /**
+   * With a "key", Discord posts it once: if it got the message but its answer was lost, the next try gets that same message
+   * back. It remembers keys for a few minutes.
+   */
+  async #post(channel: string, post: Post, key?: string): Promise<{ id: string; content: string }> {
+    const body = { ...this.#body(post), ...(key && { nonce: key, enforce_nonce: true }) };
     try {
       const { id } = await this.#ask("POST", `/channels/${channel}/messages`, body, post.file);
       this.#lastTrouble = "";
@@ -1480,9 +1502,9 @@ export class Discord implements ServerAccess {
     }
   }
 
-  async #send(post: Post): Promise<void> {
+  async #send(post: Post, key?: string): Promise<void> {
     const channel = await this.#dm();
-    const { id, content } = await this.#post(channel, post);
+    const { id, content } = await this.#post(channel, post, key);
     await this.#sent(post, channel, id, content);
   }
 

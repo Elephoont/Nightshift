@@ -225,10 +225,19 @@ interface Pull {
   merged?: unknown;
   mergeable?: unknown;
   changed_files?: unknown;
+  /** How many there are. */
+  commits?: unknown;
   html_url?: unknown;
   user?: Account | null;
   head?: { sha?: unknown; label?: unknown; repo?: { full_name?: unknown } | null };
   base?: { ref?: unknown };
+}
+
+interface Commit {
+  sha?: unknown;
+  /** The account that GitHub knows the author's address of, or null. */
+  author?: Account | null;
+  commit?: { message?: unknown } | null;
 }
 
 interface Written {
@@ -243,6 +252,8 @@ interface Written {
 const oneLine = (value: unknown, max = 300) => String(value ?? "unknown").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "?").slice(0, max);
 
 const SHOWN_FILES = 100;
+/** GitHub lists no more commits of a pull request than this. */
+const MOST_COMMITS = 250;
 
 /** Bind the run to its starting repository, checking saved settings again before every request. */
 export function githubManagementAccess(db: Db, routines: Routines, id: string, startRepo: string | null, getToken?: () => string | null) {
@@ -401,7 +412,7 @@ export async function manageGitHubRepo(
   };
 
   /** Someone else's code, or from who knows where, is only merged once the user has said yes to exactly this commit. */
-  const askToMerge = async (pull: Pull, head: string, how: string) => {
+  const askToMerge = async (pull: Pull, head: string, how: string, why: { reason: string; others?: string[] }) => {
     checkHead(pull, head);
     if (pull.mergeable === false) throw new Error("This pull request has conflicts, so it can't be merged. The user wasn't asked.");
     const files = await request(`${root}/pulls/${pull.number}/files?per_page=${SHOWN_FILES}`) as { filename?: unknown; previous_filename?: unknown; status?: unknown; additions?: unknown; deletions?: unknown }[];
@@ -410,9 +421,10 @@ export async function manageGitHubRepo(
     const base = oneLine(pull.base?.ref);
     const yes = await hands.confirm?.(
       `merge pull request #${pull.number} by ${oneLine(pull.user?.login, 60)}`,
-      "This code comes from someone else or from a fork. Your yes is only for this exact commit. If more commits come, you're asked again.",
+      `${why.reason} Your yes is only for this exact commit. If more commits come, you're asked again.`,
       {
         title: oneLine(pull.title), author: oneLine(pull.user?.login, 60), from: oneLine(pull.head?.label ?? "a repository that's gone"), into: `${base} of ${repo}`, commit: head, method: how,
+        ...(why.others && { "commits by others": why.others }),
         address: `https://github.com/${repo}/pull/${pull.number}`,
         files: [...files.map((f) => `${oneLine(f.filename, 500)}${f.previous_filename ? ` (was ${oneLine(f.previous_filename, 500)})` : ""}: ${oneLine(f.status, 20)}, +${Number(f.additions)} -${Number(f.deletions)}`), ...(more > 0 ? [`and ${more} more, which you can see on GitHub`] : [])],
       },
@@ -422,6 +434,36 @@ export async function manageGitHubRepo(
     const now = await readPull(number(pull.number));
     checkHead(now, head);
     if (oneLine(now.base?.ref) !== base) throw new Error("The pull request goes into another branch now than the one the user said yes to, so nothing was merged.");
+  };
+
+  /**
+   * Why a pull request of the user's own may still hold someone else's code, or null if it doesn't look like it. A friend
+   * who may push to the repository can put a branch there, and a routine can then open the pull request.
+   */
+  const othersIn = async (pull: Pull, head: string, me: number): Promise<{ reason: string; others?: string[] } | null> => {
+    const unclear = { reason: "This pull request is from your account, but Nightshift couldn't read all of its commits. So it can't tell whether someone else's code is in it." };
+    const commits: Commit[] = [];
+    try {
+      for (let page: number | null = 1; page !== null;) {
+        if (page > MOST_COMMITS / 100 + 1) return unclear;
+        const found = await request(`${root}/pulls/${pull.number}/commits?per_page=100&page=${page}`, "GET", undefined, { page, perPage: 100 }) as { pagination: { nextPage: number | null }; items: unknown };
+        if (!Array.isArray(found.items)) return unclear;
+        commits.push(...found.items);
+        page = found.pagination.nextPage;
+      }
+    } catch {
+      return unclear;
+    }
+    // GitHub stops at 250 without a word, so it has to be as many as the pull request says, up to the one that's merged.
+    if (commits.length !== pull.commits || commits.length > MOST_COMMITS || !commits.some((c) => String(c?.sha).toLowerCase() === head.toLowerCase())) return unclear;
+    // Without an account, the address in the commit isn't known to GitHub. Commits made on this PC can be like that.
+    const others = commits.filter((c) => typeof c.author?.id === "number" && c.author.id !== me);
+    if (!others.length) return null;
+    const shown = others.slice(0, 20).map((c) => `${oneLine(c.sha, 7)} by ${oneLine(c.author!.login, 60)}: ${oneLine(String(c.commit?.message ?? "").split("\n")[0], 100)}`);
+    return {
+      reason: `This pull request is from your account, but ${others.length === 1 ? "a commit in it is" : `${others.length} commits in it are`} by someone else.`,
+      others: [...shown, ...(others.length > shown.length ? [`and ${others.length - shown.length} more, which you can see on GitHub`] : [])],
+    };
   };
 
   switch (operation) {
@@ -512,7 +554,8 @@ export async function manageGitHubRepo(
       const me = await ownId().catch(() => null);
       const from = pull.head?.repo?.full_name;
       const own = me !== null && pull.user?.id === me && typeof from === "string" && from.toLowerCase() === repo.toLowerCase();
-      if (!own) await askToMerge(pull, head, method ?? "merge");
+      const why = own ? await othersIn(pull, head, me) : { reason: "This code comes from someone else or from a fork." };
+      if (why) await askToMerge(pull, head, method ?? "merge", why);
       return request(`${root}/pulls/${on}/merge`, "PUT", { sha: head, merge_method: method });
     }
     case "ready_pull": {

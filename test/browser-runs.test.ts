@@ -91,6 +91,6 @@ describe("runs with a browser", { skip: noClaude || noBrowser, concurrency: 2, t
     await app.api("POST", `/runs/${id}/stop`);
     assert.deepEqual([(await app.ended(id)).status, (await limited).status], ["stopped", "limit"]);
     await until("every profile to be gone", () => profiles().length === 0, 60_000);
-    assert.equal(await running(path.join(data, "browsers")), 0);
+    await until("their programs to be gone", async () => (await running(path.join(data, "browsers"))) === 0, 10_000);
   });
 });

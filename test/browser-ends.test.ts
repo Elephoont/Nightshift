@@ -39,11 +39,28 @@ describe("the end of a browser", { skip, concurrency: 2, timeout: 120_000 }, () 
     await assert.rejects(slow, /run is ending/);
     const took = Date.now() - began;
     assert.ok(took < 15_000, `it took ${took} ms`);
-    assert.deepEqual(fs.readdirSync(own), []);
-    // Windows can still list a program for a moment after it was ended. One that stays is a fault.
-    let left = 0;
-    await until(() => `its programs to be gone, ${left} left`, async () => (left = await running(name)) === 0, 10_000);
+    // On a busy PC, Windows lists a program that has ended, and holds on to its files, for a moment longer.
+    await until("its profile to be deleted", () => !fs.readdirSync(own).length, 30_000);
+    await until("its programs to be gone", async () => (await running(name)) === 0, 10_000);
     await assert.rejects(b.use("open", { url: at("/") }), /run is ending/);
+  });
+
+  test("a profile that something holds on to doesn't hold up the run, and goes as soon as it can", async (t) => {
+    const own = path.join(root, "held-profiles");
+    const b = start(t, undefined, { profiles: own });
+    await b.use("open", { url: at("/") });
+    const [name] = fs.readdirSync(own);
+    // Windows doesn't delete a folder that a program works in.
+    const holder = spawn(process.execPath, ["-e", "console.log('in'); setInterval(() => {}, 1000)"], { cwd: path.join(own, name), stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    t.after(() => void holder.kill("SIGKILL"));
+    await new Promise((r) => holder.stdout.once("data", r));
+    const began = Date.now();
+    await b.browser.close();
+    const took = Date.now() - began;
+    assert.ok(took < 15_000, `it took ${took} ms`);
+    if (process.platform === "win32") assert.deepEqual(fs.readdirSync(own), [name]);
+    holder.kill("SIGKILL");
+    await until("the profile to be deleted", () => !fs.readdirSync(own).length, 30_000);
   });
 
   test("if Nightshift itself is cut off, it ends too, and its profile goes at the next start", async () => {

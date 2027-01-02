@@ -21,6 +21,8 @@ export async function startMockDiscord() {
   const sent: Sent[] = [];
   const callbacks: any[] = [];
   const hellos: any[] = [];
+  /** Messages that came with a key of their own, which makes Discord post each only once. */
+  const nonces = new Map<string, string>();
   let socket: Duplex | null = null;
   let ids = 5000;
   let sequence = 0;
@@ -46,6 +48,12 @@ export async function startMockDiscord() {
     roles: [{ id: "900", name: "@everyone", permissions: "0" }, { id: "950", name: "Boss", permissions: "8" }, { id: "951", name: "Reader", permissions: "1024" }],
     /** Keeps the answer to opening direct messages waiting until this is over. */
     hold: null as Promise<void> | null, holding: 0,
+    /** For each next message to a channel: whether the connection breaks before it arrives, or after, so that only the answer is lost. */
+    breaks: [] as ("before" | "after" | null)[],
+    /** How often the bot tried to post, also if that broke. */
+    posts: 0,
+    /** Whether Discord says no to every message. */
+    refusesPosts: false,
     slash(name: string, options: Record<string, string> = {}, more: object = {}) {
       mock.event("INTERACTION_CREATE", { id: String(++ids), token: "tok", type: 2, channel_id: "77", user: { id: OWNER }, data: { name, options: Object.entries(options).map(([name, value]) => ({ name, type: 3, value })) }, ...more });
     },
@@ -154,10 +162,17 @@ export async function startMockDiscord() {
       return json(at >= 0 ? 204 : 404, at >= 0 ? undefined : { code: 10008, message: "Unknown Message" });
     }
     if (req.method === "POST") {
+      mock.posts++;
+      const breaks = mock.breaks.shift();
+      if (breaks === "before") return void req.socket.destroy();
+      if (mock.refusesPosts) return json(400, { code: 50007, message: "Cannot send messages to this user" });
       if (body.content.length > 2000) return json(400, { code: 50035, message: "Too long" });
-      const message = { id: String(++ids), content: body.content, buttons, file, channel: channelId };
-      sent.push(message);
-      return json(200, { id: message.id });
+      if (String(body.nonce ?? "").length > 25) return json(400, { code: 50035, message: "The nonce is too long" });
+      const key = body.enforce_nonce && body.nonce ? `${channelId} ${body.nonce}` : "";
+      const id = nonces.get(key) ?? String(++ids);
+      if (!nonces.has(key)) sent.push({ id, content: body.content, buttons, file, channel: channelId });
+      if (key) nonces.set(key, id);
+      return breaks === "after" ? void req.socket.destroy() : json(200, { id });
     }
     const old = sent.find((m) => req.url!.endsWith(`/${m.id}`));
     if (!old) return json(404, { code: 10008, message: "Unknown Message" });

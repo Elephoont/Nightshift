@@ -47,7 +47,7 @@ test("the notice sorts the files by how far they got, and a line that was cut of
   assert.match(stoppedTests("", Array.from({ length: 30 }, (_, i) => `test/${i}.test.ts`), now, now), /\nand 20 more$/);
 });
 
-test("an update whose tests hang isn't installed, and the inbox and the repair name the file that hung", { skip: process.platform !== "win32", timeout: 120_000 }, async (t) => {
+test("an update whose tests hang isn't installed, and the inbox and the repair name the file that hung", { skip: process.platform !== "win32", timeout: 300_000 }, async (t) => {
   const base = tempDir();
   const [app, source] = ["app-1", "source"].map((n) => path.join(base, n));
   const write = (root: string, name: string, text: string) => {
@@ -67,7 +67,8 @@ test("an update whose tests hang isn't installed, and the inbox and the repair n
   const db = new Db(paths.db);
   const routines = new Routines(paths);
   const runner = new Runner({ paths, db, routines } as any);
-  const updater = new Updater({ paths, db, runner, routines, app, source, installed: true, testLimit: 8_000 });
+  // The file that passes has to be done by then. With all test files at once on a busy PC, starting Node twice took more than 8 s.
+  const updater = new Updater({ paths, db, runner, routines, app, source, installed: true, testLimit: 40_000 });
   t.after(() => {
     updater.close();
     db.close();
@@ -75,7 +76,7 @@ test("an update whose tests hang isn't installed, and the inbox and the repair n
   db.setSetting("paused", "yes"); // the repair stays queued
   const keeper = routines.create({ name: "Keeper", updates: "allow" }, "x").id;
   updater.start(updater.prepare().id, null);
-  await until("it to give up", () => !updater.busy, 90_000);
+  await until("it to give up", () => !updater.busy, 240_000);
   const [notice] = db.inbox();
   assert.deepEqual([notice.kind, notice.title], ["problem", "Nightshift 1.0.1 wasn't installed"]);
   const named = /Preinstall timed out after \d+ s: 1 of 2 test files were done\.\nNot done yet:\n {2}test\/b\.test\.ts, at it for \d+ s/;

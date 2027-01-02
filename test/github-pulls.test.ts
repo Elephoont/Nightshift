@@ -204,15 +204,18 @@ interface Fake {
   sent: { path: string; method: string; body: any }[];
   send: typeof fetch;
   fail: number;
+  commits: any[];
+  /** What GitHub answers instead of the commits. */
+  noCommits: (() => Response) | null;
 }
 
 function fakeGitHub(change: object = {}): Fake {
   let id = 500;
   const fake: Fake = {
-    pull: { number: 7, title: "Add a thing", state: "open", merged: false, mergeable: true, changed_files: 2, user: FRIEND, head: { sha: shaA, label: "Friend:thing", repo: { full_name: "Friend/app" } }, base: { ref: "main" }, ...change },
-    comments: [], reviews: [], sent: [], fail: 0,
+    pull: { number: 7, title: "Add a thing", state: "open", merged: false, mergeable: true, changed_files: 2, commits: 1, user: FRIEND, head: { sha: shaA, label: "Friend:thing", repo: { full_name: "Friend/app" } }, base: { ref: "main" }, ...change },
+    comments: [], reviews: [], sent: [], fail: 0, commits: [{ sha: shaA, author: ME, commit: { message: "Fix it" } }], noCommits: null,
     send: async (url, init) => {
-      const { pathname } = new URL(String(url));
+      const { pathname, searchParams } = new URL(String(url));
       const method = init?.method ?? "GET";
       const at = pathname.replace(`/repos/${repo}`, "");
       if (method !== "GET") {
@@ -223,6 +226,13 @@ function fakeGitHub(change: object = {}): Fake {
         if (at.endsWith("/merge")) return Response.json({ merged: true });
         (at.endsWith("/reviews") ? fake.reviews : fake.comments).push(made);
         return Response.json(made);
+      }
+      if (at === "/pulls/7/commits") {
+        if (fake.noCommits) return fake.noCommits();
+        // As GitHub does it: the first 250, and nothing says that there are more.
+        const [page, size] = ["page", "per_page"].map((n) => Number(searchParams.get(n)));
+        const all = fake.commits.slice(0, 250);
+        return Response.json(all.slice((page - 1) * size, page * size), { headers: page * size < all.length ? { link: `<https://api.github.com/x?page=${page + 1}>; rel="next"` } : {} });
       }
       const answers: Record<string, unknown> = {
         "/user": ME, "/pulls/7": fake.pull, "/issues/7": { number: 7, pull_request: {} }, "/issues/8": { number: 8 },
@@ -373,6 +383,53 @@ test("merging from a fork, another account or an unknown place asks, and the yes
   await assert.rejects(manage(moved, "merge_pull", { sha: shaA }, { confirm: async () => ((moved.pull.base.ref = "release"), true) }), /another branch/);
   await assert.rejects(manage(fakeGitHub({ mergeable: false }), "merge_pull", { sha: shaA }, { confirm: () => assert.fail("asked") }), /conflicts/);
   assert.equal(moved.sent.length, 0);
+});
+
+test("its own pull request asks too if someone else's commit is in it, or if that can't be told", async () => {
+  const own = { user: ME, head: { sha: shaA, label: "me:fix", repo: { full_name: repo } } };
+  const commit = (author: object | null, message = "Work") => ({ sha: shaB, author, commit: { message } });
+  const head = { ...commit(ME), sha: shaA };
+  /** A pull request with these commits, and what the user was asked if they say yes. A no merges nothing. */
+  async function merge(commits: object[], change: Partial<Fake> = {}, count = commits.length) {
+    const fake = Object.assign(fakeGitHub({ ...own, commits: count }), { commits }, change);
+    const asked: any[] = [];
+    const confirm = (yes: boolean): GitHubHands => ({ confirm: async (wants, reason, input) => (asked.push({ wants, reason, input }), yes) });
+    const no = await manage(fake, "merge_pull", { sha: shaA }, confirm(false)).then(() => null, (e: Error) => e.message);
+    if (!asked.length) {
+      assert.deepEqual([no, fake.sent.length], [null, 1]);
+      return null;
+    }
+    assert.match(no!, /didn't approve/);
+    await assert.rejects(manage(fake, "merge_pull", { sha: shaA }), /didn't approve/, "nobody to ask");
+    assert.equal(fake.sent.length, 0, "a no merges nothing");
+    await manage(fake, "merge_pull", { sha: shaA }, confirm(true));
+    assert.deepEqual([asked.length, fake.sent.length, fake.sent[0].body.sha], [2, 1, shaA]);
+    return asked[1];
+  }
+
+  // Its own commits, and ones with an address that GitHub doesn't know.
+  for (const commits of [[head], [commit(null), commit({}), head], [...Array(249).fill(commit(ME)), head]]) assert.equal(await merge(commits), null, String(commits.length));
+
+  const one = await merge([commit(FRIEND, "Sneak\u202e in\n\nmore"), head]);
+  assert.match(one.reason, /^This pull request is from your account, but a commit in it is by someone else\. Your yes is only for this exact commit/);
+  assert.deepEqual(one.input["commits by others"], ["bbbbbbb by Friend: Sneak? in"]);
+  assert.equal(one.input.commit, shaA);
+  const many = await merge([...Array(200).fill(commit(ME)), ...Array(25).fill(commit(STRANGER)), head]);
+  assert.match(many.reason, /but 25 commits in it are by someone else/, "also on the last page");
+  assert.deepEqual([many.input["commits by others"].length, many.input["commits by others"].at(-1)], [21, "and 5 more, which you can see on GitHub"]);
+
+  const unclear: [string, Parameters<typeof merge>][] = [
+    ["GitHub says no", [[head], { noCommits: () => new Response("{}", { status: 403 }) }]],
+    ["it isn't a list", [[head], { noCommits: () => Response.json({ message: "Later" }) }]],
+    ["there are more than GitHub lists", [[...Array(250).fill(commit(ME)), head]]],
+    ["some are missing", [[head], {}, 2]],
+    ["the one to merge isn't among them", [[commit(ME)]]],
+  ];
+  for (const [what, args] of unclear) {
+    const asked = await merge(...args);
+    assert.match(asked?.reason ?? "", /couldn't read all of its commits/, what);
+    assert.equal("commits by others" in asked.input, false);
+  }
 });
 
 test("in a real run the merge waits in the inbox, and only goes on with a yes", async (t) => {

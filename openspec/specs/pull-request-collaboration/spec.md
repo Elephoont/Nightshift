@@ -44,7 +44,12 @@ After 3 posts in a row on a pull request, another SHALL need the user to write t
 
 ### Requirement: Bind reviews and merges to a commit
 
-A review SHALL be refused if the head isn't the given full SHA, and SHALL NOT approve. Merging from a fork, another account or an unknown origin SHALL ask the user with title, author, files and SHA. The yes SHALL count for that SHA only. The token account's pull requests from the repository's own branches SHALL merge without asking.
+A review SHALL be refused if the head isn't the given full SHA, and SHALL NOT approve. Merging from a fork, another account or an unknown origin SHALL ask the user with title, author, files and SHA. The yes SHALL count for that SHA only. The token account's pull requests from the repository's own branches SHALL merge without asking, unless a commit's author is another known account or the commits can't all be read. A commit without a known account SHALL NOT make it ask.
+
+#### Scenario: A friend's branch in the user's own pull request
+
+- **WHEN** a routine merges a pull request that it opened from a branch with a commit by another account
+- **THEN** the user is asked with those commits listed, and without a yes nothing is merged
 
 #### Scenario: New commits arrive while the user decides
 
