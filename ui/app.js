@@ -1306,7 +1306,7 @@ function CliInstaller() {
     <div class="row"><button class="main" disabled=${busy} onClick=${run}>${busy ? "Checking and installing..." : "Check and install CLIs"}</button></div>
     ${results && html`<div class="card" style=${{ marginTop: "12px" }}>${results.map((r) => {
       const [label, tone] = LABELS[r.status] ?? [r.status, ""];
-      return html`<div class="check" key=${r.id}><b>${r.label}</b> <span class="status ${tone}">${label}</span>${r.path && html`<div class="small soft"><code>${r.path}</code></div>`}${r.detail && html`<div class="small">${r.detail}</div>`}</div>`;
+      return html`<div class="check" key=${r.id}><b>${r.label}</b> <span class="status ${tone}">${label}</span>${r.path && html`<div class="small soft"><code>${r.path}</code></div>`}${r.detail && html`<div class="small">${r.detail}</div>`}${r.command && html`<div class="small">To do it yourself, run this in PowerShell, then press Look again: <code>${r.command}</code></div>`}</div>`;
     })}</div>`}`;
 }
 
@@ -1364,7 +1364,7 @@ function CodexAccount({ codex }) {
         <div class="title">${!a.path ? "Codex isn't on this PC" : a.signedIn ? `Signed in${a.email ? ` as ${a.email}` : ""}` : a.signedIn === false ? "Not signed in" : "Can't tell if it's signed in"}</div>
         <div class="small soft">${a.path
           ? html`${a.plan ? `Plan: ${a.plan}. ` : ""}${a.version ? `Codex ${a.version}` : "Codex"}<br /><code>${a.path}</code>`
-          : "Not installed yet. Use Check and install CLIs above."}</div>
+          : "Not installed yet. Use Check and install CLIs above, or install OpenAI's extension for VS Code and press Look again."}</div>
         ${a.path && !a.signedIn && html`<div class="small">Opens Codex's own sign-in in a window and your browser. Nightshift has a separate one, so being signed in to Codex elsewhere isn't enough, and your own Codex settings don't change. Nightshift doesn't see your password.</div>`}
       </div>
       <div class="row">${a.path && !a.signedIn && html`<button class="main" onClick=${signIn}>Sign in</button>`}<button disabled=${busy} onClick=${look}>${busy ? "Looking..." : "Look again"}</button></div></div>

@@ -7,7 +7,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import type { Account } from "./account.ts";
 import { type AgyAccount, findAgy, validAgyModel } from "./agy.ts";
-import { checkAndInstallClis } from "./cli-install.ts";
+import { installClisOnce } from "./cli-install.ts";
 import { findClaude } from "./claude.ts";
 import { boardOn } from "./board.ts";
 import { briefSettings } from "./brief.ts";
@@ -544,7 +544,7 @@ export function createServer(d: ServerDeps): Hono {
     return ok(c);
   });
   app.post("/api/providers/clis/install", async (c) => {
-    const results = await checkAndInstallClis({
+    const results = await installClisOnce({
       find: { claude: () => findClaude()?.exe ?? null, codex: findCodex, antigravity: findAgy },
       look: { claude: () => d.account.look(), codex: () => d.codex.look(), antigravity: () => d.antigravity.look() },
     });
